@@ -163,6 +163,34 @@ Describe 'the child a worker runs' {
         (Receive-PSMutationJob -Job $job).Result | Should-Be 'Passed'
     }
 
+    It 'returns what failed outside the tests, and no killer, for a suite whose AfterAll blocks fail (#329)' {
+        # Pester keeps the error of a failed Describe AfterAll on the block, and of a failed AfterAll
+        # at the top of the file on the file. Neither fails a test.
+        $teardown = Join-Path $script:proj 'teardown.Tests.ps1'
+        "AfterAll { throw 'file teardown failed' }; Describe 'd' { It 'passes' { 1 | Should -Be 1 }; AfterAll { throw 'block teardown failed' } }" |
+            Set-Content $teardown -Encoding utf8
+        $job = Start-PSMutantEvaluation -Candidate $script:cand -Source $script:cand -Index 0 `
+            -MutatedContent $script:original -OriginalContent $script:original `
+            -CoveringTests @($teardown) -WorkerId 0 -SandboxRoot $TestDrive
+        $null = $job.Async.AsyncWaitHandle.WaitOne([timespan]::FromSeconds(30))
+        $run = Receive-PSMutationJob -Job $job
+        "$($run.Result)|$(@($run.Killers).Count)|$($run.Errors -join '|')" |
+            Should-Be 'Failed|0|d: block teardown failed|teardown.Tests.ps1: file teardown failed'
+    }
+
+    It 'returns each failed test with the first line of its error (#329)' {
+        # What the refusal of a suite that fails only in a worker gives. The message crosses from the
+        # worker whole, and the line is picked here.
+        $failing = Join-Path $script:proj 'failing.Tests.ps1'
+        "Describe 'd' { It 'fails' { throw ""``nwhy it failed``nmore"" } }" | Set-Content $failing -Encoding utf8
+        $job = Start-PSMutantEvaluation -Candidate $script:cand -Source $script:cand -Index 0 `
+            -MutatedContent $script:original -OriginalContent $script:original `
+            -CoveringTests @($failing) -WorkerId 0 -SandboxRoot $TestDrive
+        $null = $job.Async.AsyncWaitHandle.WaitOne([timespan]::FromSeconds(30))
+        $run = Receive-PSMutationJob -Job $job
+        "$($run.Result)|$($run.Killers -join '|')|$($run.KillerReason -join '|')" | Should-Be 'Failed|fails|fails -- why it failed'
+    }
+
     It 'imports the Pester it is handed, not whatever the runspace resolves' {
         # A fresh runspace resolves "Pester" by NAME and gets the newest installed,
         # which need not be the version this process loaded; assemblies are per-process
