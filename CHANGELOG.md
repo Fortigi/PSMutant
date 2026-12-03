@@ -1,3 +1,16 @@
+## [0.10.0] - 2026-12-03
+
+### For consumers
+
+**A line that a test ran is no longer dropped as uncovered in a large suite.** The baseline ran all
+test files in one Pester run with breakpoint coverage. PowerShell clears its cache of compiled
+scripts when it holds about 1024 of them, and a breakpoint binds only to the compile of its script
+that runs first. A test file that loaded a source file again after the clear ran a new compile with
+no breakpoint, so the lines that only this test file ran read as not run, and their mutants were
+listed as uncovered. Measured on a suite of 34 files: 314 mutants. The baseline now gives each test
+file a Pester run of its own, joins the covered lines of all runs, and is green when every run is.
+Each run costs about 0.4 seconds more.
+
 ## [0.9.3] - 2026-11-09
 
 ### For consumers

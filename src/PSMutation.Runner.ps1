@@ -50,11 +50,80 @@ function Set-PSMutationCiFormatOff {
     if ($Output.PSObject.Properties['CIFormat']) { $Output.CIFormat = 'None' }
 }
 
+function New-PSMutationBaselineConfiguration {
+    # The Pester configuration of one baseline run, over one test path. A new object for each run,
+    # so that no run starts from what Pester left in the configuration of the run before it.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Builds an in-memory configuration object.')]
+    [OutputType('PesterConfiguration')]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$TestPath,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
+        [Parameter(Mandatory)] [string]$SandboxRoot,
+        [switch]$Coverage
+    )
+    $cfg = New-PesterConfiguration
+    $cfg.Run.Path = @($TestPath)
+    $cfg.Run.PassThru = $true
+    $cfg.Output.Verbosity = 'None'
+    Set-PSMutationCiFormatOff -Output $cfg.Output
+    $cfg.CodeCoverage.Enabled = [bool]$Coverage
+    $cfg.CodeCoverage.Path = $MutateFiles
+    # Coverage is read from the RESULT OBJECT; this file is never opened. The path exists only
+    # because Pester writes one somewhere, and its default is a coverage.xml in the working tree --
+    # which is the thing to avoid. Each run of the baseline writes it again.
+    #
+    # It goes in the SANDBOX, not temp. In temp it was "psmut-coverage-$PID.xml", which nothing
+    # ever deleted: the startup sweep matches directories named psmut-sandbox-*, so it could not
+    # match this file by construction, and they accumulated for the life of the machine -- 67 of
+    # them on the box this was found on. The sandbox is already removed in the run's finally, so
+    # putting it there makes the cleanup the one that already exists rather than a second one to
+    # keep in step.
+    #
+    # It also stops a predictable write into world-writable temp, which is the same shape as the
+    # sandbox path that was fixed in #95 -- lesser, because the content is coverage data rather
+    # than source, but there is no reason to keep one after removing the other.
+    $cfg.CodeCoverage.OutputPath = Join-Path $SandboxRoot 'coverage.xml'
+    # BREAKPOINTS, not Pester 6's default Profiler tracer (#270). The tracer fails any test that
+    # touches a PowerShell class -- "Index was out of range", measured with a class in a module and
+    # in a dot-sourced script alike -- so a baseline over class-based code was refused as "not
+    # green" with the tests blamed. Measured on this repo's own baseline, breakpoints also saw ONE
+    # MORE executed command than the tracer (2534 against 2533), for 6% more time (69s against
+    # 65s): the tracer is not only fragile but short.
+    Set-PSMutationCoverageBreakpoint -CodeCoverage $cfg.CodeCoverage
+    return $cfg
+}
+
+function Add-PSMutationCoveredLine {
+    # Adds the covered lines of one baseline run to the lines of the runs before it. A line is
+    # covered when any run covered it.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [hashtable]$Into,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [hashtable]$Covered
+    )
+    foreach ($f in $Covered.Keys) {
+        if ($Into.ContainsKey($f)) { $Into[$f].UnionWith($Covered[$f]) } else { $Into[$f] = $Covered[$f] }
+    }
+}
+
 function Invoke-PSMutationBaseline {
     <#
     .SYNOPSIS
-        Run the suite once (green-gate) and capture per-file covered line numbers,
+        Run the suite (green-gate) and capture per-file covered line numbers,
         so we only mutate lines a test actually exercises (Stryker's perTest idea).
+    .DESCRIPTION
+        ONE PESTER RUN FOR EACH TEST PATH, each in a runspace of its own. PowerShell keeps one cache
+        of compiled script files for the whole process, and clears it when it holds about 1024 of
+        them. A line breakpoint binds to the compile of its function that runs first. A test file
+        that dot-sources the source again after the clear runs a new compile, which has no
+        breakpoint, so its lines read as not run. In one run over a large suite, that dropped 314
+        mutants of a consumer as uncovered, although their own test file ran them. A run of its own
+        sets the breakpoints again, and they bind to the compile that this test file runs.
+
+        The covered lines are the union of all runs, and the suite is green when every run is.
     .OUTPUTS
         @{ Passed = <bool>; DurationSeconds = <double>; CoveredLines = @{ file = HashSet[int] };
            FailedTest = <string[]> }
@@ -78,70 +147,46 @@ function Invoke-PSMutationBaseline {
         [switch]$Coverage
     )
 
-    $cfg = New-PesterConfiguration
-    $cfg.Run.Path = $TestPath
-    $cfg.Run.PassThru = $true
-    $cfg.Output.Verbosity = 'None'
-    Set-PSMutationCiFormatOff -Output $cfg.Output
-    $cfg.CodeCoverage.Enabled = [bool]$Coverage
-    $cfg.CodeCoverage.Path = $MutateFiles
-    # Coverage is read from the RESULT OBJECT below; this file is never opened. The path exists
-    # only because Pester writes one somewhere, and its default is a coverage.xml in the working
-    # tree -- which is the thing to avoid.
-    #
-    # It goes in the SANDBOX, not temp. In temp it was "psmut-coverage-$PID.xml", which nothing
-    # ever deleted: the startup sweep matches directories named psmut-sandbox-*, so it could not
-    # match this file by construction, and they accumulated for the life of the machine -- 67 of
-    # them on the box this was found on. The sandbox is already removed in the run's finally, so
-    # putting it there makes the cleanup the one that already exists rather than a second one to
-    # keep in step.
-    #
-    # It also stops a predictable write into world-writable temp, which is the same shape as the
-    # sandbox path that was fixed in #95 -- lesser, because the content is coverage data rather
-    # than source, but there is no reason to keep one after removing the other.
-    $cfg.CodeCoverage.OutputPath = Join-Path $SandboxRoot 'coverage.xml'
-    # BREAKPOINTS, not Pester 6's default Profiler tracer (#270). The tracer fails any test that
-    # touches a PowerShell class -- "Index was out of range", measured with a class in a module and
-    # in a dot-sourced script alike -- so a baseline over class-based code was refused as "not
-    # green" with the tests blamed. Measured on this repo's own baseline, breakpoints also saw ONE
-    # MORE executed command than the tracer (2534 against 2533), for 6% more time (69s against
-    # 65s): the tracer is not only fragile but short.
-    Set-PSMutationCoverageBreakpoint -CodeCoverage $cfg.CodeCoverage
-
-    # In a runspace of its own, never in this one (#322): called from here, the suite ran inside
-    # this module's stack and saw its scope and its variables, which the consumer's CI never shows it.
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $result = Invoke-PSMutationIsolatedPester -Configuration $cfg
-    $sw.Stop()
-
-    # A foreach STATEMENT, not a pipeline, and that is the whole of a bug this uncovered. With the
-    # tracer off Pester reports no CommandsExecuted, and `$null | ForEach-Object` runs its body
-    # ONCE with $_ = $null -- so GetFullPath was handed an empty string and the run died inside
-    # the baseline. Wrapping in @( ) does not help: @($null) has one element, which is $null.
-    # `foreach ($x in $null)` iterates zero times, which is the answer this wants. Measured all
-    # three; the numbers are 1, 1 and 0.
-    #
-    # It was unreachable while coverage was unconditional, which is why it sat here until the
-    # tracer became optional.
-    #
-    # Reached through Get-PSMutationCoveredLine, which reads the MISSED commands as well as the
-    # executed ones: a line is covered by the innermost command spanning it, and only the two lists
-    # together say which command that is and whether it ran.
-    $covered = Get-PSMutationCoveredLine -Executed $result.CodeCoverage.CommandsExecuted `
-        -Missed $result.CodeCoverage.CommandsMissed
-
+    $passed = $true
+    $covered = @{}
     # The reason each failure gave, decided ONCE. The names the guard prints and the count it reads
     # to decide whether to add a hint are two views of this list; computed apart they could disagree
     # about what "no reason" means, and the hint would fire beside a name that carried one.
-    # A foreach STATEMENT, because Failed is null on a green run and a pipeline over it would run
-    # once with $null and report a phantom failure.
     $failures = [System.Collections.Generic.List[object]]::new()
-    foreach ($t in $result.Failed) {
-        $failures.Add([pscustomobject]@{ Name = [string]$t.ExpandedPath; Why = (Get-PSMutationFailedTestReason -Test $t) })
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    # Unique: one test file can cover several source files, and the config then names it for each.
+    foreach ($path in @($TestPath | Select-Object -Unique)) {
+        $cfg = New-PSMutationBaselineConfiguration -TestPath $path -MutateFiles $MutateFiles `
+            -SandboxRoot $SandboxRoot -Coverage:$Coverage
+        # In a runspace of its own, never in this one (#322): called from here, the suite ran inside
+        # this module's stack and saw its scope and its variables, which the consumer's CI never
+        # shows it.
+        $result = Invoke-PSMutationIsolatedPester -Configuration $cfg
+        if ($result.Result -ne 'Passed') { $passed = $false }
+
+        # A foreach STATEMENT, not a pipeline, and that is the whole of a bug this uncovered. With
+        # the tracer off Pester reports no CommandsExecuted, and `$null | ForEach-Object` runs its
+        # body ONCE with $_ = $null -- so GetFullPath was handed an empty string and the run died
+        # inside the baseline. Wrapping in @( ) does not help: @($null) has one element, which is
+        # $null. `foreach ($x in $null)` iterates zero times, which is the answer this wants.
+        # Measured all three; the numbers are 1, 1 and 0.
+        #
+        # Reached through Get-PSMutationCoveredLine, which reads the MISSED commands as well as the
+        # executed ones: a line is covered by the innermost command spanning it, and only the two
+        # lists together say which command that is and whether it ran.
+        Add-PSMutationCoveredLine -Into $covered -Covered (Get-PSMutationCoveredLine `
+                -Executed $result.CodeCoverage.CommandsExecuted -Missed $result.CodeCoverage.CommandsMissed)
+
+        # A foreach STATEMENT, because Failed is null on a green run and a pipeline over it would
+        # run once with $null and report a phantom failure.
+        foreach ($t in $result.Failed) {
+            $failures.Add([pscustomobject]@{ Name = [string]$t.ExpandedPath; Why = (Get-PSMutationFailedTestReason -Test $t) })
+        }
     }
+    $sw.Stop()
 
     return @{
-        Passed          = ($result.Result -eq 'Passed')
+        Passed          = $passed
         # Read by the guard only when EVERY failure is unexplained: then the names alone point at
         # nothing, and the reader needs to know where else to look.
         Unexplained     = @($failures | Where-Object { -not $_.Why }).Count

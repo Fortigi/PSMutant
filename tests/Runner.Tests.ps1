@@ -761,6 +761,79 @@ Describe 'Invoke-PSMutationBaseline' {
     }
 }
 
+Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
+    # PowerShell clears its cache of compiled script files at about 1024 entries, and a breakpoint
+    # does not bind to a compile made after the clear. A Pester run of its own for each test file
+    # sets the breakpoints again. The real cache clear is in EndToEnd.Tests.ps1; here Pester is
+    # mocked, and the point is how the runs are split and joined.
+    BeforeAll {
+        function script:Run([string]$Result, [int[]]$Hit, [int[]]$Miss, [object[]]$Failed) {
+            $cmd = { param($l) [pscustomobject]@{ File = $script:fixture; Line = $l; StartLine = $l; StartColumn = 5; EndLine = $l } }
+            [pscustomobject]@{
+                Result       = $Result
+                CodeCoverage = [pscustomobject]@{
+                    CommandsExecuted = @(foreach ($l in $Hit) { & $cmd $l })
+                    CommandsMissed   = @(foreach ($l in $Miss) { & $cmd $l })
+                }
+                Failed       = $Failed
+            }
+        }
+        function script:Failure([string]$Name, [string]$Message) {
+            [pscustomobject]@{ ExpandedPath = $Name; ErrorRecord = @([pscustomobject]@{ Exception = [pscustomobject]@{ Message = $Message } }) }
+        }
+        $script:key = [System.IO.Path]::GetFullPath($script:fixture)
+    }
+
+    It 'runs each test file in a Pester run of its own, and each test file once' {
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
+        Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1', 'a.Tests.ps1' -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir | Out-Null
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 2
+        foreach ($name in 'a.Tests.ps1', 'b.Tests.ps1') {
+            Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
+                (@($Configuration.Run.Path.Value) -join ',') -eq $name
+            }
+        }
+    }
+
+    It 'covers a line that any of the runs covered' {
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' -Hit 3 -Miss 5, 7 } -ParameterFilter { $Configuration.Run.Path.Value -eq 'a.Tests.ps1' }
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' -Hit 7 -Miss 3, 5 } -ParameterFilter { $Configuration.Run.Path.Value -eq 'b.Tests.ps1' }
+        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1' -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir -Coverage
+        @($r.CoveredLines[$script:key] | Sort-Object) -join ',' | Should-Be '3,7'
+    }
+
+    It 'is green only when every run is green' {
+        Mock Invoke-PSMutationIsolatedPester { Run 'Failed' } -ParameterFilter { $Configuration.Run.Path.Value -eq 'a.Tests.ps1' }
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' } -ParameterFilter { $Configuration.Run.Path.Value -eq 'b.Tests.ps1' }
+        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1' -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir
+        $r.Passed | Should-BeFalse
+    }
+
+    It 'names the failures of every run, with their reasons, and counts those without one' {
+        Mock Invoke-PSMutationIsolatedPester { Run 'Failed' -Failed (Failure 'A.one' 'bad a') } -ParameterFilter { $Configuration.Run.Path.Value -eq 'a.Tests.ps1' }
+        Mock Invoke-PSMutationIsolatedPester { Run 'Failed' -Failed (Failure 'B.two' '') } -ParameterFilter { $Configuration.Run.Path.Value -eq 'b.Tests.ps1' }
+        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1' -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir
+        $r.FailedTest -join ' | ' | Should-Be 'A.one -- bad a | B.two'
+        $r.Unexplained | Should-Be 1
+    }
+}
+
+Describe 'Add-PSMutationCoveredLine' {
+    It 'joins the lines of a file that both hold, and adds a file that only the new run holds' {
+        $into = @{ 'f1' = [System.Collections.Generic.HashSet[int]]@(1, 2) }
+        Add-PSMutationCoveredLine -Into $into -Covered @{
+            'f1' = [System.Collections.Generic.HashSet[int]]@(2, 3)
+            'f2' = [System.Collections.Generic.HashSet[int]]@(9)
+        }
+        @($into['f1'] | Sort-Object) -join ',' | Should-Be '1,2,3'
+        @($into['f2']) -join ',' | Should-Be '9'
+    }
+}
+
 Describe 'Get-PSMutationVerdict' {
     It 'reports Survived only when the suite still fully passes' {
         (Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() })).Status |
