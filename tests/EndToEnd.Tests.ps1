@@ -1768,6 +1768,84 @@ Describe 'Get-Msg' { It 'joins' { Get-Msg | Should -Be 'abc' } }
     }
 }
 
+Describe 'covered lines of a test file that runs after PowerShell cleared its script cache' {
+    # PowerShell keeps one cache of compiled script files for the whole process, and clears it when
+    # it holds about 1024 of them. A line breakpoint binds to the first compile of its file. When a
+    # suite dot-sources the file again after the clear, the new compile gets no breakpoint, and
+    # breakpoint coverage reads its lines as not run. Measured on a consumer's baseline of 34 suites:
+    # 314 mutants dropped as uncovered, of lines that their own suite ran.
+    #
+    # A breakpoint binds when its function first runs. So the first test file runs the source on
+    # one branch, then compiles more script files than the cache holds, and the second test file
+    # runs the other branch. Only the second one can cover line 4.
+    #
+    # The baseline runs in a CHILD PROCESS. The cache belongs to the process, not to a runspace, so
+    # a fill in this process would clear it here too, and the coverage run of this repository would
+    # lose the lines of each test file after this one.
+    #
+    # Twice: one after another in the child, and side by side in two worker processes of the child,
+    # each over its own copy of the files. A worker's lines come back named as the first copy names
+    # them, or the candidates of that copy would all read as not covered.
+    BeforeAll {
+        # Get-PSMutationPesterPath: the child imports the Pester that this run uses.
+        . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'src' -AdditionalChildPath 'PSMutation.Pester.ps1')
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $dir = Join-Path $root 'primary'
+        $other = Join-Path $dir 'other'
+        New-Item -ItemType Directory -Path $other | Out-Null
+        for ($i = 0; $i -lt 1200; $i++) { [System.IO.File]::WriteAllText((Join-Path $other "o$i.ps1"), "`$null = $i") }
+        $script:probeSrc = Join-Path $dir 'Probe.ps1'
+        # Line 4 is the assertion below.
+        Set-Content -LiteralPath $script:probeSrc -Encoding utf8 -Value @(
+            'function Get-Probe {', '    param($Flag)', '    if ($Flag) {', '        return 42', '    }', '    return 0', '}')
+        $fill = Join-Path $dir 'Fill.Tests.ps1'
+        Set-Content -LiteralPath $fill -Encoding utf8 -Value @'
+BeforeAll { . (Join-Path $PSScriptRoot 'Probe.ps1') }
+Describe 'fill' {
+    It 'runs the source, then compiles more script files than the cache of PowerShell holds' {
+        Get-Probe $false | Should -Be 0
+        foreach ($file in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'other')) { . $file.FullName }
+    }
+}
+'@
+        $probe = Join-Path $dir 'Probe.Tests.ps1'
+        Set-Content -LiteralPath $probe -Encoding utf8 -Value @'
+BeforeAll { . (Join-Path $PSScriptRoot 'Probe.ps1') }
+Describe 'Get-Probe' { It 'answers' { Get-Probe $true | Should -Be 42 } }
+'@
+        $copy = Join-Path $root 'copy'
+        Copy-Item -LiteralPath $dir -Destination $copy -Recurse
+        $driver = Join-Path $root 'Baseline.ps1'
+        Set-Content -LiteralPath $driver -Encoding utf8 -Value @'
+param($Pester, $Src, $Fill, $Probe, $Code, $Dir, [string[]]$Copy = @())
+Import-Module $Pester -Force
+foreach ($f in 'PSMutation.Runner.ps1', 'PSMutation.Pester.ps1', 'PSMutation.Sandbox.ps1') { . (Join-Path $Src $f) }
+$b = Invoke-PSMutationBaseline -TestPath $Fill, $Probe -MutateFiles $Code -SandboxRoot $Dir -WorkerRoot $Copy -Coverage
+@{ Passed = $b.Passed; Processes = $b.Processes; Lines = @($b.CoveredLines[[System.IO.Path]::GetFullPath($Code)]) } | ConvertTo-Json -Compress
+'@
+        $pwsh = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $common = @('-NoProfile', '-NonInteractive', '-File', $driver, '-Pester', (Get-PSMutationPesterPath),
+            '-Src', (Join-Path (Split-Path -Parent $PSScriptRoot) 'src'), '-Fill', $fill, '-Probe', $probe, '-Code', $script:probeSrc, '-Dir', $dir)
+        $script:baseline = @(& $pwsh @common)[-1] | ConvertFrom-Json
+        $script:parallel = @(& $pwsh @common -Copy $copy)[-1] | ConvertFrom-Json
+    }
+
+    It 'covers the lines that the second test file ran' {
+        $script:baseline.Passed | Should-BeTrue
+        $script:baseline.Processes | Should-Be 1
+        $script:baseline.Lines -contains 4 | Should-BeTrue
+    }
+
+    It 'covers the lines of both test files when they run side by side in worker processes, each over its own copy' {
+        # Line 6 only the first test file runs, over the first copy; line 4 only the second, over
+        # the other.
+        $script:parallel.Passed | Should-BeTrue
+        $script:parallel.Processes | Should-Be 2
+        $script:parallel.Lines -contains 4 | Should-BeTrue
+        $script:parallel.Lines -contains 6 | Should-BeTrue
+    }
+}
+
 Describe 'an equivalent mutant declared in the code, end to end (#262)' {
     BeforeAll {
         $script:inl = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-inl-$([System.Guid]::NewGuid().ToString('N'))"

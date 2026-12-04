@@ -339,6 +339,29 @@ same shell preparation a mutant uses, so the two cannot drift. Three things abou
   `#Requires -Modules Pester` cannot load -- 82 of 85 files in one consumer did. Before #248 every such
   mutant was scored Killed with no killer named, which is the shape to look for in an old report.
 
+**The baseline gives each test file a Pester run of its own, and with `workers` above one it runs
+them side by side in worker PROCESSES, over copies of the sandbox that are its own.** One run per
+file exists because PowerShell clears its compiled-script cache at about 1024 entries, and a line
+breakpoint does not bind to a compile made after the clear. That cache is the PROCESS's, which is why
+the parallel runs are processes and not runspaces of this one: side by side in one process they
+would fill it as fast as the serial runs do. Four things about it are easy to undo:
+
+- **The copies belong to the baseline** (`Get-PSMutationRunBaseline` makes and removes them, red or
+  green). Two test files running at once in one tree can meet in a file they both write, and a red
+  baseline for that reason is not one the consumer's CI ever shows. A copy costs about 1.5s on a
+  52-file consumer; the mutants make their own afterwards.
+- **The baseline's worker processes are closed before the mutants start**, so no mutant runs in a
+  process a baseline run has been in.
+- **A worker's covered lines are re-keyed to the primary sandbox** in `Receive-PSMutationBaselineJob`.
+  Keyed by the copy, every candidate of the primary would read as uncovered, and `coveredLinesOnly`
+  would drop it in silence. The cache-clear test in `EndToEnd.Tests.ps1` runs both arms for real.
+- **`DurationSeconds` is the larger of the wall clock and the SUM of the per-file times**, and the
+  timeouts are sized on it. Serially that is the wall clock, as before. In parallel the wall clock is
+  about the sum divided by the workers, and sizing on it would shorten the run-wide budget by about
+  that much. The sum is measured with the other workers running, so it then still gets the factor of
+  workers on top -- the load counted twice, deliberately toward patience rather than toward a
+  timeout scored as a kill.
+
 **Reuse is safe only for code read from disk afresh, and the child makes it so** (#249). The claim
 above -- "the covering suite dot-sources the file under test" -- was an assumption about the
 consumer. A suite that imports a module got the cached one back, so the child now removes every
@@ -1098,6 +1121,12 @@ lose in a hurry and expensive to rebuild, and because each one has already earne
   Both were multiplied by the workers too, which counted the load twice and made a deadline grow
   with its square: a consumer's run with 32 workers waited 5.6 hours on a hung mutant whose suite
   took 2.6 minutes. The argument above is about a solo measurement, and holds only for one.
+
+  The run-wide budget from a PARALLEL baseline is the one exception, and it is harmless. Its
+  seconds are the sum of per-file times measured side by side, so the load is in them, and they
+  are scaled anyway: the wall clock would shrink the budget by about the worker count, and no solo
+  time exists. No verdict reads it -- every candidate's file has its own deadline from the green
+  check -- so the double count only makes the green check and the run deadline more patient.
 
 - **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
   `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`

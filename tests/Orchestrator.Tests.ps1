@@ -1158,6 +1158,45 @@ Describe 'Get-PSMutationRunContext' {
         @($script:said | Where-Object { $_ -like '*no tests entry*: b.ps1, c.ps1' }).Count | Should-Be 1
     }
 
+    It 'runs the baseline in as many copies of the sandbox as the workers, past the first, and no more than its test files' {
+        # Three workers, three mutants, and two test files once one named twice is counted once: the
+        # baseline gets one copy beside the primary sandbox, where the mutants get two.
+        [ordered]@{
+            mutate          = @('src/a.ps1', 'src/b.ps1')
+            tests           = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/a.Tests.ps1', 'tests/b.Tests.ps1') }
+            sandboxSubtrees = @('src', 'tests')
+            operators       = @('BinaryOperator')
+            workers         = 3
+            reportPath      = 'reports/run.json'
+        } | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        Mock New-PSMutationSandbox {
+            $sb = Join-Path $script:root 'sandbox'
+            foreach ($rel in 'src/a.ps1', 'src/b.ps1', 'tests/a.Tests.ps1', 'tests/b.Tests.ps1') {
+                $dest = Join-Path $sb $rel
+                New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
+                Set-Content -LiteralPath $dest -Value '# copied by the sandbox'
+            }
+            $sb
+        }
+        Mock Select-PSMutationCandidate {
+            [pscustomobject]@{ Candidates = @('cand-1', 'cand-2', 'cand-3'); Unchanged = @(); PerFile = @() }
+        }
+        Mock Get-PSMutationRunBaseline {
+            [pscustomobject]@{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 1.0; Processes = 2; CoveredLines = @{} }
+        }
+        Mock New-PSMutationWorkerSandbox { , [string[]]@(for ($i = 1; $i -le $Count; $i++) { Join-Path $script:root "copy$i" }) }
+        Mock Assert-PSMutationWorkerGreen { @{} }
+        $script:said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-PSMutationOutput { foreach ($l in @($Lines)) { $script:said.Add($l.Text) } }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet | Out-Null
+        Should-Invoke Get-PSMutationRunBaseline -Exactly 1 -ParameterFilter {
+            $Copies -eq 1 -and ($Subtrees -join ',') -eq 'src,tests' -and $SandboxRoot -eq (Join-Path $script:root 'sandbox')
+        }
+        Should-Invoke New-PSMutationWorkerSandbox -Exactly 1 -ParameterFilter { $Count -eq 2 }
+        # The 2s the test files took, times the factor of 4 and the 3 workers, is over the 15s floor.
+        $script:said | Should-ContainCollection '  Baseline green in 1.0s, 2 test files at a time (2.0s of test time; per-mutant timeout 24s)'
+    }
+
     It 'checks the config paths reached the sandbox before running anything' {
         # Before the baseline, because after it the answer is a false statement about the tests
         # rather than a true one about the config.

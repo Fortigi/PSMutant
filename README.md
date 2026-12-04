@@ -445,7 +445,10 @@ above it.
 ## How it works
 
 1. **Baseline** — runs your tests once (must be green) with Pester code coverage over the
-   `mutate` files, recording which lines actually executed. A statement written over several
+   `mutate` files, recording which lines actually executed. Each test file gets a Pester run of
+   its own: PowerShell clears its cache of compiled scripts at about 1024 entries, and a coverage
+   breakpoint does not bind to a script compiled after the clear, so in one long run the lines of a
+   later test file could read as not run. A statement written over several
    lines counts on all of them: a line is covered when the innermost command spanning it ran, so
    the second line of a long condition is judged with the condition, and the body of a script
    block that never ran stays uncovered even though the pipeline holding it did. A line no
