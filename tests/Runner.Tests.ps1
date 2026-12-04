@@ -1019,6 +1019,14 @@ Describe 'Invoke-PSMutationParallelBaseline' {
     }
 
     It 'runs every test file once, one at a time in each worker, and returns the runs in the order of the test files' {
+        # A schedule that stops receiving waits forever. Bounded here, it fails this test at once,
+        # where it would otherwise hold the suite until the run cut it off.
+        $script:waits = 0
+        Mock Wait-PSMutationBaselineJob {
+            if (++$script:waits -gt 20) { throw 'the baseline kept waiting and received no run' }
+            $handles = [System.Threading.WaitHandle[]]@(foreach ($j in $Schedule.InFlight) { if ($null -ne $j) { $j.Async.AsyncWaitHandle } })
+            [void][System.Threading.WaitHandle]::WaitAny($handles, 100)
+        }
         $script:paths = [string[]]@('t0', 't1', 't2')
         $runs = Invoke-PSMutationParallelBaseline -TestPath $script:paths -MutateFiles @('m') -SandboxRoot 'root0' -WorkerRoot 'root1'
         @($runs | ForEach-Object { $_.Index }) -join ',' | Should-Be '0,1,2'
@@ -1204,48 +1212,56 @@ function Invoke-PSMutationBaselineFile {
 }
 
 Describe 'Start-PSMutationBaselineJob' {
-    # The text of Invoke-PSMutationBaselineWorker, run as a worker runs it, over a real test file --
-    # in a runspace of this process, so no process starts here. The worker re-roots the paths into
-    # its own sandbox.
+    # The text of Invoke-PSMutationBaselineWorker, run as a worker runs it, over a stand-in for the
+    # sources that hands back what it was given -- in a runspace of this process, with no Pester run,
+    # because every mutant of this file runs this suite. A real run in a worker process, with
+    # coverage, is proven in EndToEnd.Tests.ps1.
     BeforeAll {
         $script:sproot = Join-Path $TestDrive 'primary'
         $script:wroot = Join-Path $TestDrive 'worker'
-        foreach ($r in $script:sproot, $script:wroot) {
-            New-Item -ItemType Directory -Path (Join-Path $r 'src'), (Join-Path $r 'tests') -Force | Out-Null
-            Set-Content -LiteralPath (Join-Path $r 'src/b.ps1') -Value @('function Get-B {', '    param($x)', '    if ($x) { return 1 }', '    return 0', '}')
-            Set-Content -LiteralPath (Join-Path $r 'tests/b.Tests.ps1') -Value @(
-                "BeforeAll { . (Join-Path (Split-Path -Parent `$PSScriptRoot) 'src' 'b.ps1') }"
-                "Describe 'Get-B' { It 'is one' { Get-B `$true | Should -Be 1 } }")
-        }
-        $script:pesterManifest = Join-Path (Get-Module Pester).ModuleBase 'Pester.psd1'
+        $script:standIn = Join-Path $TestDrive 'stand-in.ps1'
+        Set-Content -LiteralPath $script:standIn -Value @'
+function Invoke-PSMutationBaselineFile {
+    param($TestPath, $MutateFiles, $SandboxRoot, [switch]$Coverage)
+    [pscustomobject]@{
+        TestPath = $TestPath; MutateFiles = @($MutateFiles); SandboxRoot = $SandboxRoot
+        Coverage = [bool]$Coverage; Location = (Get-Location).ProviderPath
+    }
+}
+'@
     }
 
-    It 'runs one test file of the primary sandbox in the sandbox of its worker, with coverage' {
-        Mock Get-PSMutationWarmShell {
-            $rs = [runspacefactory]::CreateRunspace()
-            $rs.Open()
-            $ps = [PowerShell]::Create()
-            $ps.Runspace = $rs
-            [void]$ps.AddScript('param($p) Import-Module $p -Force').AddParameter('p', $script:pesterManifest).Invoke()
-            $ps.Commands.Clear()
-            $ps
+    It 'starts one test file of the primary sandbox in the sandbox of its worker, with coverage, at this location' {
+        Mock Get-PSMutationWarmShell { [PowerShell]::Create() }
+        $real = $script:PSMutationBaselineSource
+        $script:PSMutationBaselineSource = @($script:standIn)
+        # Somewhere a fresh runspace does not start, so the location is the one handed over.
+        Push-Location -LiteralPath $TestDrive
+        try {
+            $job = Start-PSMutationBaselineJob -WorkerId 1 -WorkerRoot $script:wroot -SandboxRoot $script:sproot -Index 4 `
+                -TestPath (Join-Path $script:sproot 'tests/b.Tests.ps1') -MutateFiles @(Join-Path $script:sproot 'src/b.ps1') -Coverage
         }
-        $job = Start-PSMutationBaselineJob -WorkerId 1 -WorkerRoot $script:wroot -SandboxRoot $script:sproot -Index 4 `
-            -TestPath (Join-Path $script:sproot 'tests/b.Tests.ps1') -MutateFiles @(Join-Path $script:sproot 'src/b.ps1') -Coverage
+        finally { Pop-Location; $script:PSMutationBaselineSource = $real }
         try {
             $run = $job.Shell.EndInvoke($job.Async) | Select-Object -Last 1
             $job.WorkerId | Should-Be 1
             $job.Index | Should-Be 4
             $job.Root | Should-Be $script:wroot
             $job.TestPath | Should-Be (Join-Path $script:sproot 'tests/b.Tests.ps1')
-            $run.Result | Should-Be 'Passed'
-            $inWorker = [System.IO.Path]::GetFullPath((Join-Path $script:wroot 'src/b.ps1'))
-            @($run.Covered.Keys) -join ',' | Should-Be $inWorker
-            @($run.Covered[$inWorker] | Sort-Object) -join ',' | Should-Be '3'
-            Test-Path -LiteralPath (Join-Path $script:wroot 'coverage.xml') | Should-BeTrue
+            $run.TestPath | Should-Be ([System.IO.Path]::GetFullPath((Join-Path $script:wroot 'tests/b.Tests.ps1')))
+            @($run.MutateFiles) -join ',' | Should-Be ([System.IO.Path]::GetFullPath((Join-Path $script:wroot 'src/b.ps1')))
+            $run.SandboxRoot | Should-Be $script:wroot
+            $run.Coverage | Should-BeTrue
+            $run.Location | Should-Be ((Get-Item -LiteralPath $TestDrive).FullName)
             Should-Invoke Get-PSMutationWarmShell -Exactly 1 -ParameterFilter { $WorkerId -eq 1 -and $Process }
         }
-        finally { $job.Shell.Runspace.Dispose(); $job.Shell.Dispose() }
+        finally { $job.Shell.Dispose() }
+    }
+
+    It 'has a worker load the two files of this module that a baseline run calls into' {
+        @(foreach ($s in $script:PSMutationBaselineSource) { Split-Path -Leaf $s }) -join ',' |
+            Should-Be 'PSMutation.Runner.ps1,PSMutation.Pester.ps1'
+        foreach ($s in $script:PSMutationBaselineSource) { Test-Path -LiteralPath $s | Should-BeTrue }
     }
 }
 
