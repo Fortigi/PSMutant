@@ -1782,10 +1782,15 @@ Describe 'covered lines of a test file that runs after PowerShell cleared its sc
     # The baseline runs in a CHILD PROCESS. The cache belongs to the process, not to a runspace, so
     # a fill in this process would clear it here too, and the coverage run of this repository would
     # lose the lines of each test file after this one.
+    #
+    # Twice: one after another in the child, and side by side in two worker processes of the child,
+    # each over its own copy of the files. A worker's lines come back named as the first copy names
+    # them, or the candidates of that copy would all read as not covered.
     BeforeAll {
         # Get-PSMutationPesterPath: the child imports the Pester that this run uses.
         . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'src' -AdditionalChildPath 'PSMutation.Pester.ps1')
-        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $dir = Join-Path $root 'primary'
         $other = Join-Path $dir 'other'
         New-Item -ItemType Directory -Path $other | Out-Null
         for ($i = 0; $i -lt 1200; $i++) { [System.IO.File]::WriteAllText((Join-Path $other "o$i.ps1"), "`$null = $i") }
@@ -1808,24 +1813,36 @@ Describe 'fill' {
 BeforeAll { . (Join-Path $PSScriptRoot 'Probe.ps1') }
 Describe 'Get-Probe' { It 'answers' { Get-Probe $true | Should -Be 42 } }
 '@
-        $driver = Join-Path $dir 'Baseline.ps1'
+        $copy = Join-Path $root 'copy'
+        Copy-Item -LiteralPath $dir -Destination $copy -Recurse
+        $driver = Join-Path $root 'Baseline.ps1'
         Set-Content -LiteralPath $driver -Encoding utf8 -Value @'
-param($Pester, $Src, $Fill, $Probe, $Code, $Dir)
+param($Pester, $Src, $Fill, $Probe, $Code, $Dir, [string[]]$Copy = @())
 Import-Module $Pester -Force
-. (Join-Path $Src 'PSMutation.Runner.ps1')
-. (Join-Path $Src 'PSMutation.Pester.ps1')
-$b = Invoke-PSMutationBaseline -TestPath $Fill, $Probe -MutateFiles $Code -SandboxRoot $Dir -Coverage
-@{ Passed = $b.Passed; Lines = @($b.CoveredLines[[System.IO.Path]::GetFullPath($Code)]) } | ConvertTo-Json -Compress
+foreach ($f in 'PSMutation.Runner.ps1', 'PSMutation.Pester.ps1', 'PSMutation.Sandbox.ps1') { . (Join-Path $Src $f) }
+$b = Invoke-PSMutationBaseline -TestPath $Fill, $Probe -MutateFiles $Code -SandboxRoot $Dir -WorkerRoot $Copy -Coverage
+@{ Passed = $b.Passed; Processes = $b.Processes; Lines = @($b.CoveredLines[[System.IO.Path]::GetFullPath($Code)]) } | ConvertTo-Json -Compress
 '@
-        $out = & ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -NoProfile -NonInteractive `
-            -File $driver -Pester (Get-PSMutationPesterPath) `
-            -Src (Join-Path (Split-Path -Parent $PSScriptRoot) 'src') -Fill $fill -Probe $probe -Code $script:probeSrc -Dir $dir
-        $script:baseline = @($out)[-1] | ConvertFrom-Json
+        $pwsh = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $common = @('-NoProfile', '-NonInteractive', '-File', $driver, '-Pester', (Get-PSMutationPesterPath),
+            '-Src', (Join-Path (Split-Path -Parent $PSScriptRoot) 'src'), '-Fill', $fill, '-Probe', $probe, '-Code', $script:probeSrc, '-Dir', $dir)
+        $script:baseline = @(& $pwsh @common)[-1] | ConvertFrom-Json
+        $script:parallel = @(& $pwsh @common -Copy $copy)[-1] | ConvertFrom-Json
     }
 
     It 'covers the lines that the second test file ran' {
         $script:baseline.Passed | Should-BeTrue
+        $script:baseline.Processes | Should-Be 1
         $script:baseline.Lines -contains 4 | Should-BeTrue
+    }
+
+    It 'covers the lines of both test files when they run side by side in worker processes, each over its own copy' {
+        # Line 6 only the first test file runs, over the first copy; line 4 only the second, over
+        # the other.
+        $script:parallel.Passed | Should-BeTrue
+        $script:parallel.Processes | Should-Be 2
+        $script:parallel.Lines -contains 4 | Should-BeTrue
+        $script:parallel.Lines -contains 6 | Should-BeTrue
     }
 }
 

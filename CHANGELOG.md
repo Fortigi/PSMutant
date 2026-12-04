@@ -11,6 +11,19 @@ listed as uncovered. Measured on a suite of 34 files: 314 mutants. The baseline 
 file a Pester run of its own, joins the covered lines of all runs, and is green when every run is.
 The baseline takes longer: on that suite, 572 seconds against 344 seconds before.
 
+**The baseline runs its test files side by side when `workers` is above one.** Since each test file
+has a Pester run of its own, the baseline ran them one after another in one process. It now runs
+one test file at a time in each of up to `workers` worker processes, as the mutants run, and no more
+processes than there are test files. Each worker runs over its own copy of the sandbox, so two test
+files that run at the same time share no file; the copies are removed when the baseline ends, also
+when it fails. The covered lines and the verdict are those of all runs together, as before. A worker
+process that ends under a test file stops the run and names the file. The per-mutant timeout and
+the run deadline are sized on the time of the test files: with several workers, that is the sum of
+their runs, measured while the other workers ran, and not the shorter wall clock, so no budget
+shrinks. `durations.baselineSeconds` in the report holds that time, and the console line also gives
+the wall clock and how many test files ran at a time. Measured on a suite of 39 test files with 4
+workers: 345 seconds against 1090 seconds, and 5158 covered lines against 5146, with no line lost.
+
 ## [0.9.3] - 2026-11-09
 
 ### For consumers

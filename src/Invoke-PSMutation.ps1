@@ -131,18 +131,21 @@ function Get-PSMutationRunContext {
     # nothing at all -- a filter with no coverage behind it keeps no candidate.
     $coverageNeeded = Test-PSMutationCoverageNeeded -CoveredLinesOnly $coveredOnly `
         -Recheck $Recheck.IsPresent -HasMutateFile (@($t.Mutate).Count -gt 0)
-    $baseline = Get-PSMutationRunBaseline -Plan $t -SandboxRoot $SandboxRoot -Measure:$baselineNeeded `
-        -Coverage:$coverageNeeded -Quiet:$Quiet
-    # Derived on BOTH paths from the one duration, rather than a literal in the preview arm. A
-    # timeout nothing in a preview reads is unobservable, and every mutant of a hardcoded one
-    # survives a test that can only assert the preview did not throw.
     # Read from the config rather than from the selection, so the budget below is sized on the
     # concurrency the machine may see rather than on how many mutants this particular run found.
     $workers = Get-PSMutationWorkerCount -Cfg $Cfg
+    # The baseline runs its test files side by side in as many workers, one copy of the sandbox for
+    # each past the first, and no more copies than there are test files to run in them.
+    $copies = Get-PSMutationWorkerSandboxCount -Workers $workers -CandidateCount @($t.AllTests | Select-Object -Unique).Count
+    $baseline = Get-PSMutationRunBaseline -Plan $t -SandboxRoot $SandboxRoot -Copies $copies -Subtrees $Subtrees `
+        -Measure:$baselineNeeded -Coverage:$coverageNeeded -Quiet:$Quiet
+    # Derived on BOTH paths from the one duration, rather than a literal in the preview arm. A
+    # timeout nothing in a preview reads is unobservable, and every mutant of a hardcoded one
+    # survives a test that can only assert the preview did not throw.
     $timeout = Get-PSMutationTimeout -Cfg $Cfg -BaselineSeconds $baseline.DurationSeconds -Workers $workers
     if ($baselineNeeded) {
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Good' `
-                -Text ("  Baseline green in {0:N1}s (per-mutant timeout {1}s)" -f $baseline.DurationSeconds, $timeout))
+                -Text (Get-PSMutationBaselineText -Baseline $baseline -TimeoutSeconds $timeout))
     }
 
     $ops = Get-PSMutationOperatorList -Cfg $Cfg

@@ -43,6 +43,7 @@
             ReleaseNotes = 'PSMutant 0.10.0
 
 - A line that a test ran is no longer dropped as uncovered in a large suite.
+- The baseline runs its test files side by side when workers is above one.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.0'
         }
