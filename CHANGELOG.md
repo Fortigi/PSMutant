@@ -9,7 +9,7 @@ that runs first. A test file that loaded a source file again after the clear ran
 no breakpoint, so the lines that only this test file ran read as not run, and their mutants were
 listed as uncovered. Measured on a suite of 34 files: 314 mutants. The baseline now gives each test
 file a Pester run of its own, joins the covered lines of all runs, and is green when every run is.
-Each run costs about 0.4 seconds more.
+The baseline takes longer: on that suite, 572 seconds against 344 seconds before.
 
 ## [0.9.3] - 2026-11-09
 
