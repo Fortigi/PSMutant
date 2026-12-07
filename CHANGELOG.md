@@ -1,3 +1,18 @@
+## [0.10.0] - 2026-12-07
+
+### For consumers
+
+**The check before the first mutant runs each covering suite in one worker, not in all of them.**
+With `workers` above one, PSMutant runs every covering suite once, unmutated, where the mutants run,
+and refuses the run if one is red there. It ran each suite in every worker at once and the next suite
+only when all had finished, so the check cost one serial pass over every suite. Each suite now goes to
+the next free worker, and the workers run different suites side by side. Every worker's copy is a
+clone of the same sandbox in a process started the same way, so a suite red in one copy is red in
+each. Measured on a suite of 38 covering suites with 4 workers: 351 seconds against 970 seconds. The
+suite's time still sizes the deadline of its mutants, and a suite timed while some workers had no
+suite left to run is scaled up to the full load, so no deadline shrinks. A suite red in a worker is
+refused as before, and no suite starts after the first refusal.
+
 ## [0.9.3] - 2026-11-09
 
 ### For consumers

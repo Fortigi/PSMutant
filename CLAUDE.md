@@ -318,14 +318,25 @@ Four things about it are easy to undo:
 `Assert-PSMutationWorkerGreen` proves it green where the mutants run** (#248, #322). They are
 different places: each worker has its own sandbox copy and its own runspace or process. A
 suite green in the first and red in the second scores every mutant Killed. So before the loop, each
-distinct covering suite runs once unmutated in every worker -- through `Get-PSMutationSuiteShell`, the
-same shell preparation a mutant uses, so the two cannot drift. Three things about it:
+distinct covering suite runs once unmutated in a worker -- through `Get-PSMutationSuiteShell`, the
+same shell preparation a mutant uses, so the two cannot drift. Four things about it:
 
 - **It is called BEFORE the loop, by both callers, not from inside it.** A throw inside the loop is an
   interruption to `Invoke-PSMutationRun`, which writes a partial report saying "Interrupted after 0 of
   N" -- the wrong account of a run that was refused.
-- **Every worker, not one.** Each has its own sandbox copy, and a suite red in one copy kills that
-  worker's mutants only. The workers check in parallel, so it costs one pass, not one per worker.
+- **One worker per suite, not every worker.** Each suite goes to the next free worker, so the workers
+  run DIFFERENT suites side by side and the check costs about one pass divided by the workers. This
+  bullet used to say "every worker, not one", because a suite red in one copy kills that worker's
+  mutants only. That was the wrong unit: every copy is a clone of the primary in a shell started the
+  same way, so what a worker changes is the PLACE -- another directory, another process -- and every
+  worker shares that change, so one is enough to see it. Running each suite in all of them made the
+  check one SERIAL pass over every suite: measured on a 52-file consumer at 4 workers, 970s, against
+  351s spread out.
+- **A suite's time is its mutants' deadline, so it is measured under the load they will run under.**
+  The old check got that for free, every worker busy with the same suite. Spread out, the suites at
+  the tail of the check run while workers sit idle, so `Get-PSMutationGreenSecond` scales a time by
+  the workers over the FEWEST that were running while it was measured. Toward patience, for the
+  reason the budget section gives: a deadline too short scores ordinary contention as a kill.
 - **The baseline runs in a runspace of its own, never through `Invoke-Pester` in this module** (#322).
   Pester runs a suite in its CALLER'S session state, and called from here that is PSMutant's: a
   consumer's `Mock Write-Host -ModuleName $null` captured nothing, and a parameter filter reading an
@@ -1093,8 +1104,9 @@ lose in a hurry and expensive to rebuild, and because each one has already earne
   and a fast suite is still fast under contention.
 
   **Only a time measured ALONE is scaled** (#310). Each file's deadline (#253) and a first pass's
-  (#254) come from times measured in the workers while the others ran -- the green check runs each
-  suite in every worker at once and keeps the slowest copy -- so the contention is in them already.
+  (#254) come from times measured in the workers while the others ran -- the green check spreads the
+  suites over the workers and scales one measured while some sat idle -- so the contention is in them
+  already.
   Both were multiplied by the workers too, which counted the load twice and made a deadline grow
   with its square: a consumer's run with 32 workers waited 5.6 hours on a hung mutant whose suite
   took 2.6 minutes. The argument above is about a solo measurement, and holds only for one.
