@@ -1925,77 +1925,54 @@ Describe 'Get-PSMutationWorkerGreenFault' {
     }
 }
 
-Describe 'the unmutated suite, in a worker, before any mutant' {
-    # Real worker runspaces with Pester really imported, running stub child scripts -- the same
-    # shape as "a worker's child runspace" above. The stub decides its verdict from the paths it
-    # was handed, which is what shows a worker got ITS OWN re-rooted copy of the suite.
+Describe 'Read-PSMutationGreenJob (#256)' {
     BeforeAll {
-        $script:primary = Join-Path $TestDrive 'primary'
-        $script:second = Join-Path $TestDrive 'second'
-        New-Item -ItemType Directory -Path (Join-Path $script:primary 'tests'), (Join-Path $script:second 'tests') -Force | Out-Null
-        $script:greenCand = @(
-            [pscustomobject]@{ File = (Join-Path $script:primary 'src/a.ps1') },
-            [pscustomobject]@{ File = (Join-Path $script:primary 'src/b.ps1') }
-        )
-        $script:greenMap = @{
-            (Join-Path $script:primary 'src/a.ps1') = @(Join-Path $script:primary 'tests/a.Tests.ps1')
-            (Join-Path $script:primary 'src/b.ps1') = @(Join-Path $script:primary 'tests/b.Tests.ps1')
+        function script:GreenStub {
+            param([bool]$Done, [double]$Elapsed = 0)
+            [pscustomobject]@{ WorkerId = 4; Async = [pscustomobject]@{ IsCompleted = $Done }; Clock = [pscustomobject]@{ Elapsed = [timespan]::FromSeconds($Elapsed) } }
         }
-        function Invoke-GreenForTest {
-            param([int]$TimeoutSeconds = 30, [switch]$OneWorker)
-            $extra = $OneWorker ? @() : @($script:second)
-            Assert-PSMutationWorkerGreen -Candidates $script:greenCand -TestsByFile $script:greenMap -AllTests @() `
-                -TimeoutSeconds $TimeoutSeconds -SandboxRoot $script:primary -WorkerSandbox $extra
-        }
-    }
-    # Closed once, after the block, not after every test: with two workers each is a process (#256),
-    # and starting two per test cost every mutant of Runner.ps1 about twenty seconds.
-    AfterAll { Close-PSMutationWarmRunspacePool }
-
-    It 'passes when every suite is green' {
-        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Passed"; Ran = 1; Killers = @() }' }
-        $seconds = Invoke-GreenForTest
-        # And it says how long each mutate file's suite took, which sizes its deadline (#253).
-        (@($seconds.Keys | Sort-Object | ForEach-Object { Split-Path $_ -Leaf }) -join ',') | Should-Be 'a.ps1,b.ps1'
-        foreach ($k in $seconds.Keys) { $seconds[$k] | Should-BeGreaterThan 0 }
+        Mock Resume-PSMutationWorkerBreakpoint { }
     }
 
-    It 'refuses a suite red in the worker it ran in, naming it, the worker and the failed tests' {
-        # Red in its own copy, the second worker's: the suite was re-rooted into the worker that
-        # ran it, and the first suite, green in the primary, does not hide the fault.
-        Mock Get-PSMutationWarmPesterScript {
-            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*second*b.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; Killers = @("B.copy") }'
-        }
-        # Relative to the source root, as the report names files -- not the temp sandbox path.
-        { Invoke-GreenForTest } | Should-Throw -ExceptionMessage 'The covering suite passed the baseline but fails in a worker, which is where every mutant runs: tests/b.Tests.ps1 in worker 1. Failed: B.copy. *'
+    It 'hands back what a finished job said' {
+        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = 'Passed' } }
+        Mock Stop-PSMutationJob { throw 'must not be asked' }
+        (Read-PSMutationGreenJob -Job (GreenStub $true) -TimeoutSeconds 5).Result | Should-Be 'Passed'
     }
 
-    It 'refuses a suite that ends its worker PROCESS, without waiting out the timeout (#256)' {
-        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [System.Environment]::Exit(3)' }
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        # Either worker: both suites end their process at once, and which exit is seen first is a race.
-        { Invoke-GreenForTest -TimeoutSeconds 60 } | Should-Throw -ExceptionMessage 'The unmutated covering suite ended the worker process running it: tests/?.Tests.ps1 in worker ?. *'
-        $sw.Elapsed.TotalSeconds | Should-BeLessThan 20
+    It 'says nothing for a job still running inside its timeout, and resumes its worker' {
+        # Resumed at every look, so a worker stopped at a breakpoint does not wait out the timeout.
+        Mock Test-PSMutationWorkerExited { $false }
+        Mock Receive-PSMutationJob { throw 'must not be read' }
+        Mock Stop-PSMutationJob { throw 'must not be stopped' }
+        Should-BeNull -Actual (Read-PSMutationGreenJob -Job (GreenStub $false 3) -TimeoutSeconds 10)
+        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 1 -ParameterFilter { $WorkerId -eq 4 }
     }
 
-    It 'asks for EVERY failing test, not the first' {
-        # Paid once per run, and read by a person who has to act on it.
-        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Killers = @("all=$recordAllKillers") }' }
-        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: all=True.*'
+    It 'says Crashed for a job whose worker died, before its timeout' {
+        Mock Test-PSMutationWorkerExited { $WorkerId -eq 4 }
+        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = $Outcome } }
+        (Read-PSMutationGreenJob -Job (GreenStub $false 1) -TimeoutSeconds 60).Result | Should-Be 'Crashed'
     }
 
-    It 'refuses a suite that overruns the per-mutant timeout, and discards the runspace it stopped' {
-        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) Start-Sleep -Seconds 30' }
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        { Invoke-GreenForTest -TimeoutSeconds 1 -OneWorker } | Should-Throw -ExceptionMessage '*did not finish within the per-mutant timeout of 1 s*'
-        $sw.Elapsed.TotalSeconds | Should-BeLessThan 20
-        $script:PSMutationWarmShell.ContainsKey(0) | Should-BeFalse
+    It 'says TimedOut for a job still running at its timeout, and not before' {
+        Mock Test-PSMutationWorkerExited { $false }
+        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = $Outcome } }
+        (Read-PSMutationGreenJob -Job (GreenStub $false 5) -TimeoutSeconds 5).Result | Should-Be 'TimedOut'
+        Should-BeNull -Actual (Read-PSMutationGreenJob -Job (GreenStub $false 4.9) -TimeoutSeconds 5)
     }
+}
 
-    It 'runs nothing for no candidates' {
-        Mock Get-PSMutationSuiteShell { throw 'must not run' }
-        (Assert-PSMutationWorkerGreen -Candidates @() -TestsByFile @{} -AllTests @('t.ps1') `
-                -TimeoutSeconds 5 -SandboxRoot $script:primary).Count | Should-Be 0
+Describe 'Get-PSMutationGreenSecond' {
+    # The deadline of a suite's mutants reads this, so a time taken under less load than they run
+    # under must grow, and one taken under the same load must not.
+    It 'gives <Elapsed>s timed with <Fewest> of <Workers> workers running as <Expected>s' -ForEach @(
+        @{ Elapsed = 10; Workers = 4; Fewest = 4; Expected = 10 }
+        @{ Elapsed = 10; Workers = 4; Fewest = 1; Expected = 40 }
+        @{ Elapsed = 10; Workers = 4; Fewest = 2; Expected = 20 }
+        @{ Elapsed = 10; Workers = 1; Fewest = 1; Expected = 10 }
+    ) {
+        Get-PSMutationGreenSecond -ElapsedSeconds $Elapsed -Workers $Workers -FewestRunning $Fewest | Should-Be $Expected
     }
 }
 
@@ -2022,7 +1999,13 @@ Describe 'the schedule of the unmutated check' {
             $script:started.Add("$(Split-Path $Suite[0] -Leaf)@$WorkerId@$([bool]$Process)")
             [pscustomobject]@{ WorkerId = $WorkerId; Async = [pscustomobject]@{ AsyncWaitHandle = [System.Threading.ManualResetEvent]::new($true) } }
         }
-        Mock Read-PSMutationGreenJob { [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } }
+        # A check that never collects what it reads waits forever. Bounded here, it fails the first
+        # test of this block at once, where it would otherwise hold the suite until the run cut it off.
+        $script:reads = 0
+        Mock Read-PSMutationGreenJob {
+            if (++$script:reads -gt 50) { throw 'the check kept reading and collected no job' }
+            [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
+        }
     }
 
     It 'checks each suite in one worker, not in every worker, and keeps every worker busy' {
@@ -2094,54 +2077,77 @@ Describe 'the schedule of the unmutated check' {
     }
 }
 
-Describe 'Get-PSMutationGreenSecond' {
-    # The deadline of a suite's mutants reads this, so a time taken under less load than they run
-    # under must grow, and one taken under the same load must not.
-    It 'gives <Elapsed>s timed with <Fewest> of <Workers> workers running as <Expected>s' -ForEach @(
-        @{ Elapsed = 10; Workers = 4; Fewest = 4; Expected = 10 }
-        @{ Elapsed = 10; Workers = 4; Fewest = 1; Expected = 40 }
-        @{ Elapsed = 10; Workers = 4; Fewest = 2; Expected = 20 }
-        @{ Elapsed = 10; Workers = 1; Fewest = 1; Expected = 10 }
-    ) {
-        Get-PSMutationGreenSecond -ElapsedSeconds $Elapsed -Workers $Workers -FewestRunning $Fewest | Should-Be $Expected
-    }
-}
-
-Describe 'Read-PSMutationGreenJob (#256)' {
+Describe 'the unmutated suite, in a worker, before any mutant' {
+    # Real worker runspaces with Pester really imported, running stub child scripts -- the same
+    # shape as "a worker's child runspace" above. The stub decides its verdict from the paths it
+    # was handed, which is what shows a worker got ITS OWN re-rooted copy of the suite.
     BeforeAll {
-        function script:GreenStub {
-            param([bool]$Done, [double]$Elapsed = 0)
-            [pscustomobject]@{ WorkerId = 4; Async = [pscustomobject]@{ IsCompleted = $Done }; Clock = [pscustomobject]@{ Elapsed = [timespan]::FromSeconds($Elapsed) } }
+        $script:primary = Join-Path $TestDrive 'primary'
+        $script:second = Join-Path $TestDrive 'second'
+        New-Item -ItemType Directory -Path (Join-Path $script:primary 'tests'), (Join-Path $script:second 'tests') -Force | Out-Null
+        $script:greenCand = @(
+            [pscustomobject]@{ File = (Join-Path $script:primary 'src/a.ps1') },
+            [pscustomobject]@{ File = (Join-Path $script:primary 'src/b.ps1') }
+        )
+        $script:greenMap = @{
+            (Join-Path $script:primary 'src/a.ps1') = @(Join-Path $script:primary 'tests/a.Tests.ps1')
+            (Join-Path $script:primary 'src/b.ps1') = @(Join-Path $script:primary 'tests/b.Tests.ps1')
         }
-        Mock Resume-PSMutationWorkerBreakpoint { }
+        function Invoke-GreenForTest {
+            param([int]$TimeoutSeconds = 30, [switch]$OneWorker)
+            $extra = $OneWorker ? @() : @($script:second)
+            Assert-PSMutationWorkerGreen -Candidates $script:greenCand -TestsByFile $script:greenMap -AllTests @() `
+                -TimeoutSeconds $TimeoutSeconds -SandboxRoot $script:primary -WorkerSandbox $extra
+        }
+    }
+    # Closed once, after the block, not after every test: with two workers each is a process (#256),
+    # and starting two per test cost every mutant of Runner.ps1 about twenty seconds.
+    AfterAll { Close-PSMutationWarmRunspacePool }
+
+    It 'passes when every suite is green' {
+        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Passed"; Ran = 1; Killers = @() }' }
+        $seconds = Invoke-GreenForTest
+        # And it says how long each mutate file's suite took, which sizes its deadline (#253).
+        (@($seconds.Keys | Sort-Object | ForEach-Object { Split-Path $_ -Leaf }) -join ',') | Should-Be 'a.ps1,b.ps1'
+        foreach ($k in $seconds.Keys) { $seconds[$k] | Should-BeGreaterThan 0 }
     }
 
-    It 'hands back what a finished job said' {
-        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = 'Passed' } }
-        Mock Stop-PSMutationJob { throw 'must not be asked' }
-        (Read-PSMutationGreenJob -Job (GreenStub $true) -TimeoutSeconds 5).Result | Should-Be 'Passed'
+    It 'refuses a suite red in the worker it ran in, naming it, the worker and the failed tests' {
+        # Red in its own copy, the second worker's: the suite was re-rooted into the worker that
+        # ran it, and the first suite, green in the primary, does not hide the fault.
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*second*b.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; Killers = @("B.copy") }'
+        }
+        # Relative to the source root, as the report names files -- not the temp sandbox path.
+        { Invoke-GreenForTest } | Should-Throw -ExceptionMessage 'The covering suite passed the baseline but fails in a worker, which is where every mutant runs: tests/b.Tests.ps1 in worker 1. Failed: B.copy. *'
     }
 
-    It 'says nothing for a job still running inside its timeout, and resumes its worker' {
-        # Resumed at every look, so a worker stopped at a breakpoint does not wait out the timeout.
-        Mock Test-PSMutationWorkerExited { $false }
-        Mock Receive-PSMutationJob { throw 'must not be read' }
-        Mock Stop-PSMutationJob { throw 'must not be stopped' }
-        Should-BeNull -Actual (Read-PSMutationGreenJob -Job (GreenStub $false 3) -TimeoutSeconds 10)
-        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 1 -ParameterFilter { $WorkerId -eq 4 }
+    It 'refuses a suite that ends its worker PROCESS, without waiting out the timeout (#256)' {
+        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [System.Environment]::Exit(3)' }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        # Either worker: both suites end their process at once, and which exit is seen first is a race.
+        { Invoke-GreenForTest -TimeoutSeconds 60 } | Should-Throw -ExceptionMessage 'The unmutated covering suite ended the worker process running it: tests/?.Tests.ps1 in worker ?. *'
+        $sw.Elapsed.TotalSeconds | Should-BeLessThan 20
     }
 
-    It 'says Crashed for a job whose worker died, before its timeout' {
-        Mock Test-PSMutationWorkerExited { $WorkerId -eq 4 }
-        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = $Outcome } }
-        (Read-PSMutationGreenJob -Job (GreenStub $false 1) -TimeoutSeconds 60).Result | Should-Be 'Crashed'
+    It 'asks for EVERY failing test, not the first' {
+        # Paid once per run, and read by a person who has to act on it.
+        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Killers = @("all=$recordAllKillers") }' }
+        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: all=True.*'
     }
 
-    It 'says TimedOut for a job still running at its timeout, and not before' {
-        Mock Test-PSMutationWorkerExited { $false }
-        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = $Outcome } }
-        (Read-PSMutationGreenJob -Job (GreenStub $false 5) -TimeoutSeconds 5).Result | Should-Be 'TimedOut'
-        Should-BeNull -Actual (Read-PSMutationGreenJob -Job (GreenStub $false 4.9) -TimeoutSeconds 5)
+    It 'refuses a suite that overruns the per-mutant timeout, and discards the runspace it stopped' {
+        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) Start-Sleep -Seconds 30' }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        { Invoke-GreenForTest -TimeoutSeconds 1 -OneWorker } | Should-Throw -ExceptionMessage '*did not finish within the per-mutant timeout of 1 s*'
+        $sw.Elapsed.TotalSeconds | Should-BeLessThan 20
+        $script:PSMutationWarmShell.ContainsKey(0) | Should-BeFalse
+    }
+
+    It 'runs nothing for no candidates' {
+        Mock Get-PSMutationSuiteShell { throw 'must not run' }
+        (Assert-PSMutationWorkerGreen -Candidates @() -TestsByFile @{} -AllTests @('t.ps1') `
+                -TimeoutSeconds 5 -SandboxRoot $script:primary).Count | Should-Be 0
     }
 }
 
