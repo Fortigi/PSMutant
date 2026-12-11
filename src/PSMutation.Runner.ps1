@@ -1560,36 +1560,62 @@ function Start-PSMutationGreenDispatch {
         $job = Start-PSMutationGreenJob -Suite $suite -WorkerId $w -WorkerRoot $Roots[$w] -SandboxRoot $SandboxRoot -Process:($Roots.Count -gt 1)
         $job | Add-Member -NotePropertyName Suite -NotePropertyValue $suite
         $job | Add-Member -NotePropertyName Clock -NotePropertyValue ([System.Diagnostics.Stopwatch]::StartNew())
-        # The fewest jobs that ran at once while this one did, itself included. The loop lowers it.
-        $job | Add-Member -NotePropertyName Fewest -NotePropertyValue $Roots.Count
+        $Running[$w] = $job
+    }
+    if ($Queue.Count -eq 0) { Start-PSMutationGreenLoad -Running $Running -Roots $Roots -SandboxRoot $SandboxRoot }
+}
+
+function Start-PSMutationGreenLoad {
+    <#
+    .SYNOPSIS
+        Give every idle worker a suite that is still being timed, to run as load only.
+    .DESCRIPTION
+        A suite's time sizes the deadline of its mutants, and its mutants run with every worker
+        busy. Once the queue is empty, the last suites run with workers idle, under less load than
+        their mutants will meet. So each idle worker runs one of those suites once more, its result
+        and its time unread, and the suites are timed under the load of the run.
+
+        It replaced a scaling of the time by the workers that sat idle, which assumed that a suite
+        runs as many times slower as workers run beside it. Measured on a consumer's run with 8
+        workers and 2 suites: a suite of 181s ran alone at the end, was scaled to 1448s, and its
+        mutants got a deadline of 97 minutes; a mutant that looped forever held the run for that
+        long. The suites still timed are given round in worker order, so each gets a share of the
+        load.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Starts pipelines on unmutated suites; nothing is written.')]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [hashtable]$Running,
+        [Parameter(Mandatory)] [string[]]$Roots,
+        [Parameter(Mandatory)] [string]$SandboxRoot
+    )
+    $ids = [int[]]@($Running.Keys)
+    [array]::Sort($ids)
+    $timed = @(foreach ($w in $ids) { if (-not $Running[$w].Load) { $Running[$w] } })
+    if ($timed.Count -eq 0) { return }
+    $next = 0
+    for ($w = 0; $w -lt $Roots.Count; $w++) {
+        if ($Running.ContainsKey($w)) { continue }
+        $suite = [string[]]$timed[$next % $timed.Count].Suite
+        $next++
+        # Always in a worker process: a worker is idle beside a timed one only when there are two.
+        $job = Start-PSMutationGreenJob -Suite $suite -WorkerId $w -WorkerRoot $Roots[$w] -SandboxRoot $SandboxRoot -Process
+        $job | Add-Member -NotePropertyName Suite -NotePropertyValue $suite
+        $job | Add-Member -NotePropertyName Clock -NotePropertyValue ([System.Diagnostics.Stopwatch]::StartNew())
+        $job | Add-Member -NotePropertyName Load -NotePropertyValue $true
         $Running[$w] = $job
     }
 }
 
-function Get-PSMutationGreenSecond {
-    # A suite's time as its mutants' deadline reads it. Pure. A suite timed while every worker ran
-    # is under the load its mutants run under, and is taken as measured. One timed while fewer ran,
-    # at the end of the check when the queue is empty, ran under LESS load than its mutants will, so
-    # its time is scaled by the workers it ran without. That errs toward patience: a deadline too
-    # short scores a slow mutant Killed.
-    [OutputType([double])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [double]$ElapsedSeconds,
-        [Parameter(Mandatory)] [int]$Workers,
-        [Parameter(Mandatory)] [int]$FewestRunning
-    )
-    return $ElapsedSeconds * $Workers / $FewestRunning
-}
-
 function Complete-PSMutationGreenJob {
     # Collect every job that has ended: its time into BySuite, a fault into Faults, its worker freed.
+    # A load job only frees its worker.
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [hashtable]$Running,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [hashtable]$BySuite,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[string]]$Faults,
-        [Parameter(Mandatory)] [int]$Workers,
         [Parameter(Mandatory)] [int]$TimeoutSeconds,
         [Parameter(Mandatory)] [string]$SandboxRoot
     )
@@ -1603,8 +1629,8 @@ function Complete-PSMutationGreenJob {
         $run = Read-PSMutationGreenJob -Job $job -TimeoutSeconds $TimeoutSeconds
         if ($null -eq $run) { continue }
         $Running.Remove($w)
-        $BySuite[$job.Suite -join "`n"] = Get-PSMutationGreenSecond -ElapsedSeconds $job.Clock.Elapsed.TotalSeconds `
-            -Workers $Workers -FewestRunning $job.Fewest
+        if ($job.Load) { continue }
+        $BySuite[$job.Suite -join "`n"] = $job.Clock.Elapsed.TotalSeconds
         # Named as the report names files, relative to the source root: the sandbox is a temp
         # directory the reader has never seen, and which copy a worker ran the worker number says.
         $shown = [string[]]@(foreach ($path in $job.Suite) { ConvertFrom-PSMutationSandboxPath -Path $path -SandboxRoot $SandboxRoot })
@@ -1633,7 +1659,9 @@ function Assert-PSMutationWorkerGreen {
         shares, and one worker is enough to see it.
 
         A suite's time sizes its mutants' deadlines, so it is measured where they run, with the
-        other workers busy; Get-PSMutationGreenSecond corrects one measured while fewer were.
+        other workers busy. Once the queue is empty, Start-PSMutationGreenLoad keeps the idle
+        workers busy with the suites still timed, and the check stops those load runs when the
+        last suite is timed.
 
         Every job is collected before any fault is raised, so no runspace is left mid-run when the
         refusal unwinds the run. No new suite starts once a fault is known.
@@ -1662,16 +1690,20 @@ function Assert-PSMutationWorkerGreen {
     $bySuite = @{}
     $faults = [System.Collections.Generic.List[string]]::new()
     Start-PSMutationGreenDispatch -Queue $queue -Running $running -Roots $roots -SandboxRoot $SandboxRoot
-    while ($running.Count -gt 0) {
-        foreach ($job in $running.Values) { $job.Fewest = [math]::Min($job.Fewest, $running.Count) }
+    while (@($running.Values | Where-Object { -not $_.Load }).Count -gt 0) {
         # Woken by the first job to end, and at most a second late for a dead process or a timeout,
         # which complete no handle. The worker count is capped at the 64 handles WaitAny takes.
         $handles = [System.Threading.WaitHandle[]]@(foreach ($job in $running.Values) { $job.Async.AsyncWaitHandle })
         $null = [System.Threading.WaitHandle]::WaitAny($handles, [timespan]::FromSeconds(1))
-        Complete-PSMutationGreenJob -Running $running -BySuite $bySuite -Faults $faults -Workers $roots.Count `
+        Complete-PSMutationGreenJob -Running $running -BySuite $bySuite -Faults $faults `
             -TimeoutSeconds $TimeoutSeconds -SandboxRoot $SandboxRoot
         if ($faults.Count -eq 0) { Start-PSMutationGreenDispatch -Queue $queue -Running $running -Roots $roots -SandboxRoot $SandboxRoot }
     }
+    # Only load runs are left. Stopped, not awaited: their results say nothing. In worker order,
+    # because a hashtable enumerates in bucket order.
+    $loads = [int[]]@($running.Keys)
+    [array]::Sort($loads)
+    foreach ($w in $loads) { [void](Stop-PSMutationJob -Job $running[$w]) }
     if ($faults.Count -gt 0) { throw $faults[0] }
     return Get-PSMutationFileSecond -Candidates $Candidates -TestsByFile $TestsByFile -AllTests $AllTests -SuiteSeconds $bySuite
 }

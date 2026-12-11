@@ -9,8 +9,9 @@ only when all had finished, so the check cost one serial pass over every suite. 
 the next free worker, and the workers run different suites side by side. Every worker's copy is a
 clone of the same sandbox in a process started the same way, so a suite red in one copy is red in
 each. Measured on a suite of 38 covering suites with 4 workers: 351 seconds against 970 seconds. The
-suite's time still sizes the deadline of its mutants, and a suite timed while some workers had no
-suite left to run is scaled up to the full load, so no deadline shrinks. A suite red in a worker is
+suite's time still sizes the deadline of its mutants. Once no suite is left in the queue, each idle
+worker runs a suite that is still timed once more, as load only, and these runs stop when the last
+suite is timed, so each suite is timed under the load of its mutants. A suite red in a worker is
 refused as before, and no suite starts after the first refusal.
 
 ## [0.9.3] - 2026-11-09

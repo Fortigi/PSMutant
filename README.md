@@ -612,8 +612,8 @@ with many test files. Before the first mutant, each covering suite runs once, un
 worker, with the workers running different suites side by side (the same pass that refuses a suite
 green only in your session), and that time sets the deadline for the files it covers:
 `max(floor, seconds × factor)`. It is **not** multiplied by `workers` again: the suite ran while
-the other workers ran theirs, so the contention is already in it -- and a suite timed while some
-workers had nothing left to run is scaled up to the full load. Multiplied again, a hung mutant of a run with 32
+the other workers ran theirs, so the contention is already in it -- and once the queue is empty, the
+idle workers run the suites still timed once more, as load only. Multiplied again, a hung mutant of a run with 32
 workers waited 128 times its suite. The report's `durations.perMutantTimeoutSeconds` is the
 largest deadline any mutant got.
 

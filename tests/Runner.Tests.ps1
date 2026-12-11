@@ -1963,19 +1963,6 @@ Describe 'Read-PSMutationGreenJob (#256)' {
     }
 }
 
-Describe 'Get-PSMutationGreenSecond' {
-    # The deadline of a suite's mutants reads this, so a time taken under less load than they run
-    # under must grow, and one taken under the same load must not.
-    It 'gives <Elapsed>s timed with <Fewest> of <Workers> workers running as <Expected>s' -ForEach @(
-        @{ Elapsed = 10; Workers = 4; Fewest = 4; Expected = 10 }
-        @{ Elapsed = 10; Workers = 4; Fewest = 1; Expected = 40 }
-        @{ Elapsed = 10; Workers = 4; Fewest = 2; Expected = 20 }
-        @{ Elapsed = 10; Workers = 1; Fewest = 1; Expected = 10 }
-    ) {
-        Get-PSMutationGreenSecond -ElapsedSeconds $Elapsed -Workers $Workers -FewestRunning $Fewest | Should-Be $Expected
-    }
-}
-
 Describe 'the schedule of the unmutated check' {
     # No runspace and no Pester: the job is a stub whose handle is already set, so these say which
     # worker gets which suite, and when, and nothing about running one.
@@ -2006,13 +1993,44 @@ Describe 'the schedule of the unmutated check' {
             if (++$script:reads -gt 50) { throw 'the check kept reading and collected no job' }
             [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
         }
+        $script:stopped = [System.Collections.Generic.List[string]]::new()
+        Mock Stop-PSMutationJob { $script:stopped.Add("$(Split-Path $Job.Suite[0] -Leaf)@$($Job.WorkerId)") }
     }
 
     It 'checks each suite in one worker, not in every worker, and keeps every worker busy' {
         # Three suites, two workers: a and b start at once, c on the first worker free. Under the old
-        # schedule this was six runs, every suite in both workers.
+        # schedule this was six runs, every suite in both workers. With the queue empty, the worker
+        # left idle runs c too, as load.
         $null = Invoke-ScheduleForTest -WorkerSandbox @('w1')
-        ($script:started -join ',') | Should-Be 'a.Tests.ps1@0@True,b.Tests.ps1@1@True,c.Tests.ps1@0@True'
+        ($script:started -join ',') | Should-Be 'a.Tests.ps1@0@True,b.Tests.ps1@1@True,c.Tests.ps1@0@True,c.Tests.ps1@1@True'
+    }
+
+    It 'gives each idle worker a suite still timed, in turn, once the queue is empty' {
+        # Two suites, four workers: a and b are timed in workers 0 and 1, and workers 2 and 3 run a
+        # and b once more, so the two are timed under the load of four, as their mutants will run.
+        $two = @($script:schedCand[0], $script:schedCand[1])
+        $null = Invoke-ScheduleForTest -WorkerSandbox @('w1', 'w2', 'w3') -Candidates $two
+        ($script:started -join ',') | Should-Be 'a.Tests.ps1@0@True,b.Tests.ps1@1@True,a.Tests.ps1@2@True,b.Tests.ps1@3@True'
+    }
+
+    It 'stops the load runs when the last suite is timed, and keeps no time or fault of theirs' {
+        # The load runs never end here, and one would be red: neither holds the check, refuses the
+        # run or gives a time, and both are stopped.
+        Mock Read-PSMutationGreenJob {
+            if (++$script:reads -gt 50) { throw 'the check kept reading and collected no job' }
+            if ($Job.Load) { return $null }
+            [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
+        }
+        $one = @($script:schedCand[0])
+        $seconds = Invoke-ScheduleForTest -WorkerSandbox @('w1', 'w2') -Candidates $one
+        ($script:stopped -join ',') | Should-Be 'a.Tests.ps1@1,a.Tests.ps1@2'
+        $seconds.Count | Should-Be 1
+    }
+
+    It 'starts no load run with one worker' {
+        $null = Invoke-ScheduleForTest -WorkerSandbox @() -Candidates @($script:schedCand[0])
+        ($script:started -join ',') | Should-Be 'a.Tests.ps1@0@False'
+        $script:stopped.Count | Should-Be 0
     }
 
     It 'gives the next suite to the worker that is free, never to one still running' {
@@ -2060,20 +2078,22 @@ Describe 'the schedule of the unmutated check' {
         Should-Invoke Read-PSMutationGreenJob -Exactly 2
     }
 
-    It 'scales a suite timed while fewer workers ran by the workers it ran without' {
-        # One suite, two workers: it ran alone, under half the load its mutants will see, so its time
-        # counts double. With one worker it ran under the load of one, and counts as measured.
+    It 'takes the time of a suite as measured, also when it is timed beside load runs' {
+        # One suite, one worker and two workers. With two, the idle worker runs the suite as load,
+        # so the time is under the load of two and is taken as measured. A scaling by the workers
+        # that sat idle gave a ratio of about 2: measured on a consumer's run, 8 times a suite
+        # of 181s, and a deadline of 97 minutes for a mutant that looped forever.
         $one = @($script:schedCand[0])
         Mock Read-PSMutationGreenJob {
+            if ($Job.Load) { return $null }
             ($Job.Clock.Elapsed.TotalSeconds -ge 1.2) ? [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } : $null
         }
         $alone = (Invoke-ScheduleForTest -WorkerSandbox @() -Candidates $one).Values | Select-Object -First 1
-        $halved = (Invoke-ScheduleForTest -WorkerSandbox @('w1') -Candidates $one).Values | Select-Object -First 1
+        $beside = (Invoke-ScheduleForTest -WorkerSandbox @('w1') -Candidates $one).Values | Select-Object -First 1
         # A ratio, not a number of seconds: each run ends at the second one-second slice, which a
-        # loaded machine delays. Both are about 2s of clock, so scaled the ratio is about 2, and
-        # unscaled about 1.
-        ($halved / $alone) | Should-BeGreaterThan 1.5
-        ($halved / $alone) | Should-BeLessThan 3
+        # loaded machine delays. Both are about 2s of clock, so the ratio is about 1.
+        ($beside / $alone) | Should-BeGreaterThan 0.6
+        ($beside / $alone) | Should-BeLessThan 1.5
     }
 }
 
