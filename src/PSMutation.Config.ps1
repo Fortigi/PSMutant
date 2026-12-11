@@ -1342,11 +1342,12 @@ function Get-PSMutationTimeoutByFile {
     # a mutant looping forever burned minutes before it was cut off.
     #
     # NOT times the workers (#310). The run-wide deadline scales by them because the baseline is
-    # measured alone; these seconds are not. Assert-PSMutationWorkerGreen runs each suite in every
-    # worker at once and takes the slowest copy, so the contention the factor of workers stands in
-    # for is already in them. Scaled again, a deadline grew with the square of the load: measured
-    # on a consumer's run with 32 workers, a mutant that hung waited 5.6 hours -- 4 x 32 times a
-    # suite of about 2.6 minutes -- where 4 times it is about 10 minutes.
+    # measured alone; these seconds are not. Assert-PSMutationWorkerGreen runs each suite in a
+    # worker while the others run theirs, and scales one timed while some sat idle, so the
+    # contention the factor of workers stands in for is already in them. Scaled again, a deadline
+    # grew with the square of the load: measured on a consumer's run with 32 workers, a mutant that
+    # hung waited 5.6 hours -- 4 x 32 times a suite of about 2.6 minutes -- where 4 times it is
+    # about 10 minutes.
     [OutputType([hashtable])]
     [CmdletBinding()]
     param(
