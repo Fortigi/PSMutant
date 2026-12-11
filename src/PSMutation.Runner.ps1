@@ -1562,7 +1562,9 @@ function Start-PSMutationGreenDispatch {
         $job | Add-Member -NotePropertyName Clock -NotePropertyValue ([System.Diagnostics.Stopwatch]::StartNew())
         $Running[$w] = $job
     }
-    if ($Queue.Count -eq 0) { Start-PSMutationGreenLoad -Running $Running -Roots $Roots -SandboxRoot $SandboxRoot }
+    # No test of the queue: with a suite left in it, the loop above left no worker idle, so the load
+    # starts only once the queue is empty.
+    Start-PSMutationGreenLoad -Running $Running -Roots $Roots -SandboxRoot $SandboxRoot
 }
 
 function Start-PSMutationGreenLoad {

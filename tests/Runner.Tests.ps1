@@ -2033,6 +2033,46 @@ Describe 'the schedule of the unmutated check' {
         $script:stopped.Count | Should-Be 0
     }
 
+    It 'gives worker 0 a load run when it is the one left idle' {
+        # Two suites, two workers: a ends first, so worker 0 is idle while b is still timed in
+        # worker 1, and worker 0 runs b as load until b is timed.
+        $script:bReads = 0
+        Mock Read-PSMutationGreenJob {
+            if ($Job.Load) { return $null }
+            if ((Split-Path $Job.Suite[0] -Leaf) -eq 'b.Tests.ps1' -and ++$script:bReads -lt 2) { return $null }
+            [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
+        }
+        $two = @($script:schedCand[0], $script:schedCand[1])
+        $null = Invoke-ScheduleForTest -WorkerSandbox @('w1') -Candidates $two
+        ($script:started -join ',') | Should-Be 'a.Tests.ps1@0@True,b.Tests.ps1@1@True,b.Tests.ps1@0@True'
+        ($script:stopped -join ',') | Should-Be 'b.Tests.ps1@0'
+    }
+
+    It 'gives the idle workers every suite still timed in turn, not the last ones first' {
+        # Three suites, five workers: workers 3 and 4 run a and b, the first two suites still
+        # timed, so c, timed in worker 2, gets no load run.
+        $null = Invoke-ScheduleForTest -WorkerSandbox @('w1', 'w2', 'w3', 'w4')
+        ($script:started -join ',') | Should-Be 'a.Tests.ps1@0@True,b.Tests.ps1@1@True,c.Tests.ps1@2@True,a.Tests.ps1@3@True,b.Tests.ps1@4@True'
+    }
+
+    It 'refuses no run and keeps no time when a load run ends red before its suite is timed' {
+        # The load run of a ends Failed while a is still timed in worker 0. Its result is unread:
+        # the check passes, with the one time of a.
+        $script:aReads = 0
+        $script:loadReads = 0
+        Mock Read-PSMutationGreenJob {
+            if ($Job.Load) {
+                if (++$script:loadReads -eq 1) { return [pscustomobject]@{ Result = 'Failed'; Ran = 1; Killers = @('t') } }
+                return $null
+            }
+            if (++$script:aReads -lt 2) { return $null }
+            [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
+        }
+        $seconds = Invoke-ScheduleForTest -WorkerSandbox @('w1') -Candidates @($script:schedCand[0])
+        $seconds.Count | Should-Be 1
+        ($script:started -join ',') | Should-Be 'a.Tests.ps1@0@True,a.Tests.ps1@1@True,a.Tests.ps1@1@True'
+    }
+
     It 'gives the next suite to the worker that is free, never to one still running' {
         # a is still running in worker 0 when b ends in worker 1, so c goes to worker 1. Started on
         # worker 0 instead, it would replace a's job, which would then never be read or stopped.
