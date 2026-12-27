@@ -161,6 +161,16 @@ Describe 'Select-PSMutationCandidate and parameter attributes' {
         ($sel.Candidates | ForEach-Object { "$($_.Line):$($_.Description)" }) | Should-Be '3:$true -> $false'
         ($sel.Uncovered | ForEach-Object { "$($_.Line):$($_.Description)" }) | Should-Be '8:$false -> $true'
     }
+
+    It 'leaves every attribute mutant uncovered in a file the tests loaded and ran nothing of' {
+        # Such a file has a covered set, and it is EMPTY. A binder that refuses an empty collection
+        # stops the whole run there, with no report, for a file that only has no tests yet.
+        $covered = @{ $script:mandatoryFull = [System.Collections.Generic.HashSet[int]]::new() }
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:mandatory) -IgnoreCall @() `
+            -Operators @('BooleanLiteral') -CoveredLinesOnly $true -CoveredLines $covered
+        $sel.Candidates.Count | Should-Be 0
+        ($sel.Uncovered | ForEach-Object { $_.Line }) -join ',' | Should-Be '3,8'
+    }
 }
 
 Describe 'Select-PSMutationCandidate' {

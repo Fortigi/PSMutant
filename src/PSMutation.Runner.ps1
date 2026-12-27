@@ -353,7 +353,8 @@ function Test-PSMutationAnyLineCovered {
     [OutputType([bool])]
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)] [System.Collections.Generic.HashSet[int]]$Covered,
+        # Empty for a file the tests loaded and ran nothing of.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.HashSet[int]]$Covered,
         [AllowNull()] [AllowEmptyCollection()] [int[]]$Line
     )
     foreach ($l in $Line) { if ($Covered.Contains($l)) { return $true } }
