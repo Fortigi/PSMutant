@@ -47,6 +47,47 @@ Describe 'Get-PSMutationScore' {
     }
 }
 
+Describe 'a score of 100 means every mutant was killed' {
+    BeforeAll {
+        # 2460 of 2461 is 99.959...%, which one decimal rounds to 100. The smallest runs cannot
+        # show the fault: up to 1999 mutants, one survivor still rounds to 99.9 by itself.
+        $script:oneSurvivor = @(
+            1..2460 | ForEach-Object { [pscustomobject]@{ File = 'a.ps1'; Status = 'Killed' } }
+            [pscustomobject]@{ File = 'a.ps1'; Status = 'Survived' }
+        )
+        $script:break100 = [pscustomobject]@{ break = 100 }
+    }
+
+    It 'fails a break threshold of 100 when one mutant of 2461 survived' {
+        $s = Get-PSMutationScore -Results $script:oneSurvivor
+        $s.Survived | Should-Be 1
+        $s.Score    | Should-Be 99.9
+        Get-PSMutationFailureReason -Summary $s -Thresholds $script:break100 | Should-Be 'BelowThreshold'
+        Get-PSMutationExitCode -Summary $s -Thresholds $script:break100 | Should-Be 1
+    }
+
+    It 'passes the same threshold when no mutant survived' {
+        # The pair: a cap applied to every run would fail the gate for good.
+        $killed = Get-PSMutationScore -Results @($script:oneSurvivor | Where-Object Status -eq 'Killed')
+        $killed.Score | Should-Be 100
+        Get-PSMutationExitCode -Summary $killed -Thresholds $script:break100 | Should-Be 0
+    }
+
+    It 'does not let the total score round an uncovered mutant away' {
+        $s = [pscustomobject]@{ Killed = 2460; Total = 2460 }
+        Get-PSMutationTotalScore -Summary $s -Skipped 1 | Should-Be 99.9
+        Get-PSMutationTotalScore -Summary $s -Skipped 0 | Should-Be 100
+    }
+
+    It 'leaves every other score rounded to the nearest decimal' {
+        # 66.67 goes UP to 66.7: rounding down instead would fail a threshold copied from an
+        # earlier run's printed score.
+        Get-PSMutationPercent -Killed 2 -Total 3 | Should-Be 66.7
+        Get-PSMutationPercent -Killed 0 -Total 3 | Should-Be 0
+        Get-PSMutationPercent -Killed 0 -Total 0 | Should-Be 0
+    }
+}
+
 Describe 'Get-PSMutationDeclaredEquivalent' {
     It 'returns an empty map when nothing is declared' {
         (Get-PSMutationDeclaredEquivalent -Equivalents $null).Count | Should-Be 0

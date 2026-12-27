@@ -43,6 +43,7 @@
             ReleaseNotes = 'PSMutant 0.9.3
 
 - PSMutant''s own Pester runs no longer put error annotations on a pull request.
+- A run with a survivor no longer scores 100%, so it no longer passes thresholds.break: 100.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.9.3'
         }
