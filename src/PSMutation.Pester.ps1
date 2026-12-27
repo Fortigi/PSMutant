@@ -429,21 +429,25 @@ function Get-PSMutationWarmShell {
         return $script:PSMutationWarmShell[$WorkerId]
     }
     Close-PSMutationWarmRunspace -WorkerId $WorkerId
-    # A worker PROCESS can fail its start by accident: it can end before its shell is ready, or open
-    # without a debugger. That is never the mutant's doing -- the mutant is written only after this
-    # returns -- so another process is started, a few times. A start that fails while its process
-    # lives for any other reason, such as an import of Pester that fails, fails the same way in a
-    # new process, and is thrown at once.
+    # A worker PROCESS can fail its start by accident: its runspace can fail to open, whether the
+    # process ended or lives on without answering, it can open without a debugger, or the process
+    # can end before its shell is ready. That is never the mutant's doing -- the mutant is written
+    # only after this returns -- so another process is started, a few times. A start that fails
+    # while its process lives for any other reason, such as an import of Pester that fails, fails
+    # the same way in a new process, and is thrown at once.
     for ($attempt = 1; ; $attempt++) {
         try { $shell = New-PSMutationWarmShell -WorkerId $WorkerId -Process:$Process; break }
         catch {
-            $accident = $_.FullyQualifiedErrorId -like 'PSMutationWorkerNoDebugger*' -or
-                (Test-PSMutationWorkerEnded -WorkerId $WorkerId)
+            $ended = Test-PSMutationWorkerEnded -WorkerId $WorkerId
+            $accident = $ended -or $_.FullyQualifiedErrorId -match '^PSMutationWorker(NotOpened|NoDebugger)'
             Close-PSMutationWorkerProcess -WorkerId $WorkerId
             if (-not $accident) { throw }
             if ($attempt -ge $script:PSMutationWorkerStartAttempts) {
                 throw "Worker $WorkerId could not start $attempt times in a row: $($_.Exception.Message)"
             }
+            # Said, not swallowed: a machine that keeps losing workers makes a run slow long before
+            # it stops one. The warning stream, so -Quiet does not hide it.
+            Write-Warning (Get-PSMutationWorkerRetryText -WorkerId $WorkerId -Ended $ended -Reason $_.Exception.Message)
         }
     }
     $script:PSMutationWarmRunspace[$WorkerId] = $shell.Runspace
@@ -460,6 +464,16 @@ $script:PSMutationWorkerStartAttempts = 3
 # start's own. A process that is ending closes its pipe before it counts as exited, and the
 # runspace sees the closed pipe first.
 $script:PSMutationWorkerEndWaitMs = 2000
+
+function Get-PSMutationWorkerRetryText {
+    # What a retried worker start says: which worker, whether its process had ended, and the error.
+    # Whether it had ended is the first question about the cause, and the error is the same either way.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [int]$WorkerId, [Parameter(Mandatory)] [bool]$Ended, [Parameter(Mandatory)] [string]$Reason)
+    $state = $Ended ? 'had ended' : 'was still running'
+    return "Worker $WorkerId did not start (its process $state), so another process is started: $Reason"
+}
 
 function Test-PSMutationWorkerEnded {
     # True when this worker runs in a process that has ended, or that ends within a moment.
@@ -479,7 +493,13 @@ function New-PSMutationWarmShell {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [int]$WorkerId, [switch]$Process)
     $rs = New-PSMutationWorkerRunspace -WorkerId $WorkerId -Process:$Process
-    $rs.Open()
+    # Named, so the caller can tell it from an import that fails. A worker that does not answer in
+    # time throws here exactly as one that ended does -- the same message -- while its process lives.
+    try { $rs.Open() }
+    catch {
+        throw [System.Management.Automation.ErrorRecord]::new($_.Exception, 'PSMutationWorkerNotOpened',
+            [System.Management.Automation.ErrorCategory]::OpenError, $WorkerId)
+    }
     # A worker process refuses Set-PSBreakpoint until its client says it can debug it -- measured:
     # "remote debugging is not supported by the current host" -- so Pester's breakpoint coverage,
     # and any suite that traces with a breakpoint action, failed in a worker and passed in this

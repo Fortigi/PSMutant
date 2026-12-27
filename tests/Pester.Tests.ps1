@@ -836,8 +836,8 @@ Describe 'a worker in a process of its own (#256)' {
     }
 
     Context 'a worker process whose start fails by accident' {
-        # A worker's start can fail by accident: its process ends before its runspace opens, or its
-        # runspace opens without a debugger -- when the worker's application private data arrives
+        # A worker's start can fail by accident: its process ends before its runspace opens, or lives
+        # on without answering, or its runspace opens without a debugger -- when the worker's application private data arrives
         # after the message that opens the runspace, or never. No mutant is written until the shell
         # is ready, so the failure is not the mutant's doing, and the run starts another process.
         # Measured on CI runs with four workers: a null Debugger stopped the run, its process alive.
@@ -869,7 +869,8 @@ Describe 'a worker in a process of its own (#256)' {
                 if ($script:failedStarts-- -gt 0) { return New-FailedStart -WorkerId $WorkerId -Failure $script:failure }
                 & $script:realRunspace -WorkerId $WorkerId -Process:$Process
             }
-            $shell = Get-PSMutationWarmShell -WorkerId 31 -Process
+            $shell = Get-PSMutationWarmShell -WorkerId 31 -Process -WarningVariable warned -WarningAction SilentlyContinue
+            "$warned" | Should-BeLikeString 'Worker 31 did not start (its process had ended), so another process is started: *'
             Should-Invoke New-PSMutationWorkerRunspace -Exactly 2
             $script:PSMutationWarmProcess[31].Process.Id | Should-NotBe $script:ended.Id
             $shell.Commands.Clear()
@@ -877,17 +878,24 @@ Describe 'a worker in a process of its own (#256)' {
             @($shell.Invoke())[-1] | Should-Be 'Pester'
         }
 
-        It 'starts another process when the first one opened without a debugger and lives on, and ends the first' {
-            # A process that lives on, as the worker whose private data came too late.
+        It 'starts another process when the first one <Name> and lives on, and ends the first' -ForEach @(
+            @{ Name = 'opened without a debugger'; Failure = 'Debugger'; Message = 'The worker process opened its runspace without a debugger.' }
+            @{ Name = 'did not open its runspace'; Failure = 'Open'; Message = '*A remote session might have ended.*' }
+        ) {
+            # A process that lives on, as the worker whose private data came too late, or as one that
+            # is too starved to answer: its Open gives up after a minute, with the error of a worker
+            # that ended.
+            $script:failure = $Failure
             $script:live = Start-Process -FilePath (Join-Path $PSHOME 'pwsh') -PassThru -NoNewWindow `
                 -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 120'
             $script:failedStarts = 1
             Mock New-PSMutationWorkerRunspace {
-                if ($script:failedStarts-- -gt 0) { return New-FailedStart -WorkerId $WorkerId -Failure 'Debugger' -Process $script:live }
+                if ($script:failedStarts-- -gt 0) { return New-FailedStart -WorkerId $WorkerId -Failure $script:failure -Process $script:live }
                 & $script:realRunspace -WorkerId $WorkerId -Process:$Process
             }
             try {
-                $shell = Get-PSMutationWarmShell -WorkerId 33 -Process
+                $shell = Get-PSMutationWarmShell -WorkerId 33 -Process -WarningVariable warned -WarningAction SilentlyContinue
+                "$warned" | Should-BeLikeString "Worker 33 did not start (its process was still running), so another process is started: $Message"
                 Should-Invoke New-PSMutationWorkerRunspace -Exactly 2
                 $script:PSMutationWarmProcess[33].Process.Id | Should-NotBe $script:live.Id
                 Should-BeTrue -Actual $script:live.WaitForExit(5000)
@@ -900,7 +908,7 @@ Describe 'a worker in a process of its own (#256)' {
 
         It 'stops after its attempts, says so, and leaves no process behind' {
             Mock New-PSMutationWorkerRunspace { New-FailedStart -WorkerId $WorkerId -Failure 'Debugger' }
-            { Get-PSMutationWarmShell -WorkerId 32 -Process } |
+            { Get-PSMutationWarmShell -WorkerId 32 -Process -WarningAction SilentlyContinue } |
                 Should-Throw -ExceptionMessage "Worker 32 could not start 3 times in a row: The worker process opened its runspace without a debugger."
             Should-Invoke New-PSMutationWorkerRunspace -Exactly $script:PSMutationWorkerStartAttempts
             $script:PSMutationWarmProcess.ContainsKey(32) | Should-BeFalse
