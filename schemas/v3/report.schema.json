@@ -105,7 +105,7 @@
     },
     "mutationScore": {
       "type": "number",
-      "description": "Full runs only. Percentage of killed over total, where total EXCLUDES declared equivalents."
+      "description": "Full runs only. Percentage of killed over total, where total EXCLUDES declared equivalents. Rounded to one decimal, and 100 only when every counted mutant was killed."
     },
     "totalMutationScore": {
       "type": "number",

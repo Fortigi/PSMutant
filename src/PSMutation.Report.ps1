@@ -166,6 +166,23 @@ function Get-PSMutationUnscoredCount {
     }
 }
 
+function Get-PSMutationPercent {
+    # Killed as a percentage of Total, to one decimal, and 100 only when every mutant died. Pure.
+    #
+    # Rounding alone takes 2460 of 2461 to 100, and the verdict is read from this number: a break
+    # threshold of 100 would then pass a run with a survivor in it, under a printed score that
+    # denies the survivor exists. So a run that missed any mutant stops at 99.9.
+    [OutputType([double])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [int]$Killed,
+        [Parameter(Mandatory)] [int]$Total
+    )
+    if ($Total -eq 0) { return 0.0 }
+    $percent = [math]::Round(100.0 * $Killed / $Total, 1)
+    return $Killed -lt $Total ? [math]::Min($percent, 99.9) : $percent
+}
+
 function Get-PSMutationScore {
     # Pure: turn result rows into a score summary. No I/O.
     #
@@ -224,7 +241,7 @@ function Get-PSMutationScore {
         else { $survived++ }
     }
     $total = $unscored.Scored.Count - $excluded
-    $score = $total -gt 0 ? [math]::Round(100.0 * $killed / $total, 1) : 0
+    $score = Get-PSMutationPercent -Killed $killed -Total $total
     return [pscustomobject]@{
         Score = $score; Killed = $killed; Survived = $survived; Total = $total
         TimedOut = $timedOut; CompileErrors = $unscored.CompileErrors; RuntimeErrors = $unscored.RuntimeErrors
@@ -1200,8 +1217,7 @@ function Get-PSMutationTotalScore {
         [Parameter(Mandatory)] $Summary,
         [Parameter(Mandatory)] [int]$Skipped
     )
-    $all = $Summary.Total + $Skipped
-    return $all -gt 0 ? [math]::Round(100.0 * $Summary.Killed / $all, 1) : 0
+    return Get-PSMutationPercent -Killed $Summary.Killed -Total ($Summary.Total + $Skipped)
 }
 
 function Get-PSMutationTotalScoreLine {
