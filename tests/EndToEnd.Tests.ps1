@@ -1069,10 +1069,13 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
             mutate     = @('src/m.ps1')
             tests      = @{ 'src/m.ps1' = @('tests/m.Tests.ps1') }
             operators  = @('BooleanLiteral')
+            recordAllKillers = $true
             reportPath = 'reports/m.json'
         } | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
         $report = Join-Path $proj 'reports/m.json'
-        Invoke-PSMutation -ConfigFile $config -SourceRoot $proj -Quiet | Out-Null
+        # Incremental, with every killer recorded, so the merge has each optional field to correct.
+        Invoke-PSMutation -ConfigFile $config -SourceRoot $proj -Incremental -Quiet | Out-Null
+        $before = (Get-Content $report -Raw | ConvertFrom-Json).testFiles.'tests/m.Tests.ps1'
         Add-Content -Path $testFile -Value "Describe 'added' { It 'is true' { Test-Flag `$true | Should -Be `$true } }"
 
         Invoke-PSMutation -ConfigFile $config -SourceRoot $proj -RecheckFrom $report -MergeIntoBaseline -Quiet | Out-Null
@@ -1082,6 +1085,12 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         $merged = $text | ConvertFrom-Json
         $merged.mergedFrom | Should-Be 2
         $merged.mutationScore | Should-Be 50
+        # Every number beside it is about the same rows.
+        $merged.totalMutationScore | Should-Be 50
+        $merged.perFile[0].score | Should-Be 50
+        Should-BeFalse -Actual $merged.killersComplete
+        Should-BeTrue -Actual ($merged.testFiles.'tests/m.Tests.ps1' -gt $before)
+        @($merged.incremental.files.PSObject.Properties).Count | Should-Be 0
         Should-BeTrue -Actual (Test-AgainstSchema -Json $text)
     }
 

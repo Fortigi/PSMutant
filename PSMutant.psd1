@@ -45,6 +45,8 @@
 - A worker process that ends, does not answer, or starts without a debugger no longer stops the run.
 - The report says where each uncovered mutant is.
 - A report that a recheck was merged into now matches the report schema.
+- A report that a recheck was merged into no longer keeps old numbers.
+- A merged verdict no longer reaches another mutant with the same description.
 - An argument of [Parameter()] or [CmdletBinding()] is no longer always uncovered.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.0'
