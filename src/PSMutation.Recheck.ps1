@@ -149,6 +149,21 @@ function Get-PSMutationMergeFault {
     return , $faults.ToArray()
 }
 
+function Get-PSMutationMergeTargetFault {
+    <#
+    .SYNOPSIS
+        Why a recheck can never be merged into this kind of report, or an empty string.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Report)
+    # A merge writes a score. A partial report holds the mutants that ran first and a recheck report
+    # holds an earlier run's survivors, so a score over either is a percentage of a subset nobody
+    # chose -- and the report schema refuses one there.
+    if ($Report.mode -notin 'Partial', 'Recheck') { return '' }
+    return "that report is '$($Report.mode)', and a merge writes a score, which only a report of a finished run can carry."
+}
+
 function Get-PSMutationMergedMutant {
     <#
     .SYNOPSIS
@@ -603,6 +618,11 @@ function Invoke-PSMutationRecheckRun {
     $why = Test-PSMutationRecheckCompatible -Report $prior -SourceHashes $SourceHashes -Operators $Operators
     if ($why.Count -gt 0) {
         throw ("Cannot recheck against '$RecheckFrom': " + ($why -join '; ') + '. Run the full set to regenerate the report.')
+    }
+    # Before the loop: the kind of report is known now, and no verdict can change the answer.
+    $targetFault = $MergeIntoBaseline ? (Get-PSMutationMergeTargetFault -Report $prior) : ''
+    if ($targetFault) {
+        throw "Cannot merge into '$RecheckFrom': $targetFault Run the full set, or continue an interrupted run with -ResumeFrom."
     }
     $targets = Select-PSMutationRecheckCandidate -Candidates $Candidates -Report $prior -SandboxRoot $SandboxRoot -Equivalents $Equivalents
     Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Detail' `
