@@ -2048,6 +2048,29 @@ Describe 'Get-PSMutationWorkerGreenFault' {
         $f | Should-BeLikeString '*in worker 0. Failed: A.one. Both are clean runspaces*'
     }
 
+    It 'gives the error of the block when no failed test carries one' {
+        # A failed BeforeAll: Pester keeps its error on the block, so the names alone say nothing.
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one', 'A.two'); Unexplained = 2; Errors = @('A: setup failed.') }) `
+            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
+        $f | Should-BeLikeString '*in worker 0. Failed: A.one; A.two. None of them carried an error, but Pester reported: A: setup failed. Both are clean runspaces*'
+    }
+
+    It 'leaves the error of the block out when one failed test carries its own' {
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one -- locked', 'A.two'); Unexplained = 1; Errors = @('A: teardown') }) `
+            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
+        $f | Should-BeLikeString '*in worker 0. Failed: A.one -- locked; A.two. Both are clean runspaces*'
+    }
+
+    It 'leaves out the guard text that Pester 6.1.0 puts in place of the error, and keeps the rest' {
+        $guard = "A: A 'break' or 'continue' statement with a label that does not match any enclosing loop escaped from your code."
+        $run = [pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one'); Unexplained = 1; Errors = @($guard) }
+        Get-PSMutationWorkerGreenFault -Run $run -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5 |
+            Should-BeLikeString '*in worker 0. Failed: A.one. Both are clean runspaces*'
+        $run.Errors = @($guard, 'B: setup failed')
+        Get-PSMutationWorkerGreenFault -Run $run -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5 |
+            Should-BeLikeString '*Failed: A.one. None of them carried an error, but Pester reported: B: setup failed. Both*'
+    }
+
     It 'gives the error of each failed test, with one full stop after the last (#329)' {
         # The file run alone in a new session passes when the failure is the worker's own, so the
         # error is the one clue. Measured on Pester 6: an assertion message ends with a full stop.

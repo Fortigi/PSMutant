@@ -617,6 +617,8 @@ function Receive-PSMutationJob {
         FailedPath = @($result.FailedPath); PassedPath = @($result.PassedPath)
         Errors = @(Get-PSMutationOutsideTestError -Errors $result.Errors)
         KillerReason = @(Get-PSMutationKillerReason -KillerError $result.KillerError)
+        # How many failed tests gave no reason. All of them, when a BeforeAll failed.
+        Unexplained = @(foreach ($k in $result.KillerError) { if (-not (Get-PSMutationFirstLine -Message $k.Message)) { $k } }).Count
     }
 }
 
@@ -1568,11 +1570,33 @@ function Get-PSMutationWorkerGreenFault {
     $failed = ' No test failed, and Pester reported no error of a block or a test file: run the file alone in a new session to see it.'
     # An error that ends its own sentence keeps one full stop, not two.
     if ($outside.Count -gt 0) { $failed = " No test failed, but Pester reported: $((Join-PSMutationCappedList -Item $outside).TrimEnd('.'))." }
-    if ($named.Count -gt 0) { $failed = " Failed: $((Join-PSMutationCappedList -Item $named).TrimEnd('.'))." }
+    if ($named.Count -gt 0) { $failed = " Failed: $((Join-PSMutationCappedList -Item $named).TrimEnd('.')).$(Get-PSMutationSetupReason -Run $Run)" }
     return ("The covering suite passed the baseline but fails in a worker, which is where every mutant runs: $where.$failed " +
         'Both are clean runspaces, so it depends on something that differs between them -- most often the sandbox: ' +
         'a worker runs its own copy, so an absolute path into another copy, or a port or file another worker holds, ' +
         'fails there -- and every mutant it covers would be scored Killed by that failure rather than by a test.')
+}
+
+function Get-PSMutationSetupReason {
+    <#
+    .SYNOPSIS
+        What Pester reported on the block or the file, when no failed test carries an error. Pure.
+    .DESCRIPTION
+        A BeforeAll that fails also fails its tests, but Pester keeps the error on the block or the
+        file and leaves the tests without one. Named alone, the tests say nothing about the cause.
+
+        Only when NO failed test has a reason: beside one that has, the error of a block may be a
+        teardown that failed because of it. And without the text of Pester's guard for break and
+        continue, which Pester 6.1.0 puts in place of the real error of a failed BeforeAll: it would
+        send the reader to look for a loop label.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Run)
+    if ($Run.Unexplained -ne @($Run.KillerReason).Count) { return '' }
+    $reported = @(foreach ($e in $Run.Errors) { if ($e -notlike "*A 'break' or 'continue' statement*") { $e } })
+    if ($reported.Count -eq 0) { return '' }
+    return " None of them carried an error, but Pester reported: $((Join-PSMutationCappedList -Item $reported).TrimEnd('.'))."
 }
 
 function Join-PSMutationCappedList {

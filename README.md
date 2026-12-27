@@ -464,7 +464,8 @@ above it.
    functions or preferences. A suite green in your session but not there is refused, named with
    its failing tests and the first line of each one's error, because every mutant would otherwise
    be scored Killed by that failure. When
-   no test failed, the refusal gives what Pester reported instead: a failed `AfterAll`, or a
+   a `BeforeAll` failed, its tests carry no error, and the refusal adds the one Pester kept on the
+   block or the file. When no test failed, the refusal gives what Pester reported instead: a failed `AfterAll`, or a
    TestDrive that Pester could not remove because a file in it was still open. A suite that runs
    no test there, every test skipped or never discovered, is refused too: it can say nothing about
    any mutant it covers.

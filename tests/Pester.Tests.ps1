@@ -537,7 +537,7 @@ Describe 'fixture' {
 
         $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $true -sandboxRoot $TestDrive
 
-        (@($out.KillerError | ForEach-Object { "$($_.Name)=$($_.Message)" }) -join '|') | Should-Be "one=first`nsecond|two=only"
+        (@($out.KillerError | ForEach-Object { "$($_.Name)=$($_.Message)" }) -join '|') | Should-Be "d.one=first`nsecond|d.c.two=only"
     }
 
     It 'answers Passed having run NO test when a file''s discovery is ended (#251)' {

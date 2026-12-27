@@ -645,14 +645,14 @@ function Invoke-PSMutationChild {
         $c.Run.SkipRemainingOnFailure = 'Run'
     }
     $r = Invoke-Pester -Configuration $c
-    # The message of the first error of each failed test, beside its name (#329): a suite that fails
+    # The message of the first error of each failed test, beside its path (#329): a suite that fails
     # only in a worker passes when its file runs alone, so the refusal has nothing else to say why.
     # Whole, as Errors are, because the runner picks the line. A test that carries no error gives an
     # empty message. Defined in here, because only this function's text reaches a worker, and a
     # function of its own, for the complexity ceiling.
     function Get-KillerError($Failed) {
         foreach ($t in $Failed) {
-            [pscustomobject]@{ Name = $t.ExpandedName; Message = [string]@($t.ErrorRecord | Select-Object -First 1).Exception.Message }
+            [pscustomobject]@{ Name = $t.ExpandedPath; Message = [string]@($t.ErrorRecord | Select-Object -First 1).Exception.Message }
         }
     }
     # ExpandedName, not Name: a -ForEach case is one name and many tests, and a killer nobody

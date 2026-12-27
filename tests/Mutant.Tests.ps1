@@ -188,7 +188,20 @@ Describe 'the child a worker runs' {
             -CoveringTests @($failing) -WorkerId 0 -SandboxRoot $TestDrive
         $null = $job.Async.AsyncWaitHandle.WaitOne([timespan]::FromSeconds(30))
         $run = Receive-PSMutationJob -Job $job
-        "$($run.Result)|$($run.Killers -join '|')|$($run.KillerReason -join '|')" | Should-Be 'Failed|fails|fails -- why it failed'
+        "$($run.Result)|$($run.Killers -join '|')|$($run.KillerReason -join '|')" | Should-Be 'Failed|fails|d.fails -- why it failed'
+        $run.Unexplained | Should-Be 0
+    }
+
+    It 'counts the failed tests that carry no error, which is every one when a BeforeAll fails' {
+        # Pester keeps that error on the block, and the tests have none.
+        $setup = Join-Path $script:proj 'setup.Tests.ps1'
+        "Describe 'd' { BeforeAll { throw 'setup failed' }; It 'one' { 1 | Should -Be 1 }; It 'two' { 1 | Should -Be 1 } }" | Set-Content $setup -Encoding utf8
+        $job = Start-PSMutantEvaluation -Candidate $script:cand -Source $script:cand -Index 0 `
+            -MutatedContent $script:original -OriginalContent $script:original `
+            -CoveringTests @($setup) -WorkerId 0 -SandboxRoot $TestDrive -RecordAllKillers
+        $null = $job.Async.AsyncWaitHandle.WaitOne([timespan]::FromSeconds(30))
+        $run = Receive-PSMutationJob -Job $job
+        "$($run.Unexplained)|$($run.KillerReason -join '|')|$($run.Errors -join '|')" | Should-Be '2|d.one|d.two|d: setup failed'
     }
 
     It 'imports the Pester it is handed, not whatever the runspace resolves' {
