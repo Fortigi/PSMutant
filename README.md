@@ -450,13 +450,12 @@ above it.
    the second line of a long condition is judged with the condition, and the body of a script
    block that never ran stays uncovered even though the pipeline holding it did. A line no
    command spans at all — a `param()` default — is never covered, because nothing Pester
-   instruments can say whether it executed. The one exception is an argument of an attribute on
-   a parameter or a param block, such as `Mandatory = $true` in `[Parameter()]`: it counts as
-   covered when a line of its function's body ran, because a call that got past parameter
-   binding is where the attribute took effect. A test that calls the function without that
-   parameter and expects the error kills the mutant. An argument holding a script block, as
-   `[ValidateScript({ ... })]` does, is left to its own lines: that block runs only when its
-   parameter is bound.
+   instruments can say whether it executed. The one exception is an argument of
+   `[Parameter()]` or `[CmdletBinding()]`, such as `Mandatory = $true`: it counts as covered when
+   a line of its function's body ran, because PowerShell reads these two on every call. A test
+   that calls the function without that parameter and expects the error kills the mutant. A
+   validation attribute such as `[ValidateRange(1, 10)]` stays uncovered: it runs only when its
+   parameter is bound, and the body running does not show that it was.
 2. **Enumerate** — parses each file's AST and collects candidates; only those on covered
    lines are kept (an uncovered mutant is guaranteed to survive and teaches nothing).
 3. **Evaluate** — copies the source subtrees into a temp **sandbox**, splices each mutant

@@ -319,7 +319,8 @@ function Get-PSMutationFileCoveredLine {
 
 function Test-PSMutantCovered {
     # True if a candidate's line was executed by the baseline run, or, for a candidate inside the
-    # argument of a parameter attribute, if a line of that function's body was. Pure.
+    # argument of a [Parameter()] or [CmdletBinding()] attribute, if a line of that function's body
+    # was. Pure.
     #
     # The second half exists because no command spans an attribute argument, so on its own line
     # it reads as unreached on every run: `Mandatory = $true` was an uncovered mutant no test

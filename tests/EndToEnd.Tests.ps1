@@ -1776,7 +1776,7 @@ Describe 'uncovered mutants and parameter attributes, end to end' {
         # Get-Name is called by the test, Get-Unused never is.
         Set-Content -LiteralPath (Join-Path $script:att 'src/n.ps1') -Encoding utf8 -Value @'
 function Get-Name {
-    param([Parameter(Mandatory = $true)] [string]$Name)
+    param([Parameter(Mandatory = $true)] [string]$Name, [ValidateRange(1, 10)] [int]$Size = 5)
     "hi $Name"
 }
 function Get-Unused {
@@ -1784,7 +1784,8 @@ function Get-Unused {
 }
 '@
         # Calls Get-Name WITH its parameter and never without it, so the Mandatory mutant is reached
-        # and nothing checks it: a survivor, which is the honest answer for that test.
+        # and nothing checks it: a survivor, which is the honest answer for that test. -Size is never
+        # passed, so its ValidateRange never runs although the body does.
         Set-Content -LiteralPath (Join-Path $script:att 'tests/n.Tests.ps1') -Encoding utf8 -Value @'
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'n.ps1') }
 Describe 'n' { It 'greets' { Get-Name -Name 'x' | Should -Be 'hi x' } }
@@ -1795,7 +1796,7 @@ Describe 'n' { It 'greets' { Get-Name -Name 'x' | Should -Be 'hi x' } }
             mutate           = @('src/n.ps1')
             tests            = @{ 'src/n.ps1' = @('tests/n.Tests.ps1') }
             coveredLinesOnly = $true
-            operators        = @('BooleanLiteral')
+            operators        = @('BooleanLiteral', 'NumberLiteral')
             reportPath       = 'reports/r.json'
         } | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
         $null = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:att -Quiet
@@ -1810,11 +1811,12 @@ Describe 'n' { It 'greets' { Get-Name -Name 'x' | Should -Be 'hi x' } }
             Should-Be '2:$true -> $false:Survived'
     }
 
-    It 'lists the mutant of the function nothing called, by repo-relative file and line' {
-        $script:attDoc.skippedAsUncovered | Should-Be 1
-        @($script:attDoc.uncoveredMutants).Count | Should-Be 1
-        $row = $script:attDoc.uncoveredMutants[0]
-        "$($row.File):$($row.Line):$($row.Function):$($row.Description)" | Should-Be 'src/n.ps1:6:Get-Unused:$false -> $true'
+    It 'lists the rest as uncovered: the unbound parameter''s range and default, and the function nothing called' {
+        # The range bounds are the case that matters: evaluated, they would be reported as survivors
+        # of a check no test ran.
+        $script:attDoc.skippedAsUncovered | Should-Be 4
+        (@($script:attDoc.uncoveredMutants | ForEach-Object { "$($_.File):$($_.Line):$($_.Function):$($_.Description)" } | Sort-Object) -join '|') |
+            Should-Be 'src/n.ps1:2:Get-Name:1 -> 2|src/n.ps1:2:Get-Name:10 -> 11|src/n.ps1:2:Get-Name:5 -> 6|src/n.ps1:6:Get-Unused:$false -> $true'
     }
 
     It 'writes a report the shipped schema accepts' {

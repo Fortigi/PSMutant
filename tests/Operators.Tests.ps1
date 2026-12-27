@@ -1384,7 +1384,7 @@ Describe 'parameter attribute ranges' {
                         '            1'                                                         # 15
                         '    }'                                                                 # 16
                         '}'                                                                     # 17
-                        'function Get-Three { param([Parameter(Position = 1)] $z) }'            # 18
+                        'function Get-Three { param([System.Management.Automation.ParameterAttribute(Position = 1)] $z) }' # 18
                         'class Holder {'                                                        # 19
                         '    [OutputType(1)] [int] Get([int]$x) { return $x }'                 # 20
                         '}'                                                                     # 21
@@ -1394,28 +1394,29 @@ Describe 'parameter attribute ranges' {
         function RangeText { param($Range) $script:attrText.Substring($Range.Start, $Range.End - $Range.Start) }
     }
 
-    It 'gives each argument of an attribute on a param block, a parameter or an inline parameter' {
-        # Document order, and every argument once: the CmdletBinding one, both of Parameter's,
-        # both of ValidateRange's, the inline parameter's and the empty-bodied function's.
+    It 'gives each argument of Parameter and CmdletBinding, on a param block or an inline parameter' {
+        # Document order, and every argument once: the CmdletBinding one, both of Parameter's, the
+        # inline parameter's and the empty-bodied function's, which spells the type out in full.
         (@($script:attrRanges | ForEach-Object { RangeText $_ }) -join '|') |
-            Should-Be '$true|$true|0|1|10|$false|1'
+            Should-Be '$true|$true|0|$false|1'
     }
 
-    It 'leaves out an argument holding a script block, and an attribute on a body variable or a class method' {
-        # Paired with the kept ones above: ValidateScript, ValidateNotNull and the method's are on
-        # lines 6, 8 and 20, and no range starts on any of them.
+    It 'leaves out a validation attribute, and an attribute on a body variable or a class method' {
+        # Validation runs only when its parameter is bound, so a body that ran says nothing about
+        # it. Paired with the kept ones above: ValidateRange, ValidateScript, ValidateNotNull and
+        # the method's are on lines 5, 6, 8 and 20, and no range starts on any of them.
         $starts = @($script:attrRanges | ForEach-Object { $script:attrText.Substring(0, $_.Start).Split("`n").Count })
-        $starts | Should-BeCollection @(2, 4, 4, 5, 5, 11, 18)
+        $starts | Should-BeCollection @(2, 4, 4, 11, 18)
     }
 
     It 'gives the lines of the body statements, not of the param block' {
         $script:attrRanges[0].BodyLine | Should-BeCollection @(8, 9)
         # begin and process blocks both count, a statement over several lines counts whole.
-        ($script:attrRanges[5].BodyLine -join ',') | Should-Be '12,14,15'
+        ($script:attrRanges[3].BodyLine -join ',') | Should-Be '12,14,15'
     }
 
     It 'gives no body line for a function with an empty body' {
-        @($script:attrRanges[6].BodyLine).Count | Should-Be 0
+        @($script:attrRanges[4].BodyLine).Count | Should-Be 0
     }
 
     It 'gives an array, empty when the file has no parameter attribute' {

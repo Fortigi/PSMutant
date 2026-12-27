@@ -275,22 +275,23 @@ function Get-PSMutationIgnoredCallRange {
 function Get-PSMutationParamAttributeRange {
     <#
     .SYNOPSIS
-        Offset range of every argument of an attribute on a param block or a parameter, with the
-        lines of the body that param block belongs to.
+        Offset range of every argument of a [Parameter()] or [CmdletBinding()] attribute, with the
+        lines of the body whose param block it decorates.
     .DESCRIPTION
         Pester's coverage counts commands, and an attribute argument is not one: `Mandatory = $true`
         in a [Parameter()] attribute sits on a line no command spans, so the covered-lines filter
         reads it as unreached on every run, however thoroughly the function is tested. The
-        argument is evaluated whenever the function is CALLED, though, and a call that got past
+        parameter binder reads these two attributes on every CALL, though, and a call that got past
         parameter binding runs the body. So a body line that ran is the evidence the attribute was
         reached, and BodyLine is where to look for it.
 
-        An argument holding a script block is left out, as `[ValidateScript({ ... })]` is: that
-        block runs only when its parameter is bound, so a call that ran the body says nothing about
-        it, and reading it as covered would hand the loop a mutant no run executed.
+        Every other attribute is left out, because a body that ran is no evidence for it. A
+        validation attribute runs only when its parameter is BOUND: a call without -Size never
+        checks `[ValidateRange(1, 10)] $Size`, so reading its bounds as covered would hand the loop
+        a mutant no test executed, and report it as a survivor.
 
-        An attribute anywhere else -- on a variable in the body, on a class member -- is left out
-        too. A variable's attribute is part of a statement Pester already instruments.
+        An attribute on a variable in the body or on a class member is left out too. A variable's
+        attribute is part of a statement Pester already instruments.
     #>
     [OutputType([object[]])]
     [CmdletBinding()]
@@ -299,6 +300,8 @@ function Get-PSMutationParamAttributeRange {
     $attributes = @(Get-PSMutationNodeByKind -Ast $ast -Type ([System.Management.Automation.Language.AttributeAst]))
     # Comma operator so an empty result stays an array, as Get-PSMutationLoopRange does.
     return , @(foreach ($a in $attributes) {
+            # By resolved type rather than by name, so every spelling of the two is the same one.
+            if ($a.TypeName.GetReflectionAttributeType() -notin [System.Management.Automation.ParameterAttribute], [System.Management.Automation.CmdletBindingAttribute]) { continue }
             $body = Get-PSMutationAttributeBody -Attribute $a
             if ($null -eq $body) { continue }
             $lines = Get-PSMutationBodyLine -ScriptBlock $body
@@ -306,10 +309,6 @@ function Get-PSMutationParamAttributeRange {
             foreach ($p in $a.PositionalArguments) { $arguments.Add($p) }
             foreach ($n in $a.NamedArguments) { $arguments.Add($n.Argument) }
             foreach ($arg in $arguments) {
-                # Through the index rather than a Find predicate of its own: the argument's subtree
-                # is small, and the index is the one walk every operator here shares.
-                $blocks = @(Get-PSMutationNodeByKind -Ast $arg -Type ([System.Management.Automation.Language.ScriptBlockExpressionAst]))
-                if ($blocks.Count -gt 0) { continue }
                 [pscustomobject]@{ Start = $arg.Extent.StartOffset; End = $arg.Extent.EndOffset; BodyLine = $lines }
             }
         })
