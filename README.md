@@ -450,7 +450,12 @@ above it.
    the second line of a long condition is judged with the condition, and the body of a script
    block that never ran stays uncovered even though the pipeline holding it did. A line no
    command spans at all — a `param()` default — is never covered, because nothing Pester
-   instruments can say whether it executed.
+   instruments can say whether it executed. The one exception is an argument of
+   `[Parameter()]` or `[CmdletBinding()]`, such as `Mandatory = $true`: it counts as covered when
+   a line of its function's body ran, because PowerShell reads these two on every call. A test
+   that calls the function without that parameter and expects the error kills the mutant. A
+   validation attribute such as `[ValidateRange(1, 10)]` stays uncovered: it runs only when its
+   parameter is bound, and the body running does not show that it was.
 2. **Enumerate** — parses each file's AST and collects candidates; only those on covered
    lines are kept (an uncovered mutant is guaranteed to survive and teaches nothing).
 3. **Evaluate** — copies the source subtrees into a temp **sandbox**, splices each mutant
@@ -730,6 +735,8 @@ how well the tests check the code they run; the total says how much of the code 
 The summary prints it when the two differ. The thresholds gate on `mutationScore`.
 
 A full report also discloses what its score does **not** answer for: `skippedAsUncovered`,
+`uncoveredMutants` (one row per mutant counted there, with its `File`, `Line`, `Function`,
+`Operator` and `Description`, so you can name the lines no test reaches),
 `filesWithNoMutants` (files whose candidates the coverage filter removed entirely) and
 `filesWithNoCandidate` (files no operator matched at all). The last two are the two shapes of a
 vacuous 100%, kept apart because the fixes differ, and they are what `-ListOnly` shows you

@@ -43,6 +43,8 @@
             ReleaseNotes = 'PSMutant 0.10.0
 
 - A worker process that ends, does not answer, or starts without a debugger no longer stops the run.
+- The report says where each uncovered mutant is.
+- An argument of [Parameter()] or [CmdletBinding()] is no longer always uncovered.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.0'
         }
