@@ -840,6 +840,18 @@ Describe 'Get-PSMutationMergedMutant' {
             -Rechecked @()
         @($merged).Count | Should-Be 2
     }
+
+    It 'takes the test files that killed it from the recheck, and adds none where it names none' {
+        # Without them the merged report shows a kill that no file made. A bare survivor beside it
+        # keeps the field from being written on every row.
+        $fresh = script:Mu -Desc 'd1' -Status 'Killed'
+        $fresh | Add-Member -NotePropertyName KilledByFile -NotePropertyValue @('tests/a.Tests.ps1')
+        $merged = Get-PSMutationMergedMutant -Baseline @((script:Mu -Desc 'd1' -Status 'Survived'), (script:Mu -Desc 'd2' -Status 'Survived')) `
+            -Rechecked @($fresh, (script:Mu -Desc 'd2' -Status 'Survived'))
+        Should-BeTrue -Actual ($merged[0].KilledByFile -is [array])
+        $merged[0].KilledByFile -join '|' | Should-Be 'tests/a.Tests.ps1'
+        Should-BeNull -Actual $merged[1].PSObject.Properties['KilledByFile']
+    }
 }
 
 Describe 'Get-PSMutationMergedBaseline' {

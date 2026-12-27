@@ -702,6 +702,7 @@ function Receive-PSMutationJob {
     return [pscustomobject]@{
         Result = $outcome; Ran = [int]$result.Ran; Killers = @($result.Killers)
         FailedPath = @($result.FailedPath); PassedPath = @($result.PassedPath)
+        FailedFile = @($result.FailedFile)
     }
 }
 
@@ -750,8 +751,8 @@ function Get-PSMutationVerdict {
             "Scoring it would guess, and the guess flatters the score.")
     }
     # And the killers by the name a filter matches, which the runner tries first on the mutants
-    # after it (#254). Not published: the row carries Killers alone.
-    return [pscustomobject]@{ Status = 'Killed'; Killers = @($Run.Killers); KillerPath = @($Run.FailedPath) }
+    # after it (#254). Not published: the row carries Killers and KillerFile.
+    return [pscustomobject]@{ Status = 'Killed'; Killers = @($Run.Killers); KillerPath = @($Run.FailedPath); KillerFile = @($Run.FailedFile) }
 }
 
 function Complete-PSMutantEvaluation {
@@ -970,7 +971,7 @@ function New-PSMutationResultRow {
         [Parameter(Mandatory)] $Verdict,
         [Parameter(Mandatory)] [string]$DisplayFile
     )
-    return [pscustomobject]@{
+    $row = [pscustomobject]@{
         # Function is carried so an equivalence declaration can address this mutant by
         # the function it lives in rather than by a line number, which moves whenever
         # anything above the mutant is edited and takes the declaration stale with it.
@@ -995,6 +996,53 @@ function New-PSMutationResultRow {
         # recorded found 85. Read killersComplete, never the count.
         KilledBy = @($Verdict.Killers)
     }
+    # The files those tests are in, because a test's name does not say. Only on a row that has any:
+    # a timeout and a worker process that died are kills no file can be named for, and absent says so.
+    $files = @(foreach ($f in $Verdict.KillerFile) { $f })
+    if ($files.Count -gt 0) { $row | Add-Member -NotePropertyName KilledByFile -NotePropertyValue $files }
+    return $row
+}
+
+function Get-PSMutationTestWithoutKill {
+    <#
+    .SYNOPSIS
+        The mapped test files that killed no mutant, by their repo-relative paths. Pure.
+    .DESCRIPTION
+        What a reader does with this list is delete tests, so a file is on it only when every kill
+        it could have made is known to be another file's. A kill that names no mapped file -- a
+        timeout, a worker process that died, a row an earlier version wrote -- may be the work of any
+        file that covers the mutant, and keeps all of those off the list.
+
+        Derived from the MAPPED files rather than from the kills, so a file that ran and killed
+        nothing is named, and one that was never mapped is not: that is a config question.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '',
+        Justification = 'SandboxRoot is used inside the $display scriptblock, which the analyzer does not track.')]
+    [OutputType([string[]], [object[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results,
+        # Both as the plan holds them: sandbox paths.
+        [Parameter(Mandatory)] [hashtable]$TestsByFile,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$AllTests,
+        [Parameter(Mandatory)] [string]$SandboxRoot
+    )
+    # Everything in the spelling the rows use. A sandbox path never equals a row's path, and a list
+    # built by comparing the two names every file there is.
+    $display = { param($Path) ConvertFrom-PSMutationSandboxPath -Path $Path -SandboxRoot $SandboxRoot }
+    $mapped = [string[]]@(@(foreach ($t in $AllTests) { & $display $t }) | Select-Object -Unique)
+    $covering = @{}
+    foreach ($f in $TestsByFile.Keys) { $covering[(& $display $f)] = @(foreach ($t in $TestsByFile[$f]) { & $display $t }) }
+    # Ignoring case, because Windows may hand back another casing than the config's. Where case does
+    # tell two files apart, this can only leave a file off the list.
+    $busy = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in $Results) {
+        if ($r.Status -notin 'Killed', 'TimedOut') { continue }
+        $files = @($r.KilledByFile | Where-Object { $_ -in $mapped })
+        if ($files.Count -eq 0) { $files = Get-PSMutationCoveringSuite -File $r.File -TestsByFile $covering -AllTests $mapped }
+        $busy.UnionWith([string[]]$files)
+    }
+    return , [string[]]@($mapped | Where-Object { -not $busy.Contains($_) })
 }
 
 function Get-PSMutationFreeWorker {

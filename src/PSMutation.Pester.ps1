@@ -747,5 +747,14 @@ function Invoke-PSMutationChild {
         Killers = @(foreach ($t in $r.Failed) { $t.ExpandedName })
         FailedPath = @(@(foreach ($t in $r.Failed) { $t.Path -join '.' }) | Select-Object -Unique)
         PassedPath = @(@(foreach ($t in $r.Passed) { $t.Path -join '.' }) | Select-Object -Unique)
+        # The test files that failed, asked of the FILE and not of its tests: a file that does not
+        # load, or whose AfterAll fails, kills the mutant with no failed test to name it. Relative to
+        # this worker's sandbox and with forward slashes, as the report spells a path, because each
+        # worker has a sandbox of its own. The module's converter is not loaded here.
+        FailedFile = @(foreach ($k in $r.Containers) {
+                if ($k.Result -eq 'Failed') {
+                    [System.IO.Path]::GetRelativePath($sandboxRoot, $k.Item.FullName).Replace([System.IO.Path]::DirectorySeparatorChar, '/')
+                }
+            })
     }
 }

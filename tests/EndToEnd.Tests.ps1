@@ -1928,3 +1928,47 @@ Describe 'warn' {
         @($m.KilledBy) | Should-BeCollection @('prints each warning')
     }
 }
+
+Describe 'testsWithoutKills names the test files that killed nothing, and no other' {
+    # The whole path, because each half was right on its own while the run named every mapped file:
+    # the list compared sandbox paths with the names of tests.
+    BeforeAll {
+        $script:wk = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-e2e-wk-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $script:wk 'src'), (Join-Path $script:wk 'tests') -Force | Out-Null
+        'function Get-Size($n) { if ($n -gt 5) { ''big'' } else { ''small'' } }' |
+            Set-Content (Join-Path $script:wk 'src/size.ps1') -Encoding utf8
+        @'
+BeforeAll { . (Join-Path $PSScriptRoot '../src/size.ps1') }
+Describe 'Get-Size' { It 'tells big from small' { "$(Get-Size 5) $(Get-Size 6)" | Should -Be 'small big' } }
+'@ | Set-Content (Join-Path $script:wk 'tests/size.Tests.ps1') -Encoding utf8
+        "Describe 'idle' { It 'asserts nothing about the code' { 1 | Should -Be 1 } }" |
+            Set-Content (Join-Path $script:wk 'tests/idle.Tests.ps1') -Encoding utf8
+        $config = Join-Path $script:wk 'c.json'
+        [ordered]@{
+            mutate           = @('src/size.ps1')
+            tests            = @{ 'src/size.ps1' = @('tests/size.Tests.ps1', 'tests/idle.Tests.ps1') }
+            operators        = @('BinaryOperator', 'NumberLiteral')
+            recordAllKillers = $true
+            # Two, so one mutant runs in a sandbox that is not the one the plan's paths are in.
+            workers          = 2
+            reportPath       = 'reports/r.json'
+        } | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+        $script:wkRun = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:wk -Quiet
+        $script:wkText = Get-Content (Join-Path $script:wk 'reports/r.json') -Raw
+        $script:wkReport = $script:wkText | ConvertFrom-Json
+    }
+
+    AfterAll { Remove-Item $script:wk -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'leaves out the file that killed every mutant and names the idle one' {
+        "$($script:wkRun.Killed)/$($script:wkRun.Total)" | Should-Be '2/2'
+        $script:wkReport.testsWithoutKills -join '|' | Should-Be 'tests/idle.Tests.ps1'
+        @($script:wkReport.mutants | ForEach-Object { $_.KilledByFile -join '|' }) -join ',' |
+            Should-Be 'tests/size.Tests.ps1,tests/size.Tests.ps1'
+    }
+
+    It 'writes a report its schema accepts' {
+        $schema = Get-Content (Join-Path $PSScriptRoot '../schemas/v3/report.schema.json') -Raw
+        Test-Json -Json $script:wkText -Schema $schema | Should-BeTrue
+    }
+}

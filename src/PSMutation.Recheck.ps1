@@ -174,11 +174,16 @@ function Get-PSMutationMergedMutant {
             # row -- file, line, operator, description -- comes from the baseline, because that is
             # where it was measured and the recheck row is a projection of the same mutant.
             $fresh = $byKey[$key]
-            $out.Add([pscustomobject]@{
-                    Id = $b.Id; Function = $b.Function; File = $b.File; Line = $b.Line
-                    Operator = $b.Operator; Description = $b.Description
-                    Status = $fresh.Status; KilledBy = @($fresh.KilledBy)
-                })
+            $row = [pscustomobject]@{
+                Id = $b.Id; Function = $b.Function; File = $b.File; Line = $b.Line
+                Operator = $b.Operator; Description = $b.Description
+                Status = $fresh.Status; KilledBy = @($fresh.KilledBy)
+            }
+            # Only where the recheck row has it: a kill no test file could be named for has none.
+            foreach ($p in $fresh.PSObject.Properties['KilledByFile']) {
+                $row | Add-Member -NotePropertyName KilledByFile -NotePropertyValue @($p.Value)
+            }
+            $out.Add($row)
         }
         else { $out.Add($b) }
     }

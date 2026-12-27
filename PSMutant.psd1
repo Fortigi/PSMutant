@@ -44,6 +44,8 @@
 
 - A worker process that ends, does not answer, or starts without a debugger no longer stops the run.
 - The report says where each uncovered mutant is.
+- testsWithoutKills no longer lists test files that killed mutants.
+- A killed mutant names the test files that killed it.
 - An argument of [Parameter()] or [CmdletBinding()] is no longer always uncovered.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.0'

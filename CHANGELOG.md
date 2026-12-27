@@ -26,6 +26,19 @@ them. It now also lists them in `uncoveredMutants`, one row each with the `Id`, 
 lines no covering test executes. The field is optional in the report schema, so `schemaVersion`
 stays 3.
 
+**`testsWithoutKills` no longer lists test files that killed mutants.** With `recordAllKillers`, the
+report compared the paths of the test files with the names of the tests in `KilledBy`. The two never
+match, so every mapped test file was listed, also one that killed every mutant, by its path in a
+temporary directory. Do not delete a test because an earlier report listed it. The list now holds
+the paths your config names, and only files that killed nothing. When a kill has no known file, such
+as a timeout or a worker process that ended, no test file that covers that mutant is listed.
+
+**A killed mutant names the test files that killed it.** Its row now has `KilledByFile` beside
+`KilledBy`, because the name of a test does not say which file it is in. It also names a file that
+failed without a failed test, such as one that did not load. It is truncated as `KilledBy` is unless
+`killersComplete` is true, and absent when no file is known. The field is optional in the report
+schema, so `schemaVersion` stays 3.
+
 **An argument of `[Parameter()]` or `[CmdletBinding()]` is no longer always uncovered.** Pester's coverage counts
 commands, and `Mandatory = $true` in a `[Parameter()]` attribute is not one, so its mutant was
 skipped as uncovered on every run, however well the function was tested, and no test could change

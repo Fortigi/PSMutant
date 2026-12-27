@@ -511,6 +511,29 @@ Describe 'fixture' {
         $out.Ran | Should-Be 1
     }
 
+    It 'names each test file that failed, by its path in the sandbox, even one with no failed test' {
+        # Three ways a file kills a mutant, and only the first has a failed test to name it. The
+        # passing file beside them is what shows that the list is of failures and not of files.
+        $root = Join-Path $TestDrive "files-$([System.Guid]::NewGuid().ToString('N'))"
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $root 'tests') -Force).FullName
+        $fixture = [ordered]@{
+            'fails'    = "Describe 'd' { It 'x' { 1 | Should-Be 2 } }"
+            'loads'    = "throw 'does not load'"
+            'passes'   = "Describe 'd' { It 'x' { 1 | Should-Be 1 } }"
+            'teardown' = "Describe 'd' { It 'x' { 1 | Should-Be 1 }; AfterAll { throw 'teardown' } }"
+        }
+        $tests = foreach ($n in $fixture.Keys) {
+            $path = Join-Path $dir "$n.Tests.ps1"
+            $fixture[$n] | Set-Content -LiteralPath $path -Encoding utf8
+            $path
+        }
+
+        $out = & (Get-PSMutationWarmPesterScript) -tests $tests -recordAllKillers $true -sandboxRoot $root
+
+        ($out.FailedFile | Sort-Object) -join '|' | Should-Be 'tests/fails.Tests.ps1|tests/loads.Tests.ps1|tests/teardown.Tests.ps1'
+        @($out.Killers).Count | Should-Be 1
+    }
+
     It 'answers Passed having run NO test when a file''s discovery is ended (#251)' {
         # What a mutant that reaches `exit` while a test file loads looks like: Pester calls the
         # run Passed, and only the count says nothing was asked.

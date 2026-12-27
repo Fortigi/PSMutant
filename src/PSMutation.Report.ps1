@@ -892,10 +892,9 @@ function Write-PSMutationReport {
         # measured, 20 of 118 killed mutants still carried several -- so a row's length says
         # nothing about how many tests really kill it.
         [bool]$KillersComplete = $false,
-        # The mapped test files, so the report can name the ones that killed nothing. Only
-        # meaningful alongside a complete killer list, which is why the schema forbids the
-        # derived list without it.
-        [AllowEmptyCollection()] [string[]]$MappedTests = @(),
+        # The mapped test files that killed nothing, from Get-PSMutationTestWithoutKill. Only
+        # meaningful alongside a complete killer list, which is why the schema forbids it without one.
+        [AllowEmptyCollection()] [string[]]$TestsWithoutKills = @(),
         # What each mapped test file looked like when this report was written, so a later merge
         # can tell an added test from a deleted one. Length rather than a hash: see
         # Get-PSMutationMergeFault for why "unchanged" is the wrong question.
@@ -1000,13 +999,8 @@ function Write-PSMutationReport {
     # from one that cannot kill at all, so this list would name working tests as dead weight --
     # and what a reader does with it is delete them. Absent is the honest answer there.
     if ($KillersComplete) {
-        $killers = [System.Collections.Generic.HashSet[string]]::new(
-            [string[]]@($Results | ForEach-Object { $_.KilledBy } | Where-Object { $_ }))
-        # Compared on the mapped list rather than on the killers, so a test that ran and killed
-        # nothing is named and one that was never mapped is not: the second is a config question,
-        # not a test-quality one.
         $document | Add-Member -NotePropertyName testsWithoutKills -NotePropertyValue (
-            ConvertTo-PSMutationList -Value @($MappedTests | Where-Object { -not $killers.Contains($_) }))
+            ConvertTo-PSMutationList -Value $TestsWithoutKills)
     }
     # ADDED ONLY ON A SCOPED RUN, the same way. Written unconditionally they would put
     # "mode": null on every full report, which the schema's enum refuses -- absent is how a full
