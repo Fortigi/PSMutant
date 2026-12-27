@@ -440,14 +440,16 @@ function Get-PSMutationWarmShell {
         catch {
             $ended = Test-PSMutationWorkerEnded -WorkerId $WorkerId
             $accident = $ended -or $_.FullyQualifiedErrorId -match '^PSMutationWorker(NotOpened|NoDebugger)'
+            # Read before the close, which removes the worker's files.
+            $fault = "$($_.Exception.Message) $(Get-PSMutationWorkerEndText -WorkerId $WorkerId -Ended $ended)"
             Close-PSMutationWorkerProcess -WorkerId $WorkerId
             if (-not $accident) { throw }
             if ($attempt -ge $script:PSMutationWorkerStartAttempts) {
-                throw "Worker $WorkerId could not start $attempt times in a row: $($_.Exception.Message)"
+                throw "Worker $WorkerId could not start $attempt times in a row: $fault"
             }
             # Said, not swallowed: a machine that keeps losing workers makes a run slow long before
             # it stops one. The warning stream, so -Quiet does not hide it.
-            Write-Warning (Get-PSMutationWorkerRetryText -WorkerId $WorkerId -Ended $ended -Reason $_.Exception.Message)
+            Write-Warning "Worker $WorkerId did not start, so another process is started: $fault"
         }
     }
     $script:PSMutationWarmRunspace[$WorkerId] = $shell.Runspace
@@ -465,14 +467,17 @@ $script:PSMutationWorkerStartAttempts = 3
 # runspace sees the closed pipe first.
 $script:PSMutationWorkerEndWaitMs = 2000
 
-function Get-PSMutationWorkerRetryText {
-    # What a retried worker start says: which worker, whether its process had ended, and the error.
-    # Whether it had ended is the first question about the cause, and the error is the same either way.
+function Get-PSMutationWorkerEndText {
+    # What became of the process of a worker that did not start: still running, or its exit code
+    # and what it wrote to its error stream. The runspace's own error is the same text for every
+    # cause, so without this a worker that dies at each start leaves nothing to diagnose it by.
     [OutputType([string])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [int]$WorkerId, [Parameter(Mandatory)] [bool]$Ended, [Parameter(Mandatory)] [string]$Reason)
-    $state = $Ended ? 'had ended' : 'was still running'
-    return "Worker $WorkerId did not start (its process $state), so another process is started: $Reason"
+    param([Parameter(Mandatory)] [int]$WorkerId, [Parameter(Mandatory)] [bool]$Ended)
+    if (-not $Ended) { return 'Its process was still running.' }
+    $worker = $script:PSMutationWarmProcess[$WorkerId]
+    $wrote = Get-Content -LiteralPath (Join-Path $worker.Directory 'stderr') -Raw -ErrorAction Ignore
+    return "Its process had ended with exit code $($worker.Process.ExitCode) and wrote: $($wrote ? $wrote.Trim() : 'nothing')"
 }
 
 function Test-PSMutationWorkerEnded {

@@ -870,7 +870,7 @@ Describe 'a worker in a process of its own (#256)' {
                 & $script:realRunspace -WorkerId $WorkerId -Process:$Process
             }
             $shell = Get-PSMutationWarmShell -WorkerId 31 -Process -WarningVariable warned -WarningAction SilentlyContinue
-            "$warned" | Should-BeLikeString 'Worker 31 did not start (its process had ended), so another process is started: *'
+            "$warned" | Should-BeLikeString 'Worker 31 did not start, so another process is started: * Its process had ended with exit code 0 and wrote: nothing'
             Should-Invoke New-PSMutationWorkerRunspace -Exactly 2
             $script:PSMutationWarmProcess[31].Process.Id | Should-NotBe $script:ended.Id
             $shell.Commands.Clear()
@@ -879,7 +879,7 @@ Describe 'a worker in a process of its own (#256)' {
         }
 
         It 'starts another process when the first one <Name> and lives on, and ends the first' -ForEach @(
-            @{ Name = 'opened without a debugger'; Failure = 'Debugger'; Message = 'The worker process opened its runspace without a debugger.' }
+            @{ Name = 'opened without a debugger'; Failure = 'Debugger'; Message = 'The worker process opened its runspace without a debugger. ' }
             @{ Name = 'did not open its runspace'; Failure = 'Open'; Message = '*A remote session might have ended.*' }
         ) {
             # A process that lives on, as the worker whose private data came too late, or as one that
@@ -895,7 +895,7 @@ Describe 'a worker in a process of its own (#256)' {
             }
             try {
                 $shell = Get-PSMutationWarmShell -WorkerId 33 -Process -WarningVariable warned -WarningAction SilentlyContinue
-                "$warned" | Should-BeLikeString "Worker 33 did not start (its process was still running), so another process is started: $Message"
+                "$warned" | Should-BeLikeString "Worker 33 did not start, so another process is started: ${Message}Its process was still running."
                 Should-Invoke New-PSMutationWorkerRunspace -Exactly 2
                 $script:PSMutationWarmProcess[33].Process.Id | Should-NotBe $script:live.Id
                 Should-BeTrue -Actual $script:live.WaitForExit(5000)
@@ -909,10 +909,23 @@ Describe 'a worker in a process of its own (#256)' {
         It 'stops after its attempts, says so, and leaves no process behind' {
             Mock New-PSMutationWorkerRunspace { New-FailedStart -WorkerId $WorkerId -Failure 'Debugger' }
             { Get-PSMutationWarmShell -WorkerId 32 -Process -WarningAction SilentlyContinue } |
-                Should-Throw -ExceptionMessage "Worker 32 could not start 3 times in a row: The worker process opened its runspace without a debugger."
+                Should-Throw -ExceptionMessage "Worker 32 could not start 3 times in a row: The worker process opened its runspace without a debugger. Its process had ended with exit code 0 and wrote: nothing"
             Should-Invoke New-PSMutationWorkerRunspace -Exactly $script:PSMutationWorkerStartAttempts
             $script:PSMutationWarmProcess.ContainsKey(32) | Should-BeFalse
             $script:PSMutationWarmShell.ContainsKey(32) | Should-BeFalse
+        }
+
+        It 'says how the process of a failed start ended, and what it wrote' {
+            # The one lead on a worker that dies at every start: its files are removed with it.
+            $dir = Join-Path $TestDrive 'wrote'
+            $null = New-Item -ItemType Directory -Path $dir
+            Set-Content -LiteralPath (Join-Path $dir 'stderr') -Value 'Out of memory.'
+            $script:PSMutationWarmProcess[34] = [pscustomobject]@{ Process = [pscustomobject]@{ ExitCode = 137 }; Directory = $dir }
+            try {
+                Get-PSMutationWorkerEndText -WorkerId 34 -Ended $true |
+                    Should-Be 'Its process had ended with exit code 137 and wrote: Out of memory.'
+            }
+            finally { $script:PSMutationWarmProcess.Remove(34) }
         }
 
         It 'tries three times, and waits two seconds for a failed start to end' {

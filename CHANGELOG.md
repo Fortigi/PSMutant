@@ -15,8 +15,9 @@ that the worker sends; on a busy machine the data can arrive just after the runs
 a worker that ends during its start sends none. A new worker could also end, or give no answer for a
 minute, before its runspace opened, which threw "An error has occurred which PowerShell cannot
 handle. A remote session might have ended". PSMutant now starts another process, up to three
-times, also when the first one lives on, and writes a warning for each. No mutant runs before its
-worker is ready, so such a start gives no mutant a verdict.
+times, also when the first one lives on, and writes a warning for each with the exit code and the
+error output of the process that ended. No mutant runs before its worker is ready, so such a start
+gives no mutant a verdict.
 
 ## [0.9.3] - 2026-11-09
 
