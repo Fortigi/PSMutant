@@ -45,6 +45,9 @@
 - A worker process that ends, does not answer, or starts without a debugger no longer stops the run.
 - The report says where each uncovered mutant is.
 - An argument of [Parameter()] or [CmdletBinding()] is no longer always uncovered.
+- A suite that fails only in a worker, with no failed test, is refused with what failed.
+- A suite that fails only in a worker gives the error of each failed test.
+- A kill that no test made says what failed.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.0'
         }
