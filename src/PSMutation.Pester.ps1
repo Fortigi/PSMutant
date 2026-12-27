@@ -616,9 +616,25 @@ function Start-PSMutationWorkerProcess {
     $watch = "while (Get-Process -Id $PID -ErrorAction Ignore) { Start-Sleep -Seconds 1 }"
     # -NoNewWindow: on Windows the process then has no console of its own; without it every worker
     # would open a window.
-    $proc = Start-Process -FilePath $pwsh -PassThru -NoNewWindow `
-        -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $name, '-Command', $watch `
-        -RedirectStandardInput $stdin -RedirectStandardOutput (Join-Path $dir 'stdout') -RedirectStandardError (Join-Path $dir 'stderr')
+    #
+    # Started without PowerShell's startup profile, a file in the user's cache that every pwsh reads
+    # and rewrites in place. A damaged one aborts each new process while it starts -- measured: an
+    # assembly name cut short in it gives exit code 134 -- so starting another worker cannot help.
+    # .NET leaves the profile alone on a machine with fewer processors than this setting, a
+    # hexadecimal number. The COMPlus_ spelling, because .NET Core 3.1 and 5 (PowerShell 7.0 and 7.1)
+    # know no other and later versions read it too. Set here and put back, because Start-Process
+    # takes an environment only from PowerShell 7.4.
+    $setting = 'COMPlus_MultiCoreJitMinNumCpus'
+    $before = [System.Environment]::GetEnvironmentVariable($setting)
+    try {
+        [System.Environment]::SetEnvironmentVariable($setting, 'FFFF')
+        $proc = Start-Process -FilePath $pwsh -PassThru -NoNewWindow `
+            -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $name, '-Command', $watch `
+            -RedirectStandardInput $stdin -RedirectStandardOutput (Join-Path $dir 'stdout') -RedirectStandardError (Join-Path $dir 'stderr')
+    }
+    # NullString, because PowerShell hands a string parameter '' for $null, and from .NET 9 that sets
+    # an empty variable instead of removing it.
+    finally { [System.Environment]::SetEnvironmentVariable($setting, $before ?? [NullString]::Value) }
     return [pscustomobject]@{ Process = $proc; PipeName = $name; Directory = $dir }
 }
 

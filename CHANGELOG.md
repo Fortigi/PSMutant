@@ -19,6 +19,15 @@ times, also when the first one lives on, and writes a warning for each with the 
 error output of the process that ended. No mutant runs before its worker is ready, so such a start
 gives no mutant a verdict.
 
+**A damaged PowerShell startup cache no longer stops a run with workers.** PowerShell keeps a startup
+profile in the user's cache folder, and every new process reads it and writes it again. Once that
+file is damaged, each new process ends while it starts, with exit code 134 and "The given assembly
+name was invalid" on Linux, and starting another worker met the same file. A run then stopped with
+"Worker N could not start 3 times in a row" and no score. Workers now start with the .NET setting
+`COMPlus_MultiCoreJitMinNumCpus` at a value that leaves the profile alone, neither read nor
+written. Processes that your tests start in a worker inherit the setting. A worker takes a few
+hundredths of a second longer to start.
+
 **The report says where each uncovered mutant is.** A full report counted the mutants the
 covered-lines filter removed as `skippedAsUncovered` and named only the files that lost all of
 them. It now also lists them in `uncoveredMutants`, one row each with the `Id`, `Function`, `File`,
