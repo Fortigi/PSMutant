@@ -483,7 +483,7 @@ above it.
 
    A mutant whose covering run failed with no test failing is `Killed` with an empty `KilledBy`:
    an `AfterAll` failed, or Pester's own teardown of a test file. Its row then carries
-   `KilledByError`, one line of what Pester reported for each failed block or file, such as
+   `KilledByError`, one line for each error Pester kept on a block or file, such as
    `d: 1 file(s) still open`. A teardown that fails for a reason of its own, and not because of
    the mutant, is then visible in the report.
 

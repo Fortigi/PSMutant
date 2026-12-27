@@ -535,7 +535,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Present only on a Killed row whose KilledBy is empty, and only when Pester reported an error outside the tests (#329): a failed AfterAll, or a TestDrive it could not remove. One line for each failed block or test file, as '<block path or file name>: <error>'. Absent on every other row."
+          "description": "Present only on a Killed row whose KilledBy is empty, and only when Pester reported an error outside the tests (#329): a failed AfterAll, or a TestDrive it could not remove. One line for each error Pester kept on a block or test file, as '<block path or file name>: <error>'. Absent on every other row."
         },
         "Reused": {
           "type": "boolean",
