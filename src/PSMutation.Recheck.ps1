@@ -161,7 +161,9 @@ function Get-PSMutationMergeTargetFault {
     # holds an earlier run's survivors, so a score over either is a percentage of a subset nobody
     # chose -- and the report schema refuses one there.
     if ($Report.mode -notin 'Partial', 'Recheck') { return '' }
-    return "that report is '$($Report.mode)', and a merge writes a score, which only a report of a finished run can carry."
+    # Only a partial report can be resumed, so a recheck report must not be sent there.
+    $next = $Report.mode -eq 'Partial' ? 'Continue that run with -ResumeFrom, or run the full set.' : 'Merge into the full report instead.'
+    return "that report is '$($Report.mode)', and a merge writes a score, which only a report of a finished run can carry. $next"
 }
 
 function Get-PSMutationMergedMutant {
@@ -622,7 +624,7 @@ function Invoke-PSMutationRecheckRun {
     # Before the loop: the kind of report is known now, and no verdict can change the answer.
     $targetFault = $MergeIntoBaseline ? (Get-PSMutationMergeTargetFault -Report $prior) : ''
     if ($targetFault) {
-        throw "Cannot merge into '$RecheckFrom': $targetFault Run the full set, or continue an interrupted run with -ResumeFrom."
+        throw "Cannot merge into '$RecheckFrom': $targetFault"
     }
     $targets = Select-PSMutationRecheckCandidate -Candidates $Candidates -Report $prior -SandboxRoot $SandboxRoot -Equivalents $Equivalents
     Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Detail' `

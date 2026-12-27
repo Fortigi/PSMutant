@@ -470,7 +470,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
-            Should-Throw -ExceptionMessage "Cannot merge into*that report is 'Recheck'*-ResumeFrom."
+            Should-Throw -ExceptionMessage "Cannot merge into*that report is 'Recheck'*full report instead."
         Should-Invoke Save-PSMutationReportDocument -Times 0 -Exactly
     }
 
@@ -850,10 +850,14 @@ Describe 'Get-PSMutationMergeFault' {
 }
 
 Describe 'Get-PSMutationMergeTargetFault' {
-    It 'refuses a <Mode> report, naming the mode' -ForEach @(@{ Mode = 'Partial' }, @{ Mode = 'Recheck' }) {
-        # Merged into, either would carry a score over a subset -- and fail the report schema.
+    It 'refuses a <Mode> report, naming the mode and what to do instead' -ForEach @(
+        @{ Mode = 'Partial'; Next = 'Continue that run with -ResumeFrom, or run the full set.' }
+        @{ Mode = 'Recheck'; Next = 'Merge into the full report instead.' }
+    ) {
+        # Merged into, either would carry a score over a subset -- and fail the report schema. The
+        # advice differs because -ResumeFrom refuses a recheck report.
         Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mode = $Mode }) |
-            Should-BeLikeString "that report is '$Mode'*can carry."
+            Should-BeLikeString "that report is '$Mode'*can carry. $Next"
     }
 
     It 'accepts a full report, which carries no mode at all' {
