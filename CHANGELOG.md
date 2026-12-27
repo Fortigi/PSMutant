@@ -10,6 +10,14 @@ itself, so the annotation was a duplicate pointing at no file of yours. It was s
 for the runs it starts, on every Pester that has the setting (5.3 and later). PSMutant's own
 survivor annotations are unchanged.
 
+**A run with a survivor no longer scores 100%, so it no longer passes `thresholds.break: 100`.** The
+score is rounded to one decimal and the threshold was compared with the rounded number, so from
+2000 mutants on a single survivor could disappear: 2460 killed of 2461 was reported as 100% and
+passed. A score is now 100 only when every scored mutant was killed, and 99.9 at most otherwise.
+The same holds for `totalMutationScore` and the score per file. No other score changes. If your gate
+is 100 and your run is that large, it may fail after this upgrade: the survivor it names was there
+before.
+
 ## [0.9.2] - 2026-11-09
 
 ### For consumers
