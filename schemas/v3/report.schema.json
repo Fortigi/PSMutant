@@ -544,6 +544,13 @@
           },
           "description": "Repo-relative paths of the test files that failed on this mutant, truncated as KilledBy is unless killersComplete is true. Names a file even when no test in it failed, such as one that did not load. Absent when no file can be named: a survivor, a timeout, or a worker process that ended."
         },
+        "KilledByError": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Present only on a Killed row whose KilledBy is empty, and only when Pester reported an error outside the tests (#329): a failed AfterAll, a test file that did not load, or a TestDrive it could not remove. One line for each error Pester kept on a block or test file, as '<block path or file name>: <error>'. Absent on every other row."
+        },
         "Reused": {
           "type": "boolean",
           "description": "Present, and true, on a row an -Incremental run took from the previous report rather than evaluated (#255). Absent on every row a run evaluated itself."

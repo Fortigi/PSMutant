@@ -47,6 +47,9 @@
 - testsWithoutKills no longer lists test files that killed mutants.
 - A killed mutant names the test files that killed it.
 - An argument of [Parameter()] or [CmdletBinding()] is no longer always uncovered.
+- A suite that fails only in a worker, with no failed test, is refused with what failed.
+- A suite that fails only in a worker gives the error of each failed test.
+- A kill that no test made says what failed.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.0'
         }

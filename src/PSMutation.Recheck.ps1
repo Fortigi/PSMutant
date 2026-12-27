@@ -179,9 +179,10 @@ function Get-PSMutationMergedMutant {
                 Operator = $b.Operator; Description = $b.Description
                 Status = $fresh.Status; KilledBy = @($fresh.KilledBy)
             }
-            # Only where the recheck row has it: a kill no test file could be named for has none.
-            foreach ($p in $fresh.PSObject.Properties['KilledByFile']) {
-                $row | Add-Member -NotePropertyName KilledByFile -NotePropertyValue @($p.Value)
+            # Each only where the recheck row has it: a kill no test file could be named for has no
+            # KilledByFile, and only a kill that no test made (#329) has KilledByError.
+            foreach ($p in $fresh.PSObject.Properties.Where({ $_.Name -in 'KilledByFile', 'KilledByError' })) {
+                $row | Add-Member -NotePropertyName $p.Name -NotePropertyValue @($p.Value)
             }
             $out.Add($row)
         }
