@@ -47,6 +47,47 @@ Describe 'Get-PSMutationScore' {
     }
 }
 
+Describe 'a score of 100 means every mutant was killed' {
+    BeforeAll {
+        # 2460 of 2461 is 99.959...%, which one decimal rounds to 100. The smallest runs cannot
+        # show the fault: up to 1999 mutants, one survivor still rounds to 99.9 by itself.
+        $script:oneSurvivor = @(
+            1..2460 | ForEach-Object { [pscustomobject]@{ File = 'a.ps1'; Status = 'Killed' } }
+            [pscustomobject]@{ File = 'a.ps1'; Status = 'Survived' }
+        )
+        $script:break100 = [pscustomobject]@{ break = 100 }
+    }
+
+    It 'fails a break threshold of 100 when one mutant of 2461 survived' {
+        $s = Get-PSMutationScore -Results $script:oneSurvivor
+        $s.Survived | Should-Be 1
+        $s.Score    | Should-Be 99.9
+        Get-PSMutationFailureReason -Summary $s -Thresholds $script:break100 | Should-Be 'BelowThreshold'
+        Get-PSMutationExitCode -Summary $s -Thresholds $script:break100 | Should-Be 1
+    }
+
+    It 'passes the same threshold when no mutant survived' {
+        # The pair: a cap applied to every run would fail the gate for good.
+        $killed = Get-PSMutationScore -Results @($script:oneSurvivor | Where-Object Status -eq 'Killed')
+        $killed.Score | Should-Be 100
+        Get-PSMutationExitCode -Summary $killed -Thresholds $script:break100 | Should-Be 0
+    }
+
+    It 'does not let the total score round an uncovered mutant away' {
+        $s = [pscustomobject]@{ Killed = 2460; Total = 2460 }
+        Get-PSMutationTotalScore -Summary $s -Skipped 1 | Should-Be 99.9
+        Get-PSMutationTotalScore -Summary $s -Skipped 0 | Should-Be 100
+    }
+
+    It 'leaves every other score rounded to the nearest decimal' {
+        # 66.67 goes UP to 66.7: rounding down instead would fail a threshold copied from an
+        # earlier run's printed score.
+        Get-PSMutationPercent -Killed 2 -Total 3 | Should-Be 66.7
+        Get-PSMutationPercent -Killed 0 -Total 3 | Should-Be 0
+        Get-PSMutationPercent -Killed 0 -Total 0 | Should-Be 0
+    }
+}
+
 Describe 'Get-PSMutationDeclaredEquivalent' {
     It 'returns an empty map when nothing is declared' {
         (Get-PSMutationDeclaredEquivalent -Equivalents $null).Count | Should-Be 0
@@ -603,7 +644,7 @@ Describe 'the contract a consumer actually depends on' {
                 Should-BeCollection @(
                     'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
                     'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
-                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'testFiles', 'perFile', 'skippedAsUncovered', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
                     'filesWithNoCandidate', 'filesWithoutTestMapping',
                     'staleEquivalents', 'thresholds', 'operators',
                     'sourceHashes', 'survivors', 'mutants')
@@ -881,6 +922,49 @@ Describe 'a score answers for what the coverage filter removed' {
             $raw = [System.IO.File]::ReadAllText($out)
             $raw.Contains('"filesWithNoMutants": []') | Should-BeTrue
             $raw.Contains('"staleEquivalents": []') | Should-BeTrue
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'carries the uncovered rows it is given, and none when given none' {
+        $row = [pscustomobject]@{ Id = 3; Function = 'Get-Total'; File = 'src/Billing.ps1'; Line = 12; Operator = 'BooleanLiteral'; Description = '$true -> $false' }
+        $perFile = @([pscustomobject]@{ File = 'src/Billing.ps1'; Produced = 1; Kept = 0 })
+        $x = Get-PSMutationCoverageExclusion -PerFile $perFile -Uncovered @($row)
+        $x.Uncovered.Count | Should-Be 1
+        $x.Uncovered[0].Line | Should-Be 12
+        (Get-PSMutationCoverageExclusion -PerFile $perFile).Uncovered.Count | Should-Be 0
+    }
+
+    It 'writes where each uncovered mutant is, beside the count' {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-uncov-$([guid]::NewGuid())"
+        try {
+            $out = Join-Path $dir 'r.json'
+            $rows = @(
+                [pscustomobject]@{ Id = 3; Function = 'Get-Total'; File = 'src/Billing.ps1'; Line = 12; Operator = 'BooleanLiteral'; Description = '$true -> $false' }
+                [pscustomobject]@{ Id = 9; Function = ''; File = 'src/Calc.ps1'; Line = 40; Operator = 'BinaryOperator'; Description = '-eq -> -ne' }
+            )
+            $excl = [pscustomobject]@{ Skipped = 2; FilesWithNoMutants = @(); Uncovered = $rows }
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null -Exclusion $excl | Out-Null
+            $doc = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+            $doc.uncoveredMutants.Count | Should-Be 2
+            ($doc.uncoveredMutants | ForEach-Object { "$($_.File):$($_.Line)" }) -join ',' | Should-Be 'src/Billing.ps1:12,src/Calc.ps1:40'
+            $doc.uncoveredMutants[0].Function | Should-Be 'Get-Total'
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'writes the uncovered rows as [] when there are none, never [null]' {
+        # A single row would serialise as an object rather than an array without the wrap; an
+        # absent Exclusion is the case where the wrap meets $null.
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-uncov0-$([guid]::NewGuid())"
+        try {
+            $out = Join-Path $dir 'r.json'
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null | Out-Null
+            [System.IO.File]::ReadAllText($out).Contains('"uncoveredMutants": []') | Should-BeTrue
+            $one = [pscustomobject]@{ Skipped = 1; FilesWithNoMutants = @()
+                Uncovered = @([pscustomobject]@{ Id = 1; Function = ''; File = 'a.ps1'; Line = 1; Operator = 'BooleanLiteral'; Description = '$true -> $false' }) }
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null -Exclusion $one | Out-Null
+            (Get-Content -LiteralPath $out -Raw | ConvertFrom-Json).uncoveredMutants -is [array] | Should-BeTrue
         }
         finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }

@@ -166,6 +166,23 @@ function Get-PSMutationUnscoredCount {
     }
 }
 
+function Get-PSMutationPercent {
+    # Killed as a percentage of Total, to one decimal, and 100 only when every mutant died. Pure.
+    #
+    # Rounding alone takes 2460 of 2461 to 100, and the verdict is read from this number: a break
+    # threshold of 100 would then pass a run with a survivor in it, under a printed score that
+    # denies the survivor exists. So a run that missed any mutant stops at 99.9.
+    [OutputType([double])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [int]$Killed,
+        [Parameter(Mandatory)] [int]$Total
+    )
+    if ($Total -eq 0) { return 0.0 }
+    $percent = [math]::Round(100.0 * $Killed / $Total, 1)
+    return $Killed -lt $Total ? [math]::Min($percent, 99.9) : $percent
+}
+
 function Get-PSMutationScore {
     # Pure: turn result rows into a score summary. No I/O.
     #
@@ -224,7 +241,7 @@ function Get-PSMutationScore {
         else { $survived++ }
     }
     $total = $unscored.Scored.Count - $excluded
-    $score = $total -gt 0 ? [math]::Round(100.0 * $killed / $total, 1) : 0
+    $score = Get-PSMutationPercent -Killed $killed -Total $total
     return [pscustomobject]@{
         Score = $score; Killed = $killed; Survived = $survived; Total = $total
         TimedOut = $timedOut; CompileErrors = $unscored.CompileErrors; RuntimeErrors = $unscored.RuntimeErrors
@@ -505,7 +522,9 @@ function Get-PSMutationCoverageExclusion {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$PerFile,
         # The commands whose arguments the run did not mutate (#263), carried so the caveat and
         # the report can name them beside the count.
-        [AllowEmptyCollection()] [string[]]$IgnoreCall = @()
+        [AllowEmptyCollection()] [string[]]$IgnoreCall = @(),
+        # The rows the coverage filter removed, so the report can say WHERE as well as how many.
+        [AllowEmptyCollection()] [object[]]$Uncovered = @()
     )
     # `declaredEquivalent` is already reported for exactly this reason -- a reader who cannot
     # see how many mutants were excluded cannot tell a real 100% from an excluded one. The
@@ -527,6 +546,7 @@ function Get-PSMutationCoverageExclusion {
         # Taken out inside ignored calls before the coverage filter, so never also in Skipped.
         Ignored              = $ignored
         IgnoreCall           = [string[]]@($IgnoreCall)
+        Uncovered            = $Uncovered
         FilesWithNoMutants   = Get-PSMutationFileEmptiedByCoverage -PerFile $PerFile
         # The OTHER vacuous 100%. This field's sibling is named for what coverage removed; a file
         # no operator matched was removed by nothing, so it is not in that set.
@@ -951,6 +971,9 @@ function Write-PSMutationReport {
         # two-file run, and $r.Count is 2.
         perFile = Get-PSMutationPerFileScore -Results $Results -Equivalents $Equivalents
         skippedAsUncovered = [int]$Exclusion.Skipped
+        # WHERE those are, one row each, so a reader can name the lines no test reaches rather than
+        # only the files. Beside the count it explains, and as long as it: both come from one pass.
+        uncoveredMutants = ConvertTo-PSMutationList -Value $Exclusion.Uncovered
         # Mutants inside calls to the commands ignoreCalls names (#263), and the commands: excluded
         # from total and from both scores, like a declared equivalent, so it is said here.
         skippedAsIgnoredCall = [int]$Exclusion.Ignored
@@ -1200,8 +1223,7 @@ function Get-PSMutationTotalScore {
         [Parameter(Mandatory)] $Summary,
         [Parameter(Mandatory)] [int]$Skipped
     )
-    $all = $Summary.Total + $Skipped
-    return $all -gt 0 ? [math]::Round(100.0 * $Summary.Killed / $all, 1) : 0
+    return Get-PSMutationPercent -Killed $Summary.Killed -Total ($Summary.Total + $Skipped)
 }
 
 function Get-PSMutationTotalScoreLine {

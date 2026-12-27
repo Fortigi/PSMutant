@@ -93,6 +93,86 @@ Describe 'Test-PSMutantCovered' {
     }
 }
 
+Describe 'Test-PSMutantCovered and parameter attributes' {
+    BeforeAll {
+        $script:attrFull = [System.IO.Path]::GetFullPath($script:fixture)
+        # One argument at offsets 10..15 whose function body spans lines 8 and 9.
+        $script:attrRange = @([pscustomobject]@{ Start = 10; End = 15; BodyLine = [int[]]@(8, 9) })
+        function AttrCandidate { param([int]$Start, [int]$End) [pscustomobject]@{ File = $script:fixture; Line = 4; StartOffset = $Start; EndOffset = $End } }
+        function BodyCovered { param([int[]]$Lines) @{ $script:attrFull = [System.Collections.Generic.HashSet[int]]$Lines } }
+    }
+
+    It 'reads an argument as covered when its line is not but a body line is' -ForEach @(
+        @{ Lines = @(8) }
+        @{ Lines = @(9) }
+    ) {
+        Test-PSMutantCovered -Candidate (AttrCandidate 10 15) -CoveredLines (BodyCovered $Lines) -AttributeRanges $script:attrRange | Should-BeTrue
+    }
+
+    It 'reads it as uncovered when no body line ran' {
+        # Lines next to the body, so neither end of the body can be read as reaching further.
+        Test-PSMutantCovered -Candidate (AttrCandidate 10 15) -CoveredLines (BodyCovered @(7, 10)) -AttributeRanges $script:attrRange | Should-BeFalse
+    }
+
+    It 'applies only to a candidate inside the argument, start and end both' -ForEach @(
+        @{ Start = 10; End = 15; Expected = $true }
+        @{ Start = 11; End = 14; Expected = $true }
+        @{ Start = 9; End = 15; Expected = $false }
+        @{ Start = 10; End = 16; Expected = $false }
+    ) {
+        Test-PSMutantCovered -Candidate (AttrCandidate $Start $End) -CoveredLines (BodyCovered @(8)) -AttributeRanges $script:attrRange | Should-Be $Expected
+    }
+
+    It 'reads lines alone when no range is given' {
+        Test-PSMutantCovered -Candidate (AttrCandidate 10 15) -CoveredLines (BodyCovered @(8)) | Should-BeFalse
+    }
+
+    It 'reads an argument of a function with an empty body as uncovered' {
+        $empty = @([pscustomobject]@{ Start = 10; End = 15; BodyLine = $null })
+        Test-PSMutantCovered -Candidate (AttrCandidate 10 15) -CoveredLines (BodyCovered @(8)) -AttributeRanges $empty | Should-BeFalse
+    }
+}
+
+Describe 'Select-PSMutationCandidate and parameter attributes' {
+    BeforeAll {
+        $script:mandatory = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-mandatory-$($script:tag).ps1"
+        [System.IO.File]::WriteAllText($script:mandatory, ((@(
+                        'function Get-Name {'                                   # 1
+                        '    param('                                            # 2
+                        '        [Parameter(Mandatory = $true)] [string]$Name'  # 3
+                        '    )'                                                 # 4
+                        '    $Name'                                             # 5
+                        '}'                                                     # 6
+                        'function Get-Other {'                                  # 7
+                        '    param([Parameter(Mandatory = $false)] $x)'         # 8
+                        '    $x'                                                # 9
+                        '}'                                                     # 10
+                    ) -join "`n") + "`n"))
+        $script:mandatoryFull = [System.IO.Path]::GetFullPath($script:mandatory)
+    }
+    AfterAll { Remove-Item -LiteralPath $script:mandatory -ErrorAction SilentlyContinue }
+
+    It 'keeps the attribute mutant of a function whose body ran, and leaves the other uncovered' {
+        # The baseline covers line 5 only: Get-Name ran and Get-Other did not. Two functions in one
+        # call, because a rule that read every attribute as covered, or none, would pass either alone.
+        $covered = @{ $script:mandatoryFull = [System.Collections.Generic.HashSet[int]]@(5) }
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:mandatory) -IgnoreCall @() `
+            -Operators @('BooleanLiteral') -CoveredLinesOnly $true -CoveredLines $covered
+        ($sel.Candidates | ForEach-Object { "$($_.Line):$($_.Description)" }) | Should-Be '3:$true -> $false'
+        ($sel.Uncovered | ForEach-Object { "$($_.Line):$($_.Description)" }) | Should-Be '8:$false -> $true'
+    }
+
+    It 'leaves every attribute mutant uncovered in a file the tests loaded and ran nothing of' {
+        # Such a file has a covered set, and it is EMPTY. A binder that refuses an empty collection
+        # stops the whole run there, with no report, for a file that only has no tests yet.
+        $covered = @{ $script:mandatoryFull = [System.Collections.Generic.HashSet[int]]::new() }
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:mandatory) -IgnoreCall @() `
+            -Operators @('BooleanLiteral') -CoveredLinesOnly $true -CoveredLines $covered
+        $sel.Candidates.Count | Should-Be 0
+        ($sel.Uncovered | ForEach-Object { $_.Line }) -join ',' | Should-Be '3,8'
+    }
+}
+
 Describe 'Select-PSMutationCandidate' {
     It 'returns all candidates when coverage filtering is off' {
         $c = (Select-PSMutationCandidate -MutateFiles @($script:fixture) -IgnoreCall @() `
@@ -120,6 +200,70 @@ Describe 'Select-PSMutationCandidate' {
         $c = (Select-PSMutationCandidate -MutateFiles @($script:fixture) -IgnoreCall @() `
             -Operators @('BinaryOperator', 'BooleanLiteral') -CoveredLinesOnly $true -CoveredLines $covered).Candidates
         ($c | ForEach-Object Line | Sort-Object -Unique) | Should-Be 3
+    }
+
+    It 'carries every candidate the filter removed, and none it kept' {
+        # Both halves in one call: a list that held EVERY candidate, or none, would pass a test
+        # that only asked about one side.
+        $full = [System.IO.Path]::GetFullPath($script:fixture)
+        $covered = @{ $full = [System.Collections.Generic.HashSet[int]]@(3) }
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:fixture) -IgnoreCall @() `
+            -Operators @('BinaryOperator', 'BooleanLiteral') -CoveredLinesOnly $true -CoveredLines $covered
+        @($sel.Uncovered).Count | Should-Be ($sel.PerFile[0].Produced - $sel.PerFile[0].Kept)
+        @($sel.Uncovered).Count | Should-BeGreaterThan 0
+        ($sel.Uncovered | ForEach-Object Line | Sort-Object -Unique) | Should-Be 4
+        $sel.Uncovered[0].Description | Should-Be '$false -> $true'
+    }
+
+    It 'carries nothing as uncovered when the filter is off' {
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:fixture) -IgnoreCall @() `
+            -Operators @('BinaryOperator', 'BooleanLiteral') -CoveredLinesOnly $false -CoveredLines @{}
+        $sel.Uncovered -is [array] | Should-BeTrue
+        $sel.Uncovered.Count | Should-Be 0
+    }
+}
+
+Describe 'Split-PSMutationCandidateByCoverage' {
+    It 'sends each candidate to exactly one list, by its own coverage' {
+        $full = [System.IO.Path]::GetFullPath($script:fixture)
+        $covered = @{ $full = [System.Collections.Generic.HashSet[int]]@(3) }
+        $on3 = [pscustomobject]@{ File = $script:fixture; Line = 3; StartOffset = 0; EndOffset = 1 }
+        $on4 = [pscustomobject]@{ File = $script:fixture; Line = 4; StartOffset = 0; EndOffset = 1 }
+        $split = Split-PSMutationCandidateByCoverage -Candidates @($on3, $on4) -CoveredLinesOnly $true -CoveredLines $covered
+        ($split.Kept | ForEach-Object Line) | Should-Be 3
+        ($split.Uncovered | ForEach-Object Line) | Should-Be 4
+    }
+
+    It 'keeps every candidate when the filter is off, and leaves Uncovered an empty array' {
+        $on4 = [pscustomobject]@{ File = $script:fixture; Line = 4; StartOffset = 0; EndOffset = 1 }
+        $split = Split-PSMutationCandidateByCoverage -Candidates @($on4) -CoveredLinesOnly $false -CoveredLines @{}
+        $split.Kept.Count | Should-Be 1
+        $split.Uncovered -is [array] | Should-BeTrue
+        $split.Uncovered.Count | Should-Be 0
+    }
+}
+
+Describe 'ConvertTo-PSMutationUncoveredRow' {
+    It 'keeps a mutant row''s fields up to Status, with the file as the report names it' {
+        $root = Split-Path $script:fixture
+        $c = [pscustomobject]@{ Id = 7; Function = 'Test-Fixture'; File = $script:fixture; Line = 4
+            StartOffset = 1; EndOffset = 2; Original = '$false'; Mutated = '$true'; Operator = 'BooleanLiteral'; Description = '$false -> $true' }
+        $rows = ConvertTo-PSMutationUncoveredRow -Candidates @($c) -SandboxRoot $root
+        $rows.Count | Should-Be 1
+        # The exact list, joined so the ORDER is part of the claim as well: this is a published shape.
+        ($rows[0].PSObject.Properties.Name -join ',') | Should-Be 'Id,Function,File,Line,Operator,Description'
+        $rows[0].File | Should-Be (Split-Path $script:fixture -Leaf)
+        $rows[0].Id | Should-Be 7
+        $rows[0].Function | Should-Be 'Test-Fixture'
+        $rows[0].Line | Should-Be 4
+        $rows[0].Operator | Should-Be 'BooleanLiteral'
+        $rows[0].Description | Should-Be '$false -> $true'
+    }
+
+    It 'returns an empty array, not $null, for no candidates' {
+        $rows = ConvertTo-PSMutationUncoveredRow -Candidates @() -SandboxRoot (Split-Path $script:fixture)
+        $rows -is [array] | Should-BeTrue
+        $rows.Count | Should-Be 0
     }
 }
 
@@ -2274,6 +2418,111 @@ Describe 'a mutant that ends its worker process (#256)' {
         foreach ($r in $script:crashPrimary, $script:crashSecond) {
             Get-Content -Raw -LiteralPath (Join-Path $r 'src/a.ps1') | Should-Be 'function F { 1 }'
         }
+    }
+
+    It 'is scored Killed, and the run goes on, when another process holds its file for a moment after the worker ended' {
+        # The worker starts a process that opens the mutated file without write sharing, as a child
+        # process of a test can, and then ends. On Windows the restore of the file then fails until
+        # that process lets go. Measured on a run with four workers: the failed restore stopped the
+        # run after 92 mutants. Elsewhere an open file can be written, and the run is the same.
+        $holder = Join-Path $TestDrive 'hold.ps1'
+        Set-Content -LiteralPath $holder -Value @'
+param($File, $Marker)
+$h = [System.IO.File]::Open($File, 'Open', 'Read', 'Read')
+Set-Content -LiteralPath $Marker -Value 'held'
+Start-Sleep -Milliseconds 1500
+$h.Dispose()
+'@
+        $script:holderScript = $holder
+        Mock Get-PSMutationWarmPesterScript {
+            ('param($tests, $recordAllKillers, $sandboxRoot) $f = Join-Path $sandboxRoot "src/a.ps1"; if ((Get-Content -Raw -LiteralPath $f) -match "HOLD") { ' +
+                '$m = Join-Path $sandboxRoot "held"; Start-Process -FilePath (Join-Path $PSHOME "pwsh") -NoNewWindow -ArgumentList "-NoLogo", "-NoProfile", "-NonInteractive", "-File", "HOLDER", $f, $m; ' +
+                'while (-not (Test-Path -LiteralPath $m)) { Start-Sleep -Milliseconds 20 }; [System.Environment]::Exit(3) }; ' +
+                '[pscustomobject]@{ Result = "Passed"; Ran = 1; Killers = @() }').Replace('HOLDER', $script:holderScript)
+        }
+        Mock Start-Sleep { [System.Threading.Thread]::Sleep($Milliseconds) }
+        $file = Join-Path $script:crashPrimary 'src/a.ps1'
+        $cands = @(1, 2, 3, 4) | ForEach-Object {
+            [pscustomobject]@{ Id = $_; Function = 'F'; File = $file; Line = 1; Operator = 'NumberLiteral'
+                Description = "m$_"; StartOffset = 13; EndOffset = 14; Mutated = (($_ -eq 2) ? 'HOLD' : '2') }
+        }
+        $rows = Invoke-PSMutationLoop -TimeoutRule ([pscustomobject]@{ Factor = 4; Floor = 15 }) -Sink ([System.Collections.Generic.List[object]]::new()) `
+            -Candidates $cands -TestsByFile @{} -AllTests @((Join-Path $script:crashPrimary 'a.Tests.ps1')) -TimeoutSeconds 60 `
+            -SandboxRoot $script:crashPrimary -WorkerSandbox @($script:crashSecond) -Quiet
+        # Joined, because Should-BeCollection does not compare the order.
+        @($rows | ForEach-Object { $_.Status }) -join ',' | Should-Be 'Survived,Killed,Survived,Survived'
+        foreach ($r in $script:crashPrimary, $script:crashSecond) {
+            Get-Content -Raw -LiteralPath (Join-Path $r 'src/a.ps1') | Should-Be 'function F { 1 }'
+        }
+        # On Windows the restore met the held file and waited for it.
+        if ($IsWindows) { Should-Invoke Start-Sleep -ParameterFilter { $Milliseconds -eq $script:PSMutationSandboxWriteWaitMs } }
+    }
+}
+
+Describe 'Invoke-PSMutationSandboxWrite' {
+    # Each write of a sandbox file waits while another process holds the file open: on Windows the
+    # write fails at once with a sharing violation, and a mutant's restore that failed stopped the run.
+    BeforeEach {
+        $script:savedAttempts = $script:PSMutationSandboxWriteAttempts
+        $script:calls = 0
+        Mock Start-Sleep { }
+    }
+    AfterEach { $script:PSMutationSandboxWriteAttempts = $script:savedAttempts }
+
+    It 'writes the text, or the bytes, once when nothing holds the file' {
+        $text = Join-Path $TestDrive 'w-text.ps1'
+        $bytes = Join-Path $TestDrive 'w-bytes.ps1'
+        $empty = Join-Path $TestDrive 'w-empty.ps1'
+        Invoke-PSMutationSandboxWrite -Path $text -Content "function $([char]0xC4) { 1 }"
+        Invoke-PSMutationSandboxWrite -Path $bytes -Content ([byte[]](0xEF, 0xBB, 0xBF, 0x31))
+        Invoke-PSMutationSandboxWrite -Path $empty -Content ''
+        # UTF-8 without a BOM, as the file was read; the bytes exactly, a BOM included.
+        [System.IO.File]::ReadAllBytes($text) -join ',' | Should-Be (([System.Text.UTF8Encoding]::new($false)).GetBytes("function $([char]0xC4) { 1 }") -join ',')
+        [System.IO.File]::ReadAllBytes($bytes) -join ',' | Should-Be '239,187,191,49'
+        (Get-Item -LiteralPath $empty).Length | Should-Be 0
+        Should-Invoke Start-Sleep -Exactly 0
+    }
+
+    It 'waits while another process holds the file (Windows error <Code>), then writes' -ForEach @(
+        @{ Code = 32; HResult = -2147024864 }
+        @{ Code = 33; HResult = -2147024863 }
+    ) {
+        $script:hresult = $HResult
+        # As a .NET call throws it into PowerShell: wrapped.
+        Mock Write-PSMutationFile {
+            if (++$script:calls -lt 3) {
+                throw [System.Management.Automation.MethodInvocationException]::new('Exception calling "WriteAllText"',
+                    [System.IO.IOException]::new('The file is in use.', $script:hresult))
+            }
+        }
+        Invoke-PSMutationSandboxWrite -Path 'a.ps1' -Content 'x'
+        $script:calls | Should-Be 3
+        Should-Invoke Write-PSMutationFile -Exactly 3 -ParameterFilter { $Path -eq 'a.ps1' -and $Content -eq 'x' }
+        Should-Invoke Start-Sleep -Exactly 2 -ParameterFilter { $Milliseconds -eq $script:PSMutationSandboxWriteWaitMs }
+    }
+
+    It 'stops after its attempts, naming the file and why the run cannot go on' {
+        $script:PSMutationSandboxWriteAttempts = 3
+        Mock Write-PSMutationFile { $script:calls++; throw [System.IO.IOException]::new('The file is in use.', -2147024864) }
+        { Invoke-PSMutationSandboxWrite -Path 'C:\box\a.ps1' -Content 'x' } |
+            Should-Throw -ExceptionMessage 'Another process held the sandbox file C:\box\a.ps1 through 3 attempts to write it, so the sandbox cannot be put back, and the mutants after it would run against the wrong code: The file is in use.'
+        $script:calls | Should-Be 3
+    }
+
+    It 'throws at once an error that is not a file in use' {
+        { Invoke-PSMutationSandboxWrite -Path (Join-Path -Path $TestDrive -ChildPath 'no-such-folder' -AdditionalChildPath 'a.ps1') -Content 'x' } |
+            Should-Throw -ExceptionType ([System.Management.Automation.MethodInvocationException])
+        Mock Write-PSMutationFile { $script:calls++; throw 'not a file error' }
+        { Invoke-PSMutationSandboxWrite -Path 'a.ps1' -Content 'x' } | Should-Throw -ExceptionMessage 'not a file error'
+        $script:calls | Should-Be 1
+        Should-Invoke Start-Sleep -Exactly 0
+    }
+
+    It 'tries three hundred times, a tenth of a second apart' {
+        # Decisions, pinned: the tests above are written in terms of the variables. Thirty seconds
+        # cover a worker that ends and a child of its tests; the scheduler waits for them.
+        $script:savedAttempts | Should-Be 300
+        $script:PSMutationSandboxWriteWaitMs | Should-Be 100
     }
 }
 

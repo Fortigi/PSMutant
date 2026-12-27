@@ -450,7 +450,12 @@ above it.
    the second line of a long condition is judged with the condition, and the body of a script
    block that never ran stays uncovered even though the pipeline holding it did. A line no
    command spans at all — a `param()` default — is never covered, because nothing Pester
-   instruments can say whether it executed.
+   instruments can say whether it executed. The one exception is an argument of
+   `[Parameter()]` or `[CmdletBinding()]`, such as `Mandatory = $true`: it counts as covered when
+   a line of its function's body ran, because PowerShell reads these two on every call. A test
+   that calls the function without that parameter and expects the error kills the mutant. A
+   validation attribute such as `[ValidateRange(1, 10)]` stays uncovered: it runs only when its
+   parameter is bound, and the body running does not show that it was.
 2. **Enumerate** — parses each file's AST and collects candidates; only those on covered
    lines are kept (an uncovered mutant is guaranteed to survive and teaches nothing).
 3. **Evaluate** — copies the source subtrees into a temp **sandbox**, splices each mutant
@@ -700,7 +705,7 @@ schema cannot give.
 | `timeoutFactor` / `timeoutFloorSeconds` | Per-mutant timeout = `max(floor, seconds × factor)`, where `seconds` is how long the mutant's own covering tests took unmutated, in every worker at once (defaults 4 / 15). A file whose tests were not measured gets `max(floor, baseline × factor × workers)`, from the baseline run alone. A non-terminating mutant is cut off and counted Killed, so the run never hangs. |
 | `equivalents` | `file:function:description` → reason, for mutants that provably cannot change behaviour. Excluded from the denominator. The run fails if a declaration is killed, matches nothing, **or matches more than one mutant** — a declaration argues about one mutant, so matching several is ambiguous rather than a broader claim. `description` is `<original> -> <mutated>`, taken from the source. `file:line:description` is still accepted, and is the only form available for code outside any function; prefer the function form, because a line number moves whenever anything above it is edited. |
 | `thresholds.high` / `thresholds.low` | Colour bands for the console score: green at or above `high`, yellow at or above `low`, red below (defaults 85 / 70). They affect the printed colour only, never the exit code. |
-| `thresholds.break` | `null` = report-only. A number fails the run (`ExitCode 1`) below it. |
+| `thresholds.break` | `null` = report-only. A number fails the run (`ExitCode 1`) below it. The score is rounded to one decimal, but is 100 only when no mutant survived, so `100` allows no survivor. |
 | `reportPath` | Where the JSON report is written (relative to `-SourceRoot`). A `-RecheckFrom` run writes `<name>.recheck.json` beside it and never touches this file. |
 | `mutationTestingReportPath` | Where every mutant is written in the `mutation-testing-elements` format, for Stryker's HTML viewer or dashboard (relative to `-SourceRoot` unless rooted). Absent means none. See [Browsing every mutant](#browsing-every-mutant-the-mutation-testing-report). |
 | `sarifPath` | Where a SARIF 2.1.0 log of the survivors is written, for GitHub code scanning or Azure DevOps Advanced Security (relative to `-SourceRoot` unless rooted). Absent means none. A `-ChangedFile` run writes `<name>.changed.sarif`; recheck, preview and interrupted runs write none. See [In CI](#in-ci-survivors-on-the-pull-request). |
@@ -740,6 +745,8 @@ how well the tests check the code they run; the total says how much of the code 
 The summary prints it when the two differ. The thresholds gate on `mutationScore`.
 
 A full report also discloses what its score does **not** answer for: `skippedAsUncovered`,
+`uncoveredMutants` (one row per mutant counted there, with its `File`, `Line`, `Function`,
+`Operator` and `Description`, so you can name the lines no test reaches),
 `filesWithNoMutants` (files whose candidates the coverage filter removed entirely) and
 `filesWithNoCandidate` (files no operator matched at all). The last two are the two shapes of a
 vacuous 100%, kept apart because the fixes differ, and they are what `-ListOnly` shows you

@@ -325,12 +325,47 @@ function Get-PSMutationFileCoveredLine {
 }
 
 function Test-PSMutantCovered {
-    # True if a candidate's line was executed by the baseline run. Pure.
+    # True if a candidate's line was executed by the baseline run, or, for a candidate inside the
+    # argument of a [Parameter()] or [CmdletBinding()] attribute, if a line of that function's body
+    # was. Pure.
+    #
+    # The second half exists because no command spans an attribute argument, so on its own line
+    # it reads as unreached on every run: `Mandatory = $true` was an uncovered mutant no test
+    # could ever close. A body line that ran means a call got through parameter binding, which is
+    # where the attribute took effect. See Get-PSMutationParamAttributeRange.
     [OutputType([bool])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] $Candidate, [Parameter(Mandatory)] [hashtable]$CoveredLines)
+    param(
+        [Parameter(Mandatory)] $Candidate,
+        [Parameter(Mandatory)] [hashtable]$CoveredLines,
+        # From Get-PSMutationParamAttributeRange for the candidate's file; empty reads lines only.
+        [AllowEmptyCollection()] [object[]]$AttributeRanges = @()
+    )
     $f = [System.IO.Path]::GetFullPath($Candidate.File)
-    return $CoveredLines.ContainsKey($f) -and $CoveredLines[$f].Contains([int]$Candidate.Line)
+    if (-not $CoveredLines.ContainsKey($f)) { return $false }
+    $lines = $CoveredLines[$f]
+    if ($lines.Contains([int]$Candidate.Line)) { return $true }
+    foreach ($r in $AttributeRanges) {
+        # Contained, start AND end, like a loop-condition zone: the candidate is the argument or
+        # lies inside it.
+        if ($Candidate.StartOffset -ge $r.Start -and $Candidate.EndOffset -le $r.End) {
+            return Test-PSMutationAnyLineCovered -Covered $lines -Line $r.BodyLine
+        }
+    }
+    return $false
+}
+
+function Test-PSMutationAnyLineCovered {
+    # True if any of the lines is in the covered set. Pure.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param(
+        # Empty for a file the tests loaded and ran nothing of.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.HashSet[int]]$Covered,
+        [AllowNull()] [AllowEmptyCollection()] [int[]]$Line
+    )
+    foreach ($l in $Line) { if ($Covered.Contains($l)) { return $true } }
+    return $false
 }
 
 function Get-PSMutationRunBaseline {
@@ -453,6 +488,9 @@ function Select-PSMutationCandidate {
         $CoveredLines
     )
     $out = [System.Collections.Generic.List[object]]::new()
+    # The candidates the coverage filter took out, CARRIED rather than only counted: a count says
+    # how much of the code no test runs, and only the rows say where it is.
+    $uncovered = [System.Collections.Generic.List[object]]::new()
     $perFile = [System.Collections.Generic.List[object]]::new()
     foreach ($file in $MutateFiles) {
         # Ignored calls are taken out AFTER numbering, like the coverage filter and for the same
@@ -462,13 +500,69 @@ function Select-PSMutationCandidate {
         $all = @(Get-PSMutationCandidate -Path $file -Operators $Operators)
         $ignored = Get-PSMutationIgnoredCallRange -Path $file -Command $IgnoreCall
         $produced = @($all | Where-Object { -not (Test-PSMutationInIgnoredCall -Candidate $_ -Ranges $ignored) })
-        $kept = @($produced | Where-Object { -not $CoveredLinesOnly -or (Test-PSMutantCovered -Candidate $_ -CoveredLines $CoveredLines) })
+        $split = Split-PSMutationCandidateByCoverage -Candidates $produced -CoveredLinesOnly $CoveredLinesOnly `
+            -CoveredLines $CoveredLines -AttributeRanges (Get-PSMutationParamAttributeRange -Path $file)
+        $kept = $split.Kept
+        foreach ($c in $split.Uncovered) { $uncovered.Add($c) }
         foreach ($c in $kept) { $out.Add($c) }
         $perFile.Add([pscustomobject]@{ File = $file; Produced = $produced.Count; Kept = $kept.Count; Ignored = $all.Count - $produced.Count
                 ByOperator = (Get-PSMutationCandidateByOperator -Produced $produced -Kept $kept)
             })
     }
-    return [pscustomobject]@{ Candidates = $out.ToArray(); PerFile = $perFile.ToArray() }
+    return [pscustomobject]@{ Candidates = $out.ToArray(); PerFile = $perFile.ToArray(); Uncovered = $uncovered.ToArray() }
+}
+
+function Split-PSMutationCandidateByCoverage {
+    <#
+    .SYNOPSIS
+        One file's candidates, sent to Kept or to Uncovered by the covered-lines filter. Pure.
+    .DESCRIPTION
+        ONE decision per candidate, sending it to one list or the other. Two passes over the
+        predicate would be two answers, and a candidate both kept and listed as uncovered is a
+        contradiction the report would publish. With the filter off, every candidate is kept.
+    #>
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Candidates,
+        [bool]$CoveredLinesOnly,
+        $CoveredLines,
+        # From Get-PSMutationParamAttributeRange for the file the candidates come from.
+        [AllowEmptyCollection()] [object[]]$AttributeRanges = @()
+    )
+    $kept = [System.Collections.Generic.List[object]]::new()
+    $uncovered = [System.Collections.Generic.List[object]]::new()
+    foreach ($c in $Candidates) {
+        if (-not $CoveredLinesOnly -or (Test-PSMutantCovered -Candidate $c -CoveredLines $CoveredLines -AttributeRanges $AttributeRanges)) { $kept.Add($c) }
+        else { $uncovered.Add($c) }
+    }
+    return [pscustomobject]@{ Kept = $kept.ToArray(); Uncovered = $uncovered.ToArray() }
+}
+
+function ConvertTo-PSMutationUncoveredRow {
+    <#
+    .SYNOPSIS
+        The candidates the coverage filter removed, in the shape of a report row without a verdict. Pure.
+    .DESCRIPTION
+        The fields of a mutant row up to its Status, and spelled the same, so a consumer that reads
+        `mutants` reads these with the same code. No Status and no KilledBy: nothing ran, so there
+        is nothing to report about either.
+
+        The file is converted to the path the report names, for the reason
+        ConvertTo-PSMutationDisplayPerFile gives: the sandbox path is deleted before anyone reads it.
+    #>
+    [OutputType([object[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Candidates,
+        [Parameter(Mandatory)] [string]$SandboxRoot
+    )
+    return , @(foreach ($c in $Candidates) {
+            [pscustomobject]@{
+                Id = $c.Id; Function = $c.Function; File = (ConvertFrom-PSMutationSandboxPath -Path $c.File -SandboxRoot $SandboxRoot)
+                Line = $c.Line; Operator = $c.Operator; Description = $c.Description
+            }
+        })
 }
 
 # The outcomes this module understands from a covering-test run. Pester's run-level result
@@ -551,7 +645,7 @@ function Start-PSMutantEvaluation {
         [switch]$Process
     )
     $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $CoveringTests -SandboxRoot $SandboxRoot -RecordAllKillers:$RecordAllKillers -Filter $Filter -Process:$Process
-    [System.IO.File]::WriteAllText($Candidate.File, $MutatedContent)
+    Invoke-PSMutationSandboxWrite -Path $Candidate.File -Content $MutatedContent
     # The clock starts at BeginInvoke rather than when the candidate was queued, so a mutant's
     # measured seconds are what it spent running and not what it spent waiting for a worker.
     # The per-mutant budget is a statement about the child, and a queue time folded into it would
@@ -757,10 +851,73 @@ function Complete-PSMutantEvaluation {
         # whole file anyway, so this write is redundant between two mutants of the SAME file in
         # the SAME worker -- but it is what makes the pair self-contained: a mutant that throws,
         # or a run killed here, leaves the sandbox as it found it.
-        [System.IO.File]::WriteAllText($Job.Candidate.File, $Job.OriginalContent)
+        Invoke-PSMutationSandboxWrite -Path $Job.Candidate.File -Content $Job.OriginalContent
         # The covering tests too, when they were marked for this mutant (#270). A foreach STATEMENT,
         # so a job with none -- the ordinary case -- iterates zero times rather than once on $null.
-        foreach ($o in $Job.TestOriginals) { [System.IO.File]::WriteAllBytes($o.Path, $o.Bytes) }
+        foreach ($o in $Job.TestOriginals) { Invoke-PSMutationSandboxWrite -Path $o.Path -Content $o.Bytes }
+    }
+}
+
+# How many times a write of a sandbox file is tried while another process holds the file, and how
+# long apart: thirty seconds in all. A worker that ends, a child process of its tests, or a virus
+# scanner can hold a file of the sandbox for a moment after its mutant.
+$script:PSMutationSandboxWriteAttempts = 300
+$script:PSMutationSandboxWriteWaitMs = 100
+
+function Write-PSMutationFile {
+    # One write of a whole file: the bytes as they are, or the text as UTF-8 without a BOM.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [AllowEmptyString()] [AllowEmptyCollection()] $Content)
+    if ($Content -is [byte[]]) { [System.IO.File]::WriteAllBytes($Path, $Content) }
+    else { [System.IO.File]::WriteAllText($Path, $Content) }
+}
+
+function Test-PSMutationFileInUse {
+    # True for the error of a file that another process holds open: a sharing or a lock violation,
+    # Windows errors 32 and 33, which .NET gives as the HResults 0x80070020 and 0x80070021. A .NET
+    # call reaches PowerShell wrapped, so its base is asked. Pure.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Exception]$Exception)
+    $io = $Exception.GetBaseException()
+    return $io -is [System.IO.IOException] -and $io.HResult -in 0x80070020, 0x80070021
+}
+
+function Invoke-PSMutationSandboxWrite {
+    <#
+    .SYNOPSIS
+        Write one file of a sandbox, and wait while another process holds it.
+    .DESCRIPTION
+        On Windows a file that another process holds open without write sharing cannot be written,
+        and the write fails at once. After a worker process ended under its mutant, the restore of
+        the mutated file met such a hold, and its error stopped the whole run. Measured on a run with
+        four workers: interrupted after 92 mutants, and the same run passed the next time.
+
+        A write that still fails after its attempts is thrown: the mutants after it would run
+        against the code of another mutant, and their verdicts would be wrong.
+    #>
+    [OutputType([void])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Path,
+        # Text, or the bytes of a marked test file (#270). Empty for an empty file.
+        [Parameter(Mandatory)] [AllowEmptyString()] [AllowEmptyCollection()] $Content
+    )
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            Write-PSMutationFile -Path $Path -Content $Content
+            return
+        }
+        catch {
+            if (-not (Test-PSMutationFileInUse -Exception $_.Exception)) { throw }
+            if ($attempt -ge $script:PSMutationSandboxWriteAttempts) {
+                throw ("Another process held the sandbox file $Path through $attempt attempts to write it, so the " +
+                    "sandbox cannot be put back, and the mutants after it would run against the wrong code: " +
+                    $_.Exception.GetBaseException().Message)
+            }
+            Start-Sleep -Milliseconds $script:PSMutationSandboxWriteWaitMs
+        }
     }
 }
 

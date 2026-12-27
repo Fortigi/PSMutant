@@ -1,6 +1,41 @@
-## [0.10.0] - 2026-11-17
+## [0.10.0] - 2026-12-27
 
 ### For consumers
+
+**A worker process that ends, does not answer, or starts without a debugger no longer stops the run.** With
+`workers` above one, three events stopped a run with "Interrupted after N of M mutant(s)" and no
+score, at random. After a worker process ended, under a mutant or by a timeout, the mutated file
+was written back at once. On Windows another process can still hold that file for a moment, such
+as a child process of the tests or a virus scanner, and the write then failed with "The process
+cannot access the file ... because it is being used by another process". PSMutant now waits for
+the file, up to thirty seconds, and stops the run only when the file stays held. And a new worker
+process could open its runspace without a debugger, which threw "You cannot call a method on a
+null-valued expression". PowerShell makes that debugger once, when the runspace opens, from data
+that the worker sends; on a busy machine the data can arrive just after the runspace opened, and
+a worker that ends during its start sends none. A new worker could also end, or give no answer for a
+minute, before its runspace opened, which threw "An error has occurred which PowerShell cannot
+handle. A remote session might have ended". PSMutant now starts another process, up to three
+times, also when the first one lives on, and writes a warning for each with the exit code and the
+error output of the process that ended. No mutant runs before its worker is ready, so such a start
+gives no mutant a verdict.
+
+**The report says where each uncovered mutant is.** A full report counted the mutants the
+covered-lines filter removed as `skippedAsUncovered` and named only the files that lost all of
+them. It now also lists them in `uncoveredMutants`, one row each with the `Id`, `Function`, `File`,
+`Line`, `Operator` and `Description` of a mutant row and no `Status`, so a consumer can name the
+lines no covering test executes. The field is optional in the report schema, so `schemaVersion`
+stays 3.
+
+**An argument of `[Parameter()]` or `[CmdletBinding()]` is no longer always uncovered.** Pester's coverage counts
+commands, and `Mandatory = $true` in a `[Parameter()]` attribute is not one, so its mutant was
+skipped as uncovered on every run, however well the function was tested, and no test could change
+that. Such an argument now counts as covered when a line of its function's body ran: a call that
+got past parameter binding is where the attribute took effect. The mutant is then evaluated like
+any other, and a test that calls the function without the parameter and expects the error kills
+it. It applies in a param block and to a parameter declared after the function name. A validation
+attribute, such as `[ValidateRange(1, 10)]`, keeps its old rule, because it runs only when its
+parameter is bound. Mutant ids do not change. A run of code with such attributes can report more
+mutants and, where no test checks the parameter contract, more survivors.
 
 **A suite that fails only in a worker, with no failed test, is refused with what failed.** An
 `AfterAll`, or Pester's removal of TestDrive at the end of a test file, fails no test. The refusal
@@ -33,6 +68,14 @@ itself, so the annotation was a duplicate pointing at no file of yours. It was s
 `-Incremental` when a suite could not be measured. PSMutant now sets Pester's `CIFormat` to `None`
 for the runs it starts, on every Pester that has the setting (5.3 and later). PSMutant's own
 survivor annotations are unchanged.
+
+**A run with a survivor no longer scores 100%, so it no longer passes `thresholds.break: 100`.** The
+score is rounded to one decimal and the threshold was compared with the rounded number, so from
+2000 mutants on a single survivor could disappear: 2460 killed of 2461 was reported as 100% and
+passed. A score is now 100 only when every scored mutant was killed, and 99.9 at most otherwise.
+The same holds for `totalMutationScore` and the score per file. No other score changes. If your gate
+is 100 and your run is that large, it may fail after this upgrade: the survivor it names was there
+before.
 
 ## [0.9.2] - 2026-11-09
 

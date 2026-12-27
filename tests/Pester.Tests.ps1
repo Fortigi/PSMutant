@@ -856,10 +856,114 @@ Describe 'a worker in a process of its own (#256)' {
         $sw.Elapsed.TotalSeconds | Should-BeLessThan 10
     }
 
-    It 'leaves no process behind when Pester will not import into it' {
+    It 'leaves no process behind when Pester will not import into it, and does not start another' {
         Mock Get-PSMutationPesterPath { Join-Path ([System.IO.Path]::GetTempPath()) 'no-such-pester.psd1' }
         { Get-PSMutationWarmShell -WorkerId 24 -Process } | Should-Throw -ExceptionMessage '*Could not import Pester into the mutant runspace*'
         $script:PSMutationWarmProcess.ContainsKey(24) | Should-BeFalse
+        # Its process lives, so the failure is the import's own, and a new process would fail the same way.
+        Should-Invoke Get-PSMutationPesterPath -Exactly 1
+    }
+
+    Context 'a worker process whose start fails by accident' {
+        # A worker's start can fail by accident: its process ends before its runspace opens, or lives
+        # on without answering, or its runspace opens without a debugger -- when the worker's application private data arrives
+        # after the message that opens the runspace, or never. No mutant is written until the shell
+        # is ready, so the failure is not the mutant's doing, and the run starts another process.
+        # Measured on CI runs with four workers: a null Debugger stopped the run, its process alive.
+        BeforeAll {
+            $script:realRunspace = ${function:New-PSMutationWorkerRunspace}
+            # A process that has ended, as the record of a worker that ended during its start.
+            $script:ended = Start-Process -FilePath (Join-Path $PSHOME 'pwsh') -PassThru -NoNewWindow `
+                -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'exit'
+            $null = $script:ended.WaitForExit(30000)
+            function script:New-FailedStart {
+                param([int]$WorkerId, [string]$Failure, [System.Diagnostics.Process]$Process = $script:ended)
+                $script:PSMutationWarmProcess[$WorkerId] = [pscustomobject]@{
+                    Process = $Process; PipeName = 'psmut-failed'; Directory = (Join-Path $TestDrive 'failed')
+                }
+                $rs = [pscustomobject]@{ Debugger = $null }
+                $open = ($Failure -eq 'Open') ? { throw 'An error has occurred which PowerShell cannot handle. A remote session might have ended.' } : { }
+                $rs | Add-Member -MemberType ScriptMethod -Name Open -Value $open
+                return $rs
+            }
+        }
+
+        It 'starts another process when the first one ended <Name>' -ForEach @(
+            @{ Name = 'before its runspace opened'; Failure = 'Open' }
+            @{ Name = 'before it said what it can debug'; Failure = 'Debugger' }
+        ) {
+            $script:failedStarts = 1
+            $script:failure = $Failure
+            Mock New-PSMutationWorkerRunspace {
+                if ($script:failedStarts-- -gt 0) { return New-FailedStart -WorkerId $WorkerId -Failure $script:failure }
+                & $script:realRunspace -WorkerId $WorkerId -Process:$Process
+            }
+            $shell = Get-PSMutationWarmShell -WorkerId 31 -Process -WarningVariable warned -WarningAction SilentlyContinue
+            "$warned" | Should-BeLikeString 'Worker 31 did not start, so another process is started: * Its process had ended with exit code 0 and wrote: nothing'
+            Should-Invoke New-PSMutationWorkerRunspace -Exactly 2
+            $script:PSMutationWarmProcess[31].Process.Id | Should-NotBe $script:ended.Id
+            $shell.Commands.Clear()
+            [void]$shell.AddScript('(Get-Module Pester | Select-Object -First 1).Name')
+            @($shell.Invoke())[-1] | Should-Be 'Pester'
+        }
+
+        It 'starts another process when the first one <Name> and lives on, and ends the first' -ForEach @(
+            @{ Name = 'opened without a debugger'; Failure = 'Debugger'; Message = 'The worker process opened its runspace without a debugger. ' }
+            @{ Name = 'did not open its runspace'; Failure = 'Open'; Message = '*A remote session might have ended.*' }
+        ) {
+            # A process that lives on, as the worker whose private data came too late, or as one that
+            # is too starved to answer: its Open gives up after a minute, with the error of a worker
+            # that ended.
+            $script:failure = $Failure
+            $script:live = Start-Process -FilePath (Join-Path $PSHOME 'pwsh') -PassThru -NoNewWindow `
+                -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 120'
+            $script:failedStarts = 1
+            Mock New-PSMutationWorkerRunspace {
+                if ($script:failedStarts-- -gt 0) { return New-FailedStart -WorkerId $WorkerId -Failure $script:failure -Process $script:live }
+                & $script:realRunspace -WorkerId $WorkerId -Process:$Process
+            }
+            try {
+                $shell = Get-PSMutationWarmShell -WorkerId 33 -Process -WarningVariable warned -WarningAction SilentlyContinue
+                "$warned" | Should-BeLikeString "Worker 33 did not start, so another process is started: ${Message}Its process was still running."
+                Should-Invoke New-PSMutationWorkerRunspace -Exactly 2
+                $script:PSMutationWarmProcess[33].Process.Id | Should-NotBe $script:live.Id
+                Should-BeTrue -Actual $script:live.WaitForExit(5000)
+                $shell.Commands.Clear()
+                [void]$shell.AddScript('(Get-Module Pester | Select-Object -First 1).Name')
+                @($shell.Invoke())[-1] | Should-Be 'Pester'
+            }
+            finally { Stop-Process -InputObject $script:live -Force -ErrorAction Ignore }
+        }
+
+        It 'stops after its attempts, says so, and leaves no process behind' {
+            Mock New-PSMutationWorkerRunspace { New-FailedStart -WorkerId $WorkerId -Failure 'Debugger' }
+            { Get-PSMutationWarmShell -WorkerId 32 -Process -WarningAction SilentlyContinue } |
+                Should-Throw -ExceptionMessage "Worker 32 could not start 3 times in a row: The worker process opened its runspace without a debugger. Its process had ended with exit code 0 and wrote: nothing"
+            Should-Invoke New-PSMutationWorkerRunspace -Exactly $script:PSMutationWorkerStartAttempts
+            $script:PSMutationWarmProcess.ContainsKey(32) | Should-BeFalse
+            $script:PSMutationWarmShell.ContainsKey(32) | Should-BeFalse
+        }
+
+        It 'says how the process of a failed start ended, and what it wrote' {
+            # The one lead on a worker that dies at every start: its files are removed with it.
+            $dir = Join-Path $TestDrive 'wrote'
+            $null = New-Item -ItemType Directory -Path $dir
+            Set-Content -LiteralPath (Join-Path $dir 'stderr') -Value 'Out of memory.'
+            $script:PSMutationWarmProcess[34] = [pscustomobject]@{ Process = [pscustomobject]@{ ExitCode = 137 }; Directory = $dir }
+            try {
+                Get-PSMutationWorkerEndText -WorkerId 34 -Ended $true |
+                    Should-Be 'Its process had ended with exit code 137 and wrote: Out of memory.'
+            }
+            finally { $script:PSMutationWarmProcess.Remove(34) }
+        }
+
+        It 'tries three times, and waits two seconds for a failed start to end' {
+            # Decisions, pinned: the tests above are written in terms of the variables. Three starts
+            # that each fail are no accident; two seconds covers a process that closed its pipe and
+            # has not exited yet, which the runspace sees first.
+            $script:PSMutationWorkerStartAttempts | Should-Be 3
+            $script:PSMutationWorkerEndWaitMs | Should-Be 2000
+        }
     }
 
     It 'serves five hundred mutants before it is renewed' {
