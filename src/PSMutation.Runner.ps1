@@ -1593,9 +1593,9 @@ function Get-PSMutationSetupReason {
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Run)
-    if ($Run.Unexplained -ne @($Run.KillerReason).Count) { return '' }
+    if ($Run.Unexplained -ne @($Run.KillerReason).Count) { return }
     $reported = @(foreach ($e in $Run.Errors) { if ($e -notlike "*A 'break' or 'continue' statement*") { $e } })
-    if ($reported.Count -eq 0) { return '' }
+    if ($reported.Count -eq 0) { return }
     return " None of them carried an error, but Pester reported: $((Join-PSMutationCappedList -Item $reported).TrimEnd('.'))."
 }
 

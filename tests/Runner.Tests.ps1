@@ -2136,6 +2136,19 @@ Describe 'the unmutated suite, in every worker, before any mutant' {
         { Invoke-GreenForTest } | Should-Throw -ExceptionMessage '*runs: tests/b.Tests.ps1 in worker 0. Failed: B.needs the session -- Expected 1, but got 2. Both*'
     }
 
+    It 'adds the error of the block only when no failed test carries one' {
+        # A failed BeforeAll leaves its tests without an error. A test with its own error is the
+        # cause, and the error of the block beside it is not.
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.x"; Message = "" }); Errors = @([pscustomobject]@{ Where = "B"; Message = "setup failed" }) }'
+        }
+        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: B.x. None of them carried an error, but Pester reported: B: setup failed. Both*'
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.x"; Message = "locked" }); Errors = @([pscustomobject]@{ Where = "B"; Message = "teardown failed" }) }'
+        }
+        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: B.x -- locked. Both*'
+    }
+
     It 'refuses a suite red only in ANOTHER worker''s sandbox, after a worker where it passed' {
         # Every worker, not one: a suite red in one copy kills that worker's mutants only. And the
         # fault comes from the SECOND job, after a passing first -- so the first fault is found
