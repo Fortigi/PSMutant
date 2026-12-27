@@ -278,11 +278,14 @@ function Update-PSMutationMergedRunRecord {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Rechecked
     )
     # A recheck stops at the first failing test, so a mutant it killed names its killers
-    # incompletely and the report may no longer promise otherwise. testsWithoutKills goes with the
-    # promise: the test that made the new kill may be on it, and a reader deletes what is on it.
-    # A recheck that killed nothing changed no killer list, so both still hold.
-    if (@($Rechecked | Where-Object Status -eq 'Killed').Count -gt 0) {
+    # incompletely and the report may no longer promise otherwise. A timeout names none in a full
+    # run either, so it breaks no promise.
+    if ($Rechecked.Status -contains 'Killed') {
         $Document | Add-Member -NotePropertyName killersComplete -NotePropertyValue $false -Force
+    }
+    # The test behind a new kill may be on this list, and a reader deletes what is on it. A timeout
+    # scores as a kill, and which test ran into it is not known. With neither, the list still holds.
+    if ($Rechecked.Status -contains 'Killed' -or $Rechecked.Status -contains 'TimedOut') {
         $Document.PSObject.Properties.Remove('testsWithoutKills')
     }
     # Only on a report that has the count: it marks an incremental run, and this one may not be.

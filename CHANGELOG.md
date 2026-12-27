@@ -39,7 +39,8 @@ updated `mutationScore` and its counts and left the rest as the earlier run wrot
 updates `totalMutationScore`, `perFile`, `compileErrors`, `runtimeErrors`, `staleEquivalents`,
 `reused` and `testFiles`. When the recheck killed a mutant, `killersComplete` becomes `false` and
 `testsWithoutKills` is removed: a recheck stops at the first failing test, so its killer lists are
-not complete, and a full run with `recordAllKillers` gives both back. A rechecked file also loses
+not complete, and a full run with `recordAllKillers` gives both back. A recheck that ended in a
+timeout removes `testsWithoutKills` too, because which test ran into it is not known. A rechecked file also loses
 its `-Incremental` key, so the next such run evaluates it. Before, deleting the test that made the
 new kill again went unnoticed, by the next merge and by the next `-Incremental` run, and the mutant
 stayed killed.

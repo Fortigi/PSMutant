@@ -1069,13 +1069,19 @@ Describe 'Update-PSMutationMergedRunRecord' {
         $doc.PSObject.Properties['testsWithoutKills'] | Should-BeNull
     }
 
-    It 'keeps both when the recheck ended in <Status>, which no test did' -ForEach @(
-        @{ Status = 'Survived' }, @{ Status = 'TimedOut' }
-    ) {
+    It 'keeps both when the mutant still survives' {
         $doc = script:Record
-        Update-PSMutationMergedRunRecord -Document $doc -Rechecked (script:Checked $Status)
+        Update-PSMutationMergedRunRecord -Document $doc -Rechecked (script:Checked 'Survived')
         Should-BeTrue -Actual $doc.killersComplete
         $doc.testsWithoutKills | Should-BeCollection @('t.ps1')
+    }
+
+    It 'removes only the list after a timeout, which counts as a kill by an unknown test' {
+        # The lists stay as complete as a full run's, which names no killer for a timeout either.
+        $doc = script:Record
+        Update-PSMutationMergedRunRecord -Document $doc -Rechecked (script:Checked 'TimedOut')
+        Should-BeTrue -Actual $doc.killersComplete
+        $doc.PSObject.Properties['testsWithoutKills'] | Should-BeNull
     }
 
     It 'counts the rows that are still reused' {
