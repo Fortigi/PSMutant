@@ -1374,7 +1374,7 @@ Describe 'parameter attribute ranges' {
                         '        [ValidateRange(1, 10)] [int]$N = 3,'                           # 5
                         '        [ValidateScript({ $_ -gt 0 })] [int]$M = 1'                    # 6
                         '    )'                                                                 # 7
-                        '    [ValidateNotNull()] $v = 1'                                        # 8
+                        '    [Parameter(Mandatory = $true)] $v = 1'                             # 8
                         '    "$Name $N $v"'                                                     # 9
                         '}'                                                                     # 10
                         'function Get-Two([Parameter(Mandatory = $false)] $y) {'                # 11
@@ -1403,7 +1403,7 @@ Describe 'parameter attribute ranges' {
 
     It 'leaves out a validation attribute, and an attribute on a body variable or a class method' {
         # Validation runs only when its parameter is bound, so a body that ran says nothing about
-        # it. Paired with the kept ones above: ValidateRange, ValidateScript, ValidateNotNull and
+        # it. Paired with the kept ones above: ValidateRange, ValidateScript, the variable's and
         # the method's are on lines 5, 6, 8 and 20, and no range starts on any of them.
         $starts = @($script:attrRanges | ForEach-Object { $script:attrText.Substring(0, $_.Start).Split("`n").Count })
         $starts | Should-BeCollection @(2, 4, 4, 11, 18)
@@ -1421,7 +1421,7 @@ Describe 'parameter attribute ranges' {
 
     It 'gives an array, empty when the file has no parameter attribute' {
         $plain = Join-Path $TestDrive 'plain.ps1'
-        [System.IO.File]::WriteAllText($plain, "function f { param(`$x) [ValidateNotNull()] `$v = 1 }`n")
+        [System.IO.File]::WriteAllText($plain, "function f { param(`$x) [Parameter(Mandatory = `$true)] `$v = 1 }`n")
         $r = Get-PSMutationParamAttributeRange -Path $plain
         Should-BeTrue -Actual ($r -is [object[]])
         $r.Count | Should-Be 0
