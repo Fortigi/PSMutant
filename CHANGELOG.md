@@ -3,30 +3,23 @@
 ### For consumers
 
 **A worker process that ends, does not answer, or starts without a debugger no longer stops the run.** With
-`workers` above one, three events stopped a run with "Interrupted after N of M mutant(s)" and no
-score, at random. After a worker process ended, under a mutant or by a timeout, the mutated file
-was written back at once. On Windows another process can still hold that file for a moment, such
-as a child process of the tests or a virus scanner, and the write then failed with "The process
-cannot access the file ... because it is being used by another process". PSMutant now waits for
-the file, up to thirty seconds, and stops the run only when the file stays held. And a new worker
-process could open its runspace without a debugger, which threw "You cannot call a method on a
-null-valued expression". PowerShell makes that debugger once, when the runspace opens, from data
-that the worker sends; on a busy machine the data can arrive just after the runspace opened, and
-a worker that ends during its start sends none. A new worker could also end, or give no answer for a
-minute, before its runspace opened, which threw "An error has occurred which PowerShell cannot
-handle. A remote session might have ended". PSMutant now starts another process, up to three
-times, also when the first one lives on, and writes a warning for each with the exit code and the
+`workers` above one, three events stopped a run at random, with "Interrupted after N of M mutant(s)"
+and no score. After a worker process ended, on Windows another process could still hold the mutated
+file for a moment, and writing it back failed with "The process cannot access the file ... because it
+is being used by another process". PSMutant now waits for the file, up to thirty seconds, and stops
+the run only when it stays held. A new worker could also open without a debugger ("You cannot call a
+method on a null-valued expression"), or end or give no answer for a minute before it opened ("An
+error has occurred which PowerShell cannot handle. A remote session might have ended"). PSMutant now
+starts another process, up to three times, and writes a warning for each with the exit code and the
 error output of the process that ended. No mutant runs before its worker is ready, so such a start
 gives no mutant a verdict.
 
 **On Linux, a damaged PowerShell startup cache no longer stops a run with workers.** PowerShell keeps
-a startup profile in the user's cache folder, and every new process reads it and writes it again.
-Once that file was damaged, each new process on Linux ended while it started, with exit code 134 and
-"The given assembly name was invalid", and starting another worker met the same file. A run then
+a startup profile in the user's cache folder. Once that file was damaged, each new process on Linux
+ended while it started, with exit code 134 and "The given assembly name was invalid", and the run
 stopped with "Worker N could not start 3 times in a row" and no score. Workers now start with the
-.NET setting `MultiCoreJitMinNumCpus` at a value that leaves the profile alone, neither read nor
-written, on every platform. Processes that your tests start in a worker inherit the setting. A worker
-takes a few hundredths of a second longer to start.
+.NET setting `MultiCoreJitMinNumCpus` at a value that leaves the profile alone, on every platform.
+Processes that your tests start in a worker inherit it. A worker starts slightly slower.
 
 **The report says where each uncovered mutant is.** A full report counted the mutants the
 covered-lines filter removed as `skippedAsUncovered` and named only the files that lost all of
@@ -46,10 +39,9 @@ kill. Nor does a run resumed from one that ran without `recordAllKillers`: its `
 now `false`.
 
 **A killed mutant names the test files that killed it.** Its row now has `KilledByFile` beside
-`KilledBy`, because the name of a test does not say which file it is in. It also names a file that
-failed without a failed test, such as one that did not load. It is truncated as `KilledBy` is unless
-`killersComplete` is true, and absent when no file is known. The field is optional in the report
-schema, so `schemaVersion` stays 3.
+`KilledBy`, also for a file that failed without a failed test, such as one that did not load. It is
+truncated as `KilledBy` is unless `killersComplete` is true, and absent when no file is known. The
+field is optional, so `schemaVersion` stays 3.
 
 **A report that a recheck was merged into now matches the report schema.** With `-RecheckFrom` and
 `-MergeIntoBaseline`, PSMutant records `mergedFrom` and `carriedOverUnverified` in the full report.
@@ -63,12 +55,10 @@ never carries a score, and a merge wrote one into an interrupted run's report.
 updated `mutationScore` and its counts and left the rest as the earlier run wrote it. It now also
 updates `totalMutationScore`, `perFile`, `compileErrors`, `runtimeErrors`, `staleEquivalents`,
 `reused` and `testFiles`. When the recheck killed a mutant, `killersComplete` becomes `false` and
-`testsWithoutKills` is removed: a recheck stops at the first failing test, so its killer lists are
-not complete, and a full run with `recordAllKillers` gives both back. A recheck that ended in a
-timeout removes `testsWithoutKills` too, because which test ran into it is not known. A rechecked file also loses
-its `-Incremental` key, so the next such run evaluates it. Before, deleting the test that made the
-new kill again went unnoticed, by the next merge and by the next `-Incremental` run, and the mutant
-stayed killed.
+`testsWithoutKills` is removed, because a recheck stops at the first failing test; a recheck that
+ended in a timeout removes `testsWithoutKills` too. A full run with `recordAllKillers` gives both
+back. A rechecked file also loses its `-Incremental` key, so the next such run evaluates it. Before,
+deleting the test that made the new kill went unnoticed, and the mutant stayed killed.
 
 **A merged verdict no longer reaches another mutant with the same description.** When one function
 held two mutants that read the same, such as two `$true -> $false`, `-MergeIntoBaseline` gave the
@@ -77,14 +67,12 @@ killed one, and the score moved with it. Rows are now matched on the file and th
 
 **An argument of `[Parameter()]` or `[CmdletBinding()]` is no longer always uncovered.** Pester's coverage counts
 commands, and `Mandatory = $true` in a `[Parameter()]` attribute is not one, so its mutant was
-skipped as uncovered on every run, however well the function was tested, and no test could change
-that. Such an argument now counts as covered when a line of its function's body ran: a call that
-got past parameter binding is where the attribute took effect. The mutant is then evaluated like
-any other, and a test that calls the function without the parameter and expects the error kills
-it. It applies in a param block and to a parameter declared after the function name. A validation
-attribute, such as `[ValidateRange(1, 10)]`, keeps its old rule, because it runs only when its
-parameter is bound. Mutant ids do not change. A run of code with such attributes can report more
-mutants and, where no test checks the parameter contract, more survivors.
+skipped as uncovered on every run, and no test could change that. Such an argument now counts as
+covered when a line of its function's body ran, and a test that calls the function without the
+parameter and expects the error kills it. A validation attribute, such as `[ValidateRange(1, 10)]`,
+keeps its old rule, because it runs only when its parameter is bound. Mutant ids do not change. A run
+of code with such attributes can report more mutants and, where no test checks the parameter
+contract, more survivors.
 
 **A suite that fails only in a worker, with no failed test, is refused with what failed.** An
 `AfterAll`, or Pester's removal of TestDrive at the end of a test file, fails no test. The refusal
@@ -129,6 +117,20 @@ fixed; a declaration that matches no mutant at all still fails the run. The same
 baseline but no longer survives", and the run failed with `SurvivorBaseline`, although nothing had
 evaluated those mutants. Such an entry is now judged only when the run mutated its file. An accepted
 survivor that the run killed still fails it, and so does an entry whose file has left `mutate`.
+
+**A line that a test ran is no longer dropped as uncovered in a large suite.** PowerShell clears its
+cache of compiled scripts at about 1024 entries, and a coverage breakpoint does not bind to a script
+compiled after that. In one long baseline run, lines that only a later test file ran read as not run,
+and their mutants were listed as uncovered: 314 on a suite of 34 files. Each test file, also one in a
+folder, now gets a baseline run of its own. **So each must pass alone: a file that passes only after
+another one now fails the baseline**, and the message says so. With one worker the baseline took 572
+seconds against 344.
+
+**The baseline runs its test files side by side when `workers` is above one.** Each worker process runs
+one test file at a time, over its own copy of the sandbox. A worker process that ends under a test
+file stops the run and names the file. `durations.baselineSeconds` is then the sum of the test files'
+times, and the console also gives the wall clock. On a suite of 39 test files with 4 workers: 345
+seconds against 1090 one after another.
 
 ## [0.9.3] - 2026-11-09
 
