@@ -817,9 +817,11 @@ function Get-PSMutationVerdict {
     $errors = @(if ($killers.Count -eq 0) { foreach ($e in $Run.Errors) { $e } })
     # And the killers by the name a filter matches, which the runner tries first on the mutants
     # after it (#254). Not published: the row carries Killers, KillerFile and Errors, not KillerPath.
+    # KillerFile by a foreach, not @( ): a crashed worker's run has no FailedFile, and @($null) is one
+    # empty name, which the report's schema refuses.
     return [pscustomobject]@{
         Status = 'Killed'; Killers = $killers; KillerPath = @($Run.FailedPath)
-        KillerFile = @($Run.FailedFile); Errors = $errors
+        KillerFile = @(foreach ($f in $Run.FailedFile) { $f }); Errors = $errors
     }
 }
 
@@ -1075,6 +1077,26 @@ function New-PSMutationResultRow {
     return $row
 }
 
+function Get-PSMutationKillerOwner {
+    # Each killing file of these rows -> the mapped entries it belongs to: its own, and a mapped
+    # directory it is in. Pure. A file under no mapped entry has none.
+    #
+    # The slash on both sides is what makes one test answer both, and keeps 'tests/a' from owning
+    # 'tests/ab'. Ignoring case, because Windows may hand back another casing than the config's; where
+    # case does tell two files apart, this can only leave a file off the list.
+    [OutputType([hashtable])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Mapped
+    )
+    $owner = @{}
+    foreach ($f in @(foreach ($r in $Results) { foreach ($n in $r.KilledByFile) { $n } }) | Select-Object -Unique) {
+        $owner[$f] = @($Mapped | Where-Object { "$f/".StartsWith("$($_.TrimEnd('/'))/", [System.StringComparison]::OrdinalIgnoreCase) })
+    }
+    return $owner
+}
+
 function Get-PSMutationTestWithoutKill {
     <#
     .SYNOPSIS
@@ -1105,12 +1127,11 @@ function Get-PSMutationTestWithoutKill {
     $mapped = [string[]]@(@(foreach ($t in $AllTests) { & $display $t }) | Select-Object -Unique)
     $covering = @{}
     foreach ($f in $TestsByFile.Keys) { $covering[(& $display $f)] = @(foreach ($t in $TestsByFile[$f]) { & $display $t }) }
-    # Ignoring case, because Windows may hand back another casing than the config's. Where case does
-    # tell two files apart, this can only leave a file off the list.
+    $owner = Get-PSMutationKillerOwner -Results $Results -Mapped $mapped
     $busy = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($r in $Results) {
         if ($r.Status -notin 'Killed', 'TimedOut') { continue }
-        $files = @($r.KilledByFile | Where-Object { $_ -in $mapped })
+        $files = @(foreach ($f in $r.KilledByFile) { $owner[$f] })
         if ($files.Count -eq 0) { $files = Get-PSMutationCoveringSuite -File $r.File -TestsByFile $covering -AllTests $mapped }
         $busy.UnionWith([string[]]$files)
     }

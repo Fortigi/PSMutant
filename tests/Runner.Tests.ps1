@@ -1892,9 +1892,11 @@ Describe 'the test files a mutant was killed by' {
     }
 
     It 'leaves the field off a kill that no file can be named for' {
-        # A worker process that died. An empty list would read as "looked, and no file did it".
+        # A worker process that died, through the verdict that a crashed run gets: it has no list of
+        # files, and an empty name in place of one makes the whole report fail its schema.
         $row = New-PSMutationResultRow -Candidate $script:kfCand -DisplayFile 'src/a.ps1' `
-            -Verdict ([pscustomobject]@{ Status = 'Killed'; Killers = @() })
+            -Verdict (Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Crashed'; Killers = @() }))
+        $row.Status | Should-Be 'Killed'
         $row.PSObject.Properties.Name -join ',' | Should-Be 'Id,Function,File,Line,Operator,Description,Status,KilledBy'
     }
 }
@@ -1952,6 +1954,15 @@ Describe 'Get-PSMutationTestWithoutKill' {
 
     It 'leaves off every file when such a mutant is in a file with no tests entry' {
         script:WkList (script:WkRow -File 'src/c.ps1' -Status 'TimedOut') | Should-Be ''
+    }
+
+    It 'leaves off a mapped directory when a file in it killed, and only that directory' {
+        # KilledByFile names the file. 'tests/un' is a prefix of the killer's path and not its
+        # directory, and 'tests/unit/' is the directory with the slash a config may end it in.
+        $all = @(script:WkPath 'tests/unit/', 'tests/un', 'tests/other')
+        $list = Get-PSMutationTestWithoutKill -Results @(script:WkRow -File 'src/a.ps1' -Status 'Killed' -By 'tests/unit/a.Tests.ps1') `
+            -TestsByFile @{} -AllTests $all -SandboxRoot $script:wkRoot
+        $list -join '|' | Should-Be 'tests/un|tests/other'
     }
 
     It 'matches a file whose casing differs from the config''s' {

@@ -401,7 +401,7 @@ function Invoke-PSMutationRun {
                 $written = Write-PSMutationPartialReport -Results @($partial) -Planned $cands.Count `
                     -ReportPath $ctx.ReportPath -Operators $ctx.Operators -SourceHashes $ctx.SourceHashes `
                     -TestFileLength (Get-PSMutationTestFileLength -Path $t.AllTests -SandboxRoot $sandbox) `
-                    -Provenance (& $provenance)
+                    -KillersComplete $ctx.RecordAllKillers -Provenance (& $provenance)
                 # Printed rather than returned: the run is being torn down, so there is no caller
                 # left to hand a value to, and a file written where nobody was told about it is
                 # only marginally better than no file.
@@ -416,7 +416,7 @@ function Invoke-PSMutationRun {
         # finished mutants are retired in candidate order, so this restores the order a single
         # uninterrupted run would have produced. Empty on an ordinary run.
         $results = Join-PSMutationIncrementalRow -Candidates $all -Reused $inc.Reused -Results (@($resume.PriorRows) + @($results)) -SandboxRoot $sandbox
-        $summary = Write-PSMutationReport @doc -Incremental $inc.Record -Resumed:$resume.IsResume -CarriedOverUnverified @($resume.PriorRows).Count -Results $results -Thresholds $cfg.thresholds -Provenance (& $provenance) -Exclusion $ctx.Exclusion -UnmappedFiles $unmapped -MutateFiles $t.Mutate -KillersComplete $ctx.RecordAllKillers `
+        $summary = Write-PSMutationReport @doc -Incremental $inc.Record -Resumed:$resume.IsResume -CarriedOverUnverified @($resume.PriorRows).Count -Results $results -Thresholds $cfg.thresholds -Provenance (& $provenance) -Exclusion $ctx.Exclusion -UnmappedFiles $unmapped -MutateFiles $t.Mutate -KillersComplete ($ctx.RecordAllKillers -and $resume.KillersComplete) `
             -TestsWithoutKills (Get-PSMutationTestWithoutKill -Results $results -TestsByFile $t.TestsByFile -AllTests $t.AllTests -SandboxRoot $sandbox) `
             -TestFileLength (Get-PSMutationTestFileLength -Path $t.AllTests -SandboxRoot $sandbox) `
             -ChangedFiles $ctx.ChangedFiles -InScopeFile $ctx.InScopeFile

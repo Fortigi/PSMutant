@@ -1309,6 +1309,22 @@ Describe 'Get-PSMutationResumeState' {
         @($s.Candidates).Count | Should-Be 2
         @($s.PriorRows).Count | Should-Be 0
         @($s.Lines).Count | Should-Be 0
+        # Nothing is carried, so nothing carried is incomplete.
+        $s.KillersComplete | Should-BeTrue
+    }
+
+    It 'says whether the rows it carries name every killing test: <Recorded>' -ForEach @(
+        @{ Recorded = 'true'; Expected = $true }
+        @{ Recorded = 'false'; Expected = $false }
+        @{ Recorded = 'not recorded'; Expected = $false }
+    ) {
+        # An earlier version wrote no such field, and an unknown is not a promise.
+        $doc = [pscustomobject]@{
+            mode = 'Partial'; operators = @('BinaryOperator'); sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}
+            mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
+        }
+        if ($Recorded -ne 'not recorded') { $doc | Add-Member -NotePropertyName killersComplete -NotePropertyValue $Expected }
+        (script:StateFor (script:WriteResumeReport $doc)).KillersComplete | Should-Be $Expected
     }
 
     It 'narrows the candidates and carries the recorded rows' {

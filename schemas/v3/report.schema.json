@@ -273,14 +273,14 @@
     },
     "killersComplete": {
       "type": "boolean",
-      "description": "Whether KilledBy lists every killing test rather than only the first. False unless the config set recordAllKillers."
+      "description": "Whether KilledBy lists every killing test rather than only the first. False unless the config set recordAllKillers, and false on a resumed run when the interrupted one did not."
     },
     "testsWithoutKills": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "Full runs only, and present only when killersComplete is true. Mapped test files, by repo-relative path, that killed no mutant in this run. A kill with no KilledByFile, such as a timeout, may be the work of any test file covering that mutant, so none of those is listed. A test may still be the only thing covering a file outside the mutate list, so this is evidence of weakness rather than proof of uselessness."
+      "description": "Full runs only, not a -ChangedFile run, and present only when killersComplete is true. Mapped test files, by repo-relative path, that killed no mutant in this run. A kill with no KilledByFile, such as a timeout, may be the work of any test file covering that mutant, so none of those is listed. A test may still be the only thing covering a file outside the mutate list, so this is evidence of weakness rather than proof of uselessness."
     },
     "perFile": {
       "type": "array",
@@ -556,7 +556,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Repo-relative paths of the test files that failed on this mutant, truncated as KilledBy is unless killersComplete is true. Names a file even when no test in it failed, such as one that did not load. Absent when no file can be named: a survivor, a timeout, or a worker process that ended."
+          "description": "Repo-relative paths of the test files that failed on this mutant, truncated as KilledBy is unless killersComplete is true. Names a file even when no test in it failed, such as one that did not load. Absent when no file can be named: a timeout, a worker process that ended, or a row that is no kill, such as a survivor or a RuntimeError."
         },
         "KilledByError": {
           "type": "array",

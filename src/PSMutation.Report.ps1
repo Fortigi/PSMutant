@@ -998,7 +998,10 @@ function Write-PSMutationReport {
     # the default early stop a test that would have killed but was skipped is indistinguishable
     # from one that cannot kill at all, so this list would name working tests as dead weight --
     # and what a reader does with it is delete them. Absent is the honest answer there.
-    if ($KillersComplete) {
+    #
+    # Nor on a -ChangedFile run: the tests of every file outside it had no mutant to kill, and one
+    # that covers a file inside it may do its killing in another.
+    if ($KillersComplete -and -not $ChangedFiles) {
         $document | Add-Member -NotePropertyName testsWithoutKills -NotePropertyValue (
             ConvertTo-PSMutationList -Value $TestsWithoutKills)
     }
@@ -1070,6 +1073,9 @@ function Write-PSMutationPartialReport {
         # reports somebody is about to resume from, and every resume would be refused -- correctly,
         # and uselessly.
         [Parameter(Mandatory)] [hashtable]$TestFileLength,
+        # Whether the rows below name every killing test. A resume may run under another config, and
+        # these rows are the only ones it cannot answer for itself.
+        [Parameter(Mandatory)] [bool]$KillersComplete,
         [hashtable]$Provenance = @{}
     )
     $document = [pscustomobject]@{
@@ -1093,6 +1099,7 @@ function Write-PSMutationPartialReport {
         # Spelled the same as the full report's, because a resume reads it with the same function
         # a merge does. A second spelling would be a second thing to keep in step.
         testFiles     = [pscustomobject]$TestFileLength
+        killersComplete = $KillersComplete
         mutants       = $Results
     }
     Save-PSMutationReportDocument -Document $document -ReportPath $ReportPath

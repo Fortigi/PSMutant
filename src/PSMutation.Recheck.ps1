@@ -619,7 +619,7 @@ function Get-PSMutationResumeState {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Operators
     )
     if (-not $ResumeFrom) {
-        return [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); Lines = @() }
+        return [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $true; Lines = @() }
     }
     $prior = Get-Content $ResumeFrom -Raw | ConvertFrom-Json
     $fault = Get-PSMutationResumeFault -Report $prior -SourceHashes $SourceHashes -Operators $Operators `
@@ -631,6 +631,8 @@ function Get-PSMutationResumeState {
         IsResume   = $true
         Candidates = $remaining
         PriorRows  = $carried
+        # Whether the carried rows name every killing test. False for a report that does not say.
+        KillersComplete = [bool]$prior.killersComplete
         # Said BEFORE the loop, because that is when it can still be acted on, and because a
         # resumed run is otherwise indistinguishable from a short one that measured everything.
         Lines      = @(New-PSMutationLine -Role 'Muted' -Text (

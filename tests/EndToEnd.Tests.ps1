@@ -2024,4 +2024,24 @@ Describe 'Get-Size' { It 'tells big from small' { "$(Get-Size 5) $(Get-Size 6)" 
         $schema = Get-Content (Join-Path $PSScriptRoot '../schemas/v3/report.schema.json') -Raw
         Test-Json -Json $script:wkText -Schema $schema | Should-BeTrue
     }
+
+    It 'writes a report its schema accepts when a mutant ends its worker process' {
+        # Such a kill has no test file to name.
+        'function Get-Size($n) { if ($false) { [Environment]::Exit(3) }; if ($n -gt 5) { ''big'' } else { ''small'' } }' |
+            Set-Content (Join-Path $script:wk 'src/size.ps1') -Encoding utf8
+        $cfg = Get-Content (Join-Path $script:wk 'c.json') -Raw | ConvertFrom-Json
+        $cfg.operators = @('BooleanLiteral', 'BinaryOperator'); $cfg.reportPath = 'reports/crash.json'
+        $config = Join-Path $script:wk 'crash.json'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+        $null = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:wk -Quiet
+        $text = Get-Content (Join-Path $script:wk 'reports/crash.json') -Raw
+        $schema = Get-Content (Join-Path $PSScriptRoot '../schemas/v3/report.schema.json') -Raw
+        Test-Json -Json $text -Schema $schema | Should-BeTrue
+        $doc = $text | ConvertFrom-Json
+        $crash = @($doc.mutants | Where-Object Operator -eq 'BooleanLiteral')[0]
+        $crash.Status | Should-Be 'Killed'
+        $crash.PSObject.Properties.Name | Should-NotContainCollection 'KilledByFile'
+        # Either file may have run into it, so neither is called useless.
+        @($doc.testsWithoutKills).Count | Should-Be 0
+    }
 }

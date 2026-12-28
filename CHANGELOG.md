@@ -31,7 +31,10 @@ report compared the paths of the test files with the names of the tests in `Kill
 match, so every mapped test file was listed, also one that killed every mutant, by its path in a
 temporary directory. Do not delete a test because an earlier report listed it. The list now holds
 the paths your config names, and only files that killed nothing. When a kill has no known file, such
-as a timeout or a worker process that ended, no test file that covers that mutant is listed.
+as a timeout or a worker process that ended, no test file that covers that mutant is listed. A
+`-ChangedFile` run no longer writes the list, because the tests of every other file had no mutant to
+kill. Nor does a run resumed from one that ran without `recordAllKillers`: its `killersComplete` is
+now `false`.
 
 **A killed mutant names the test files that killed it.** Its row now has `KilledByFile` beside
 `KilledBy`, because the name of a test does not say which file it is in. It also names a file that
