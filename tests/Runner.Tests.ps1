@@ -1078,9 +1078,10 @@ Describe 'Get-PSMutationVerdict' {
     It 'reports Killed for any outcome that is not a clean pass' {
         # Anything but Passed is a kill, which is why an outcome that means "we could
         # not tell" must never reach here -- see Receive-PSMutationJob.
-        $v = Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @('a test') })
+        $v = Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @('a test'); FailedFile = @('tests/a.Tests.ps1') })
         $v.Status | Should-Be 'Killed'
         $v.Killers | Should-BeCollection @('a test')
+        $v.KillerFile | Should-BeCollection @('tests/a.Tests.ps1')
     }
 
     It 'carries an EMPTY killer list for a survivor and a timeout, never none' {
@@ -2020,6 +2021,97 @@ Describe 'the run bounds at their boundaries' {
         $f = Get-PSMutationOverBudgetFault -ElapsedSeconds 200 -DeadlineSeconds 100 -Index 7 -Total 9
         $f | Should-MatchString 'set it to 0 if something else already kills wedged runs'
         $f | Should-MatchString 'after 7 of 9'
+    }
+}
+
+Describe 'the test files a mutant was killed by' {
+    BeforeAll {
+        $script:kfCand = [pscustomobject]@{ Id = 1; Function = 'F'; Line = 1; Operator = 'BinaryOperator'; Description = 'x' }
+    }
+
+    It 'carries them on a killed row, as an array even for one' {
+        $row = New-PSMutationResultRow -Candidate $script:kfCand -DisplayFile 'src/a.ps1' `
+            -Verdict ([pscustomobject]@{ Status = 'Killed'; Killers = @('t'); KillerFile = @('tests/a.Tests.ps1') })
+        Should-BeTrue -Actual ($row.KilledByFile -is [array])
+        $row.KilledByFile -join '|' | Should-Be 'tests/a.Tests.ps1'
+    }
+
+    It 'leaves the field off a kill that no file can be named for' {
+        # A worker process that died, through the verdict that a crashed run gets: it has no list of
+        # files, and an empty name in place of one makes the whole report fail its schema.
+        $row = New-PSMutationResultRow -Candidate $script:kfCand -DisplayFile 'src/a.ps1' `
+            -Verdict (Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Crashed'; Killers = @() }))
+        $row.Status | Should-Be 'Killed'
+        $row.PSObject.Properties.Name -join ',' | Should-Be 'Id,Function,File,Line,Operator,Description,Status,KilledBy'
+    }
+}
+
+Describe 'Get-PSMutationTestWithoutKill' {
+    BeforeAll {
+        # Sandbox paths in, as the plan holds them. A fixture already in the report's spelling would
+        # pass over a list that compares the two and so names every file.
+        $script:wkRoot = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-wk-$([System.Guid]::NewGuid().ToString('N'))"
+        function script:WkPath([string[]]$Name) { foreach ($n in $Name) { Join-Path $script:wkRoot $n } }
+        function script:WkRow($File, $Status, $By) {
+            $row = [pscustomobject]@{ File = $File; Status = $Status }
+            if ($By) { $row | Add-Member -NotePropertyName KilledByFile -NotePropertyValue @($By) }
+            return $row
+        }
+        function script:WkList($Rows) {
+            # a.ps1 is covered by a and shared, b.ps1 by b and shared, and c.ps1 has no tests entry.
+            $byFile = @{
+                (script:WkPath 'src/a.ps1') = @(script:WkPath 'tests/a.Tests.ps1', 'tests/shared.Tests.ps1')
+                (script:WkPath 'src/b.ps1') = @(script:WkPath 'tests/b.Tests.ps1', 'tests/shared.Tests.ps1')
+            }
+            $all = @(script:WkPath 'tests/a.Tests.ps1', 'tests/shared.Tests.ps1', 'tests/b.Tests.ps1', 'tests/shared.Tests.ps1')
+            $list = Get-PSMutationTestWithoutKill -Results @($Rows) -TestsByFile $byFile -AllTests $all -SandboxRoot $script:wkRoot
+            return $list -join '|'
+        }
+    }
+
+    It 'names the mapped files that killed nothing, once each and by their repo-relative paths' {
+        script:WkList (script:WkRow -File 'src/a.ps1' -Status 'Killed' -By 'tests/a.Tests.ps1') | Should-Be 'tests/shared.Tests.ps1|tests/b.Tests.ps1'
+    }
+
+    It 'names none when every file killed something, as an array and not as nothing' {
+        $rows = @((script:WkRow -File 'src/a.ps1' -Status 'Killed' -By @('tests/a.Tests.ps1', 'tests/shared.Tests.ps1')), (script:WkRow -File 'src/b.ps1' -Status 'Killed' -By 'tests/b.Tests.ps1'))
+        script:WkList $rows | Should-Be ''
+        $none = Get-PSMutationTestWithoutKill -Results @() -TestsByFile @{} -AllTests @() -SandboxRoot $script:wkRoot
+        Should-BeTrue -Actual ($none -is [array])
+    }
+
+    It 'names a file whose mutants <Status>, because that is no kill' -ForEach @(
+        @{ Status = 'Survived' }
+        @{ Status = 'RuntimeError' }
+    ) {
+        script:WkList (script:WkRow -File 'src/a.ps1' -Status $Status) | Should-Be 'tests/a.Tests.ps1|tests/shared.Tests.ps1|tests/b.Tests.ps1'
+    }
+
+    It 'leaves off every file that covers a mutant killed by none in particular: <Case>' -ForEach @(
+        @{ Case = 'a timeout'; Status = 'TimedOut'; By = $null }
+        @{ Case = 'a worker process that died'; Status = 'Killed'; By = $null }
+        @{ Case = 'a file that is not mapped'; Status = 'Killed'; By = 'elsewhere/a.Tests.ps1' }
+    ) {
+        # Any of them may have done it, and a reader deletes what this list names. b.Tests.ps1 does
+        # not cover the mutant, so it stays: one timeout does not empty the list.
+        script:WkList (script:WkRow -File 'src/a.ps1' -Status $Status -By $By) | Should-Be 'tests/b.Tests.ps1'
+    }
+
+    It 'leaves off every file when such a mutant is in a file with no tests entry' {
+        script:WkList (script:WkRow -File 'src/c.ps1' -Status 'TimedOut') | Should-Be ''
+    }
+
+    It 'leaves off a mapped directory when a file in it killed, and only that directory' {
+        # KilledByFile names the file. 'tests/un' is a prefix of the killer's path and not its
+        # directory, and 'tests/unit/' is the directory with the slash a config may end it in.
+        $all = @(script:WkPath 'tests/unit/', 'tests/un', 'tests/other')
+        $list = Get-PSMutationTestWithoutKill -Results @(script:WkRow -File 'src/a.ps1' -Status 'Killed' -By 'tests/unit/a.Tests.ps1') `
+            -TestsByFile @{} -AllTests $all -SandboxRoot $script:wkRoot
+        $list -join '|' | Should-Be 'tests/un|tests/other'
+    }
+
+    It 'matches a file whose casing differs from the config''s' {
+        script:WkList (script:WkRow -File 'src/a.ps1' -Status 'Killed' -By 'Tests/A.Tests.ps1') | Should-Be 'tests/shared.Tests.ps1|tests/b.Tests.ps1'
     }
 }
 

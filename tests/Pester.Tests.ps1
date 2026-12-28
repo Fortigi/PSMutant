@@ -512,6 +512,29 @@ Describe 'fixture' {
         $out.Ran | Should-Be 1
     }
 
+    It 'names each test file that failed, by its path in the sandbox, even one with no failed test' {
+        # Three ways a file kills a mutant, and only the first has a failed test to name it. The
+        # passing file beside them is what shows that the list is of failures and not of files.
+        $root = Join-Path $TestDrive "files-$([System.Guid]::NewGuid().ToString('N'))"
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $root 'tests') -Force).FullName
+        $fixture = [ordered]@{
+            'fails'    = "Describe 'd' { It 'x' { 1 | Should-Be 2 } }"
+            'loads'    = "throw 'does not load'"
+            'passes'   = "Describe 'd' { It 'x' { 1 | Should-Be 1 } }"
+            'teardown' = "Describe 'd' { It 'x' { 1 | Should-Be 1 }; AfterAll { throw 'teardown' } }"
+        }
+        $tests = foreach ($n in $fixture.Keys) {
+            $path = Join-Path $dir "$n.Tests.ps1"
+            $fixture[$n] | Set-Content -LiteralPath $path -Encoding utf8
+            $path
+        }
+
+        $out = & (Get-PSMutationWarmPesterScript) -tests $tests -recordAllKillers $true -sandboxRoot $root
+
+        ($out.FailedFile | Sort-Object) -join '|' | Should-Be 'tests/fails.Tests.ps1|tests/loads.Tests.ps1|tests/teardown.Tests.ps1'
+        @($out.Killers).Count | Should-Be 1
+    }
+
     It 'answers each error that Pester kept outside the tests, with its block or its file (#329)' {
         # A failed AfterAll fails no test, so this is all a run says about it. A block whose
         # BeforeAll and AfterAll both failed holds two errors, the AfterAll's first, and an AfterAll

@@ -760,6 +760,17 @@ function Invoke-PSMutationChild {
             [pscustomobject]@{ Name = $t.ExpandedPath; Message = [string]@($t.ErrorRecord | Select-Object -First 1).Exception.Message }
         }
     }
+    # The test files that failed, asked of the FILE and not of its tests: a file that does not
+    # load, or whose AfterAll fails, kills the mutant with no failed test to name it. Relative to
+    # this worker's sandbox and with forward slashes, as the report spells a path, because each
+    # worker has a sandbox of its own. The module's converter is not loaded here.
+    function Get-FailedFile($Containers, $Root) {
+        foreach ($k in $Containers) {
+            if ($k.Result -eq 'Failed') {
+                [System.IO.Path]::GetRelativePath($Root, $k.Item.FullName).Replace([System.IO.Path]::DirectorySeparatorChar, '/')
+            }
+        }
+    }
     # ExpandedName, not Name: a -ForEach case is one name and many tests, and a killer nobody
     # can tell apart from its siblings is not an answer to "which test killed this".
     #
@@ -780,6 +791,7 @@ function Invoke-PSMutationChild {
         KillerError = @(Get-KillerError -Failed $r.Failed)
         FailedPath = @(@(foreach ($t in $r.Failed) { $t.Path -join '.' }) | Select-Object -Unique)
         PassedPath = @(@(foreach ($t in $r.Passed) { $t.Path -join '.' }) | Select-Object -Unique)
+        FailedFile = @(Get-FailedFile -Containers $r.Containers -Root $sandboxRoot)
         # What failed outside the tests (#329). An AfterAll, or Pester's own removal of TestDrive at
         # the end of a file, fails no test, so the run is 'Failed' with no killer. Pester keeps that
         # error on the block or on the file, and a block whose BeforeAll and AfterAll both failed

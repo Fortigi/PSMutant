@@ -386,6 +386,25 @@ Describe 'Invoke-PSMutation' {
         $doc.PSObject.Properties.Name | Should-ContainCollection 'mutationScore'
     }
 
+    It 'calls its killer lists complete only when its own rows and the carried ones are: <Record>, <Carried>' -ForEach @(
+        @{ Record = $true; Carried = $true; Expected = $true }
+        @{ Record = $true; Carried = $false; Expected = $false }
+        @{ Record = $false; Carried = $true; Expected = $false }
+    ) {
+        # A run resumed with recordAllKillers on, from one that ran with it off, holds truncated rows.
+        $script:carriedComplete = $Carried
+        Mock Get-PSMutationResumeState {
+            [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $script:carriedComplete; Lines = @() }
+        }
+        Mock Invoke-PSMutationLoop { , @() }
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName recordAllKillers -NotePropertyValue $Record -Force
+        $config = Join-Path $script:root "killers-$([System.Guid]::NewGuid().ToString('N')).json"
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $config -Encoding utf8
+        Invoke-PSMutation -ConfigFile $config -SourceRoot $script:root -Quiet | Out-Null
+        (Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json).killersComplete | Should-Be $Expected
+    }
+
     It 'does not even REACH the partial writer when the run completes' {
         # Asserted on the call, not on the file, and the difference is why this test exists.
         # The full report is written straight after the loop and OVERWRITES whatever the

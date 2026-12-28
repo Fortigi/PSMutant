@@ -197,9 +197,10 @@ function Get-PSMutationMergedMutant {
                 Operator = $b.Operator; Description = $b.Description
                 Status = $fresh.Status; KilledBy = @($fresh.KilledBy)
             }
-            # Only on a kill that no test made (#329), as the recheck row has it.
-            foreach ($p in $fresh.PSObject.Properties['KilledByError']) {
-                $row | Add-Member -NotePropertyName KilledByError -NotePropertyValue @($p.Value)
+            # Each only where the recheck row has it: a kill no test file could be named for has no
+            # KilledByFile, and only a kill that no test made (#329) has KilledByError.
+            foreach ($p in $fresh.PSObject.Properties.Where({ $_.Name -in 'KilledByFile', 'KilledByError' })) {
+                $row | Add-Member -NotePropertyName $p.Name -NotePropertyValue @($p.Value)
             }
             $out.Add($row)
         }
@@ -618,7 +619,7 @@ function Get-PSMutationResumeState {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Operators
     )
     if (-not $ResumeFrom) {
-        return [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); Lines = @() }
+        return [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $true; Lines = @() }
     }
     $prior = Get-Content $ResumeFrom -Raw | ConvertFrom-Json
     $fault = Get-PSMutationResumeFault -Report $prior -SourceHashes $SourceHashes -Operators $Operators `
@@ -630,6 +631,8 @@ function Get-PSMutationResumeState {
         IsResume   = $true
         Candidates = $remaining
         PriorRows  = $carried
+        # Whether the carried rows name every killing test. False for a report that does not say.
+        KillersComplete = [bool]$prior.killersComplete
         # Said BEFORE the loop, because that is when it can still be acted on, and because a
         # resumed run is otherwise indistinguishable from a short one that measured everything.
         Lines      = @(New-PSMutationLine -Role 'Muted' -Text (
