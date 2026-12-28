@@ -124,6 +124,12 @@ evaluated, so it is not called stale, and an accepted survivor in the `survivorB
 fixed; a declaration that matches no mutant at all still fails the run. The same switches
 `-ChangedFile` refuses are refused with it.
 
+**A `-ChangedFile` run no longer fails on accepted survivors in files it did not mutate.** With a
+`survivorBaseline`, every accepted survivor outside the changed files was reported as "accepted in the
+baseline but no longer survives", and the run failed with `SurvivorBaseline`, although nothing had
+evaluated those mutants. Such an entry is now judged only when the run mutated its file. An accepted
+survivor that the run killed still fails it, and so does an entry whose file has left `mutate`.
+
 ## [0.9.3] - 2026-11-09
 
 ### For consumers

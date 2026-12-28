@@ -271,6 +271,8 @@ function Invoke-PSMutationSurvivorBaseline {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         $Equivalents,
+        # The files this run mutated, as the config spells them; $null for everything in `mutate`.
+        [string[]]$InScopeFile = $null,
         # The mutants a -ChangedLine run took out without evaluating them, as result rows.
         [AllowEmptyCollection()] [object[]]$Unexamined = @(),
         [switch]$Update,
@@ -301,7 +303,7 @@ function Invoke-PSMutationSurvivorBaseline {
         ((Get-Content -LiteralPath $BaselinePath -Raw -ErrorAction Stop | ConvertFrom-Json).survivors) :
         ([pscustomobject]@{})
     $faults = @(Get-PSMutationSurvivorBaselineFault -Results $Results -Baseline $prior `
-            -MutateFiles $MutateFiles -Equivalents $Equivalents -Unexamined $Unexamined)
+            -MutateFiles $MutateFiles -Equivalents $Equivalents -InScopeFile $InScopeFile -Unexamined $Unexamined)
     foreach ($f in $faults) {
         # NOT passed -Quiet: that switch silences the progress log, and a finding is not log. In
         # CI this is the only place the mutants a reader must act on ever appear.
@@ -324,6 +326,9 @@ function Get-PSMutationSurvivorBaselineFault {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         # The equivalence declarations, so an entry that is BOTH can be refused.
         $Equivalents,
+        # The files this run mutated, as the config spells them, or $null for a run over everything
+        # in `mutate`. An EMPTY list is a scoped run that found no file to mutate.
+        [string[]]$InScopeFile = $null,
         # Mutants that exist but were not evaluated, as result rows: the ones -ChangedLine took out.
         [AllowEmptyCollection()] [object[]]$Unexamined = @()
     )
@@ -393,11 +398,26 @@ function Get-PSMutationSurvivorBaselineFault {
         # this fires exactly when somebody kills a mutant, and leaving the entry would let that
         # mutant start surviving again later with nothing failing. PHPStan reports an unmatched
         # baseline entry for the same reason.
-        if (-not $seen.Contains($key)) {
+        #
+        # Only for a file this run mutated: no mutant of another file was evaluated, so its entry
+        # is missing from the survivors without anybody having killed it.
+        if (-not $seen.Contains($key) -and (Test-PSMutationFileInScope -File $file -InScopeFile $InScopeFile)) {
             $faults.Add("$key is accepted in the baseline but no longer survives. Re-run with -UpdateBaseline so it cannot quietly come back.")
         }
     }
     return $faults.ToArray()
+}
+
+function Test-PSMutationFileInScope {
+    # True when this run mutated the file: any file of `mutate` when $InScopeFile is $null, and only
+    # the listed ones otherwise, so an EMPTY list holds none. Pure.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$File,
+        [string[]]$InScopeFile = $null
+    )
+    return $null -eq $InScopeFile -or $InScopeFile -contains $File
 }
 
 function Get-PSMutationUpdatedSurvivorBaseline {

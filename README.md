@@ -122,6 +122,9 @@ report goes to `<report>.changed.json` and never the project's file, `mode` is `
 *requires* it there: a percentage over part of a tree that does not say which part is the number
 this module exists to stop people quoting.
 
+Accepted survivors in the `survivorBaseline` are judged only for the files the run mutated. One in
+another file is not called fixed, because nothing looked at it.
+
 It cannot be combined with `-RecheckFrom`, `-UpdateBaseline` or `-MergeIntoBaseline` — folding a
 scoped run's survivors into a whole-project baseline would record "no survivors" for every file the
 run never looked at. `-ListOnly` *is* allowed, and previewing what a PR would mutate is the cheapest

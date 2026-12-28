@@ -405,6 +405,34 @@ Describe 'b' { It 'runs' { { Get-Flag 2 } | Should -Not -Throw } }
         $r.StaleEquivalents | Should-BeCollection @()
         $r.FailureReason | Should-Be 'None'
     }
+
+    It 'judges an accepted survivor only in a file it mutated' {
+        # b.ps1 has a real survivor, accepted in the baseline. A pull request that changes only
+        # a.ps1 never evaluates it, and must not be told that it no longer survives.
+        $full = Get-Content (Join-Path $script:cf 'reports/r.json') -Raw | ConvertFrom-Json
+        $b = @($full.mutants | Where-Object { $_.File -eq 'src/b.ps1' -and $_.Status -eq 'Survived' })[0]
+        $a = @($full.mutants | Where-Object { $_.File -eq 'src/a.ps1' -and $_.Status -eq 'Killed' })[0]
+        # Without both, the assertions below are about mutants that do not exist.
+        Should-NotBeNull -Actual $b
+        Should-NotBeNull -Actual $a
+        $cfg = Get-Content $script:cfConfig -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'accepted.json'
+        $withBaseline = Join-Path $script:cf 'c3.json'
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $withBaseline -Encoding utf8
+        $accepted = Join-Path $script:cf 'accepted.json'
+        $survivors = [ordered]@{ "src/b.ps1:$($b.Function):$($b.Description)" = '' }
+        [ordered]@{ schemaVersion = 1; survivors = $survivors } | ConvertTo-Json | Set-Content $accepted -Encoding utf8
+
+        $r = Invoke-PSMutation -ConfigFile $withBaseline -SourceRoot $script:cf -ChangedFile @('src/a.ps1') -Quiet
+        $r.FailureReason | Should-Be 'None'
+        $r.ExitCode | Should-Be 0
+
+        # The other half: an entry for a mutant this run DID kill still fails it.
+        $survivors["src/a.ps1:$($a.Function):$($a.Description)"] = ''
+        [ordered]@{ schemaVersion = 1; survivors = $survivors } | ConvertTo-Json | Set-Content $accepted -Encoding utf8
+        $r = Invoke-PSMutation -ConfigFile $withBaseline -SourceRoot $script:cf -ChangedFile @('src/a.ps1') -Quiet
+        $r.FailureReason | Should-Be 'SurvivorBaseline'
+    }
 }
 
 Describe 'Invoke-PSMutation -ChangedLine end-to-end' {
