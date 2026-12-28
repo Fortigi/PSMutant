@@ -229,6 +229,7 @@ More: [config and commands](docs/decisions/config-and-commands.md),
 - A scoped run judges only declarations in its scope. Per-file scores call `Get-PSMutationScore`.
 - A stale equivalent is reported before a missed threshold.
 - A recheck applies no threshold: its exit code is always 0.
+- Resume and merge refuse a report whose kills `killersFirst` can have decided, unless the run uses it too.
 - Resume and merge share one staleness guard. Check compatibility in both directions.
 - An incremental key covers the files a suite really ran, as measured.
 - One decision drives both the coverage tracer and the candidate filter. A line counts as covered when

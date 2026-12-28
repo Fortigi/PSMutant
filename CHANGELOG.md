@@ -13,13 +13,20 @@ can fail on a file it passed over before.
 prints `src/café.ps1` as it is, and a Windows console with another code page turns that into a name no
 file has. The run passed without looking at the file. It now stops, and asks you to let git escape
 such names with `git -c core.quotepath=on diff --name-only`. A deleted file still passes, unless its
-name holds a special character that git did not escape.
+name holds a special character that git did not escape. git never escapes a `?`, so on Linux a deleted
+file with a real `?` in its name is refused as well.
 
 **A run on changed files now checks a package in a subfolder of the repository.** git names a changed
 file from the repository root, as `pkg/src/a.ps1`. With `-SourceRoot ./pkg`, `-ChangedFile` looked for
 `pkg/pkg/src/a.ps1`, found nothing in `mutate`, and the run passed with no mutant. It now reads each name
 from the repository root as well as from `-SourceRoot`, and so do the keys of `-ChangedLine`. A list
 made with `git diff --relative` keeps working. A gate on such a package can fail where it passed before.
+
+**Merging or resuming no longer takes over kills that can be wrong.** With `killersFirst`, on by default
+from 0.8.0 to 0.9.2, a surviving mutant could count as killed, and `-MergeIntoBaseline` and
+`-ResumeFrom` copied that kill into the new score. The report now records the setting in
+`killersFirst`. Both options refuse a report made with it on, or one that does not say, unless the run
+has it on too. No report from before 0.10.1 says it, so run the full set once.
 
 ## [0.10.0] - 2026-12-28
 

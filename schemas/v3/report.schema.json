@@ -292,6 +292,10 @@
       "type": "boolean",
       "description": "Whether KilledBy lists every killing test rather than only the first. False unless the config set recordAllKillers, and false on a resumed run when the interrupted one did not."
     },
+    "killersFirst": {
+      "type": "boolean",
+      "description": "Full and partial runs only, and optional: absent from reports written before 0.10.1. Whether the tests that killed a neighbouring mutant ran first, on their own, which can count a surviving mutant as killed. A run with recordAllKillers writes false, because it runs every test. On a report a recheck was merged into, it is the recheck's setting, which recordAllKillers does not change. -MergeIntoBaseline and -ResumeFrom refuse a report without this field, or with true, unless the run has killersFirst on itself."
+    },
     "testsWithoutKills": {
       "type": "array",
       "items": {

@@ -406,6 +406,27 @@ Describe 'Invoke-PSMutation' {
         (Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json).killersComplete | Should-Be $Expected
     }
 
+    It 'records killersFirst as the loop used it: config <First>, recordAllKillers <All>' -ForEach @(
+        @{ First = $true; All = $false; Expected = $true }
+        # recordAllKillers runs every test, so nothing was decided by a few tests alone.
+        @{ First = $true; All = $true; Expected = $false }
+        @{ First = $false; All = $false; Expected = $false }
+    ) {
+        Mock Invoke-PSMutationLoop { , @() }
+        Mock Get-PSMutationResumeState {
+            [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $true; Lines = @() }
+        }
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyMembers @{ killersFirst = $First; recordAllKillers = $All } -Force
+        $config = Join-Path $script:root "first-$([System.Guid]::NewGuid().ToString('N')).json"
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $config -Encoding utf8
+        Invoke-PSMutation -ConfigFile $config -SourceRoot $script:root -Quiet | Out-Null
+        (Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json).killersFirst | Should-Be $Expected
+        Should-Invoke Invoke-PSMutationLoop -Times 1 -Exactly -ParameterFilter { $KillersFirst -eq $Expected }
+        # What decides whether an earlier report may be carried over is the same answer.
+        Should-Invoke Get-PSMutationResumeState -Times 1 -Exactly -ParameterFilter { $KillersFirst -eq $Expected }
+    }
+
     It 'does not even REACH the partial writer when the run completes' {
         # Asserted on the call, not on the file, and the difference is why this test exists.
         # The full report is written straight after the loop and OVERWRITES whatever the
