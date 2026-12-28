@@ -155,6 +155,13 @@ Describe 'Resolve-PSMutationConfigPattern' {
         $r.Cfg.mutate | Should-BeCollection @('src/a.ps1')
     }
 
+    It 'names every mutate file the way the results do, however the config spells it' {
+        # What a baseline entry, a declaration in the code and a scoped run are compared with.
+        $cfg = Config '{ "mutate": ["./src/a.ps1", "src\\b.ps1", "src/sub/../sub/c.ps1"], "tests": {} }'
+        $r = Resolve-PSMutationConfigPattern -Cfg $cfg -Root $script:root
+        ($r.Cfg.mutate -join ' ') | Should-Be 'src/a.ps1 src/b.ps1 src/sub/c.ps1'
+    }
+
     It 'refuses every pattern that matches nothing, in mutate and in tests, at once' {
         $cfg = Config '{ "mutate": ["gone/*.ps1"], "tests": { "src/a.ps1": ["none/*.ps1"] } }'
         { Resolve-PSMutationConfigPattern -Cfg $cfg -Root $script:root } |

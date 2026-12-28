@@ -160,7 +160,13 @@ function Resolve-PSMutationConfigPattern {
     $mutate = Expand-PSMutationPathList -Entry @($Cfg.mutate) -Root $Root -Key 'mutate'
     $faults.AddRange([string[]]$mutate.Faults)
     foreach ($x in $mutate.Expanded) { $lines.Add("  mutate '$($x.Pattern)' -> $($x.Files -join ', ')") }
-    $copy.mutate = [string[]]$mutate.Files
+    # One spelling for every mutated file, the one the mutant rows use. Survivor baseline entries,
+    # equivalence declarations and the scope of a -ChangedFile run are all compared with these
+    # names, so a `./src/a.ps1` kept as written matches none of them: the baseline reports a file
+    # that left `mutate`, and a scoped run passes over a declaration that went stale.
+    #
+    # A foreach STATEMENT: a pipeline over an empty list runs its body once, with $null.
+    $copy.mutate = [string[]]@(foreach ($f in $mutate.Files) { ConvertTo-PSMutationRootRelative -Path $f -Root $Root })
     $tests = [ordered]@{}
     foreach ($p in @($Cfg.tests.PSObject.Properties | Where-Object { $_ })) {
         $list = Expand-PSMutationPathList -Entry @($p.Value) -Root $Root -Key "tests['$($p.Name)']"

@@ -23,10 +23,8 @@ Processes that your tests start in a worker inherit it. A worker starts slightly
 
 **The report says where each uncovered mutant is.** A full report counted the mutants the
 covered-lines filter removed as `skippedAsUncovered` and named only the files that lost all of
-them. It now also lists them in `uncoveredMutants`, one row each with the `Id`, `Function`, `File`,
-`Line`, `Operator` and `Description` of a mutant row and no `Status`, so a consumer can name the
-lines no covering test executes. The field is optional in the report schema, so `schemaVersion`
-stays 3.
+them. It now also lists them in `uncoveredMutants`, one row each with the fields of a mutant row up
+to its `Status`. The field is optional in the report schema, so `schemaVersion` stays 3.
 
 **`testsWithoutKills` no longer lists test files that killed mutants.** With `recordAllKillers`, the
 report compared the paths of the test files with the names of the tests in `KilledBy`. The two never
@@ -48,8 +46,7 @@ field is optional, so `schemaVersion` stays 3.
 The schema knew the second only beside `resumed`, which a merge does not write, so it refused every
 merged report. It now describes `mergedFrom` and accepts either field beside the count.
 `schemaVersion` stays 3, and a report merged by an earlier version is valid too. Merging into an
-interrupted run's report or a recheck report is now refused before a mutant runs. Such a report
-never carries a score, and a merge wrote one into an interrupted run's report.
+interrupted run's report or a recheck report is now refused before a mutant runs.
 
 **A report that a recheck was merged into no longer keeps old numbers.** `-MergeIntoBaseline`
 updated `mutationScore` and its counts and left the rest as the earlier run wrote it. It now also
@@ -77,14 +74,12 @@ contract, more survivors.
 **A suite that fails only in a worker, with no failed test, is refused with what failed.** An
 `AfterAll`, or Pester's removal of TestDrive at the end of a test file, fails no test. The refusal
 said "No test carried the error, so a BeforeAll failed" and showed nothing, although a `BeforeAll`
-that fails also fails its tests. Its advice, to run the file alone, shows nothing either when the
-failure occurs only in a worker. The refusal now gives one line of what Pester reported for each
+that fails also fails its tests. The refusal now gives one line of what Pester reported for each
 failed block or test file, such as `Add-One: The process cannot access the file 'session.jsonl'
 because it is being used by another process.`
 
 **A suite that fails only in a worker gives the error of each failed test.** The refusal named the
-failed tests without their errors, which the baseline refusal gives. Such a failure does not occur
-when the file runs alone, so a run that failed in this way once did not show its cause. Each name
+failed tests without their errors, and running the file alone does not show such a failure. Each name
 now has the first line of the test's error after it, as in the baseline refusal:
 `Failed: Add-One.adds -- Expected 2, but got 3.` When a `BeforeAll` failed, its tests carry no error,
 and the refusal gives the one Pester kept on the block or the test file.
@@ -131,6 +126,12 @@ one test file at a time, over its own copy of the sandbox. A worker process that
 file stops the run and names the file. `durations.baselineSeconds` is then the sum of the test files'
 times, and the console also gives the wall clock. On a suite of 39 test files with 4 workers: 345
 seconds against 1090 one after another.
+
+**A `mutate` path may be written as `./src/a.ps1` or `src\a.ps1`.** Results name that file
+`src/a.ps1`, and some checks compared that with the config's spelling. With a `survivorBaseline`,
+every run failed with "no longer in mutate". A declaration in such a file's code was called stale,
+and a `-ChangedFile` run missed stale declarations about it. A declaration in the config still has
+to say `src/a.ps1`.
 
 ## [0.9.3] - 2026-11-09
 

@@ -903,10 +903,10 @@ function ConvertTo-PSMutationScopedChangedLine {
 function ConvertTo-PSMutationChangedLineRecord {
     <#
     .SYNOPSIS
-        The resolved changed lines as the report records them: config path -> sorted line numbers.
+        The resolved changed lines as the report records them: file -> sorted line numbers.
     .DESCRIPTION
         In the order of `mutate`, as every other per-file list in the report is, and named the
-        way the config names the files, because that is the spelling a reader can find.
+        way the mutant rows name the files, because that is the spelling a reader can find.
     #>
     [OutputType([System.Collections.Specialized.OrderedDictionary])]
     [CmdletBinding()]
@@ -1359,7 +1359,7 @@ function Get-PSMutationSandboxPlan {
     $dupe = Get-PSMutationDuplicateMutateFault -Resolved $mutate
     if ($dupe) { throw $dupe }
     # The inverse of the mapping just done, built HERE because this is the only place holding both
-    # spellings at once. A scoped run needs its files named the way the CONFIG names them --
+    # spellings at once. A scoped run needs its files named the way the resolved config names them --
     # equivalence declarations are keyed that way, and a sandbox path matches none of them.
     # Rebuilding it later would be a second implementation of $toSb, and the duplicate check above
     # is what guarantees the keys are unique.

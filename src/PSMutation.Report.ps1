@@ -271,7 +271,7 @@ function Invoke-PSMutationSurvivorBaseline {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         $Equivalents,
-        # The files this run mutated, as the config spells them; $null for everything in `mutate`.
+        # The files this run mutated, as the mutant rows name them; $null for everything in `mutate`.
         [string[]]$InScopeFile = $null,
         # The mutants a -ChangedLine run took out without evaluating them, as result rows.
         [AllowEmptyCollection()] [object[]]$Unexamined = @(),
@@ -326,7 +326,7 @@ function Get-PSMutationSurvivorBaselineFault {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         # The equivalence declarations, so an entry that is BOTH can be refused.
         $Equivalents,
-        # The files this run mutated, as the config spells them, or $null for a run over everything
+        # The files this run mutated, as the mutant rows name them, or $null for a run over everything
         # in `mutate`. An EMPTY list is a scoped run that found no file to mutate.
         [string[]]$InScopeFile = $null,
         # Mutants that exist but were not evaluated, as result rows: the ones -ChangedLine took out.
@@ -355,7 +355,12 @@ function Get-PSMutationSurvivorBaselineFault {
     # string, which is never in the mutate list, so a clean run reported a scope-shrink fault.
     $accepted = [System.Collections.Generic.HashSet[string]]::new(
         [string[]]@($Baseline.PSObject.Properties.Name | Where-Object { $_ }))
-    $mutating = [System.Collections.Generic.HashSet[string]]::new([string[]]@($MutateFiles))
+    # Without case, as Test-PSMutationFileInScope compares: an entry the one check takes for a
+    # dropped file and the other for a mutated one gets the wrong message.
+    $known = [System.Collections.Generic.HashSet[string]]::new(
+        [string[]]@(ConvertTo-PSMutationBaselineMatchKey -Key @($accepted)))
+    $mutating = [System.Collections.Generic.HashSet[string]]::new([string[]]@($MutateFiles),
+        [System.StringComparer]::OrdinalIgnoreCase)
 
     # Keyed by the SAME builder equivalence declarations use, so an entry survives a line moving.
     # Get-PSMutationEquivalentKey returns the function-keyed form first and the line-keyed form
@@ -365,15 +370,17 @@ function Get-PSMutationSurvivorBaselineFault {
     foreach ($r in $Results) {
         if ($r.Status -ne 'Survived') { continue }
         $key = @(Get-PSMutationEquivalentKey -Result $r)[0]
-        [void]$seen.Add($key)
-        if (-not $accepted.Contains($key)) {
+        $match = ConvertTo-PSMutationBaselineMatchKey -Key $key
+        [void]$seen.Add($match)
+        if (-not $known.Contains($match)) {
             $faults.Add("NEW survivor not in the baseline: $key. Kill it, or record it as accepted debt with -UpdateBaseline.")
         }
     }
     # A mutant on a line -ChangedLine did not name was not evaluated, so its entry is not evidence
     # that somebody killed it. Without this, a run over one changed line reports every accepted
     # survivor in the rest of the file as fixed.
-    $seen.UnionWith([string[]]@(Get-PSMutationEquivalentKeyList -Rows $Unexamined))
+    $unseen = @(Get-PSMutationEquivalentKeyList -Rows $Unexamined)
+    $seen.UnionWith([string[]]@(ConvertTo-PSMutationBaselineMatchKey -Key $unseen))
     $declared = Get-PSMutationDeclaredEquivalent -Equivalents $Equivalents
     foreach ($key in $accepted) {
         # No split LIMIT: taking element [0] makes the limit inert, so a literal there is a
@@ -401,11 +408,25 @@ function Get-PSMutationSurvivorBaselineFault {
         #
         # Only for a file this run mutated: no mutant of another file was evaluated, so its entry
         # is missing from the survivors without anybody having killed it.
-        if (-not $seen.Contains($key) -and (Test-PSMutationFileInScope -File $file -InScopeFile $InScopeFile)) {
+        if (-not $seen.Contains((ConvertTo-PSMutationBaselineMatchKey -Key $key)) -and (Test-PSMutationFileInScope -File $file -InScopeFile $InScopeFile)) {
             $faults.Add("$key is accepted in the baseline but no longer survives. Re-run with -UpdateBaseline so it cannot quietly come back.")
         }
     }
     return $faults.ToArray()
+}
+
+function ConvertTo-PSMutationBaselineMatchKey {
+    # Baseline keys as they are compared: the file without case, the rest exactly. Pure.
+    #
+    # Without case for the WHOLE key, two string literals that differ only in case are one entry,
+    # and accepting the survivor of the first accepts a new one of the second.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Key)
+    foreach ($k in $Key) {
+        $file = Get-PSMutationDeclarationFile -Key $k
+        $file.ToLowerInvariant() + $k.Substring($file.Length)
+    }
 }
 
 function Test-PSMutationFileInScope {
@@ -1043,11 +1064,11 @@ function Write-PSMutationReport {
         # answers, and only null may be read as a measurement of everything in `mutate`. The
         # sibling module's report carries the same distinction in the same shape.
         [string[]]$ChangedFiles = $null,
-        # The lines a -ChangedLine run limited its files to, config path -> sorted line numbers;
+        # The lines a -ChangedLine run limited its files to, file -> sorted line numbers;
         # $null when -ChangedLine was not given. A file of the scope without an entry was mutated
         # whole, so a reader needs the map to know which files are only partly behind the score.
         [System.Collections.IDictionary]$ChangedLines = $null,
-        # The subset of `mutate` this run covered, as the config spells them; $null on a
+        # The subset of `mutate` this run covered, as the mutant rows name them; $null on a
         # whole-tree run. Read only to scope equivalence declarations.
         [string[]]$InScopeFile = $null,
         # The mutants a -ChangedLine run took out without evaluating them, as result rows without
@@ -1245,8 +1266,8 @@ function Write-PSMutationPartialReport {
 function Get-PSMutationDeclarationFile {
     # The file an equivalence declaration is about, from its key. Pure.
     #
-    # Keys are `file:function:description` or `file:line:description`, written in the config in
-    # the same spelling as `mutate`, so the file is everything before the first colon.
+    # Keys are `file:function:description` or `file:line:description`, with the file as the mutant
+    # rows name it: relative to the source root, with `/`. It is everything before the first colon.
     #
     # Only used to decide whether a declaration is IN SCOPE for a run, which is why a key it
     # cannot parse yields the whole string: that then matches no scoped file and is left to the
@@ -1282,7 +1303,7 @@ function Get-PSMutationDeclarationCoverageFault {
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results,
         $Equivalents,
-        # The files this run actually mutated, as the config spells them, or $null for a run over
+        # The files this run actually mutated, as the mutant rows name them, or $null for a run over
         # everything in `mutate`.
         [string[]]$InScopeFile = $null,
         # Mutants that exist but were not evaluated, as result rows: the ones -ChangedLine took out.
