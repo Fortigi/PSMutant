@@ -459,6 +459,39 @@ Describe 'Invoke-PSMutationRecheckRun' {
         }
     }
 
+    It 'refuses to merge into a report that may not carry a score, before running a mutant' {
+        # Nothing the loop finds can change this answer, so finding out afterwards would cost the
+        # whole recheck.
+        '{ "mode": "Recheck", "survivors": [], "mutants": [] }' | Set-Content $script:reportFile -Encoding utf8
+        Mock Test-PSMutationRecheckCompatible { , @() }
+        Mock Invoke-PSMutationLoop { throw 'the loop must not run' }
+        Mock Save-PSMutationReportDocument { }
+
+        { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
+                -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+                -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
+            Should-Throw -ExceptionMessage "Cannot merge into*that report is 'Recheck'*full report instead."
+        Should-Invoke Save-PSMutationReportDocument -Times 0 -Exactly
+    }
+
+    It 'still rechecks from such a report when nothing is merged into it' {
+        # A recheck report seeding the next round is the ordinary loop, so the refusal above must
+        # depend on the switch and not only on the report.
+        '{ "mode": "Recheck", "survivors": [], "mutants": [] }' | Set-Content $script:reportFile -Encoding utf8
+        Mock Get-PSMutationAnnotationHost { $null }
+        Mock Write-PSMutationOutput { }
+        Mock Test-PSMutationRecheckCompatible { , @() }
+        Mock Select-PSMutationRecheckCandidate { @('cand-1') }
+        Mock Invoke-PSMutationLoop { , @([pscustomobject]@{ Status = 'Killed' }) }
+        Mock Get-PSMutationRecheckReportPath { Join-Path $TestDrive 'out.recheck.json' }
+        Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 1; StillSurviving = 0 } }
+
+        $summary = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
+            -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
+        $summary.NowKilled | Should-Be 1
+    }
+
     It 'refuses the merge, and writes nothing, when the tests may have changed' {
         # Refused rather than warned about: a merged report carries a score, and everything
         # downstream reads it as a measurement.
@@ -813,6 +846,26 @@ Describe 'Get-PSMutationMergeFault' {
         # saw is not a reason to refuse.
         (Get-PSMutationMergeFault -BaselineTests $script:priorTests `
                 -CurrentTests @{ 'tests/a.Tests.ps1' = 1000; 'tests/new.Tests.ps1' = 50 }).Count | Should-Be 0
+    }
+}
+
+Describe 'Get-PSMutationMergeTargetFault' {
+    It 'refuses a <Mode> report, naming the mode and what to do instead' -ForEach @(
+        @{ Mode = 'Partial'; Next = 'Continue that run with -ResumeFrom, or run the full set.' }
+        @{ Mode = 'Recheck'; Next = 'Merge into the full report instead.' }
+    ) {
+        # Merged into, either would carry a score over a subset -- and fail the report schema. The
+        # advice differs because -ResumeFrom refuses a recheck report.
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mode = $Mode }) |
+            Should-BeLikeString "that report is '$Mode'*can carry. $Next"
+    }
+
+    It 'accepts a full report, which carries no mode at all' {
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mutationScore = 50 }) | Should-Be ''
+    }
+
+    It 'accepts a scoped report, whose score is a measurement of the files it names' {
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mode = 'Changed' }) | Should-Be ''
     }
 }
 

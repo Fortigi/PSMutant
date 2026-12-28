@@ -1025,9 +1025,9 @@ Describe 'Get-Sign' {
         Should-BeTrue -Actual (Test-AgainstSchema -Json $script:partialText)
     }
 
-    It 'refuses a count of carried-over mutants with nothing saying the run was resumed' {
+    It 'refuses a count of carried-over mutants with nothing saying where they came from' {
         # A document nobody can read: carriedOverUnverified says how much of the score this run
-        # did not measure, and without `resumed` a reader cannot tell that from an ordinary
+        # did not measure, and without `resumed` or `mergedFrom` a reader cannot tell that from an ordinary
         # report with a stray field. Costs no previously-valid report, because neither field
         # existed before -- which is why it is a widening rather than a schemaVersion move.
         #
@@ -1049,6 +1049,50 @@ Describe 'Get-Sign' {
         # report the module writes.
         $good = $script:fullText -replace '"generatedFrom"', '"resumed": true, "carriedOverUnverified": 3, "generatedFrom"'
         Should-BeTrue -Actual (Test-AgainstSchema -Json $good)
+    }
+
+    It 'accepts a full report a real recheck was merged into' {
+        # The merge is the one writer that starts from a document already on disk, so a field it adds
+        # reaches a consumer without passing the writers the tests above cover. Its own project: a
+        # merge rewrites its baseline, and the shared one is read by other blocks.
+        $proj = Join-Path $TestDrive 'merge'
+        New-Item -ItemType Directory -Path (Join-Path $proj 'src'), (Join-Path $proj 'tests') -Force | Out-Null
+        'function Test-Flag { param($x) if ($x) { return $true } else { return $false } }' |
+            Set-Content (Join-Path $proj 'src/m.ps1') -Encoding utf8
+        $testFile = Join-Path $proj 'tests/m.Tests.ps1'
+        @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'm.ps1') }
+Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Should -Not -Throw } }
+'@ | Set-Content $testFile -Encoding utf8
+        $config = Join-Path $proj 'm.config.json'
+        [ordered]@{
+            mutate     = @('src/m.ps1')
+            tests      = @{ 'src/m.ps1' = @('tests/m.Tests.ps1') }
+            operators  = @('BooleanLiteral')
+            reportPath = 'reports/m.json'
+        } | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+        $report = Join-Path $proj 'reports/m.json'
+        Invoke-PSMutation -ConfigFile $config -SourceRoot $proj -Quiet | Out-Null
+        Add-Content -Path $testFile -Value "Describe 'added' { It 'is true' { Test-Flag `$true | Should -Be `$true } }"
+
+        Invoke-PSMutation -ConfigFile $config -SourceRoot $proj -RecheckFrom $report -MergeIntoBaseline -Quiet | Out-Null
+
+        $text = [System.IO.File]::ReadAllText($report)
+        # That the merge HAPPENED, or this validates the full report a second time.
+        $merged = $text | ConvertFrom-Json
+        $merged.mergedFrom | Should-Be 2
+        $merged.mutationScore | Should-Be 50
+        Should-BeTrue -Actual (Test-AgainstSchema -Json $text)
+    }
+
+    It 'refuses to merge a recheck into the partial report, and leaves it as it was' {
+        # A partial report never carries a score and a merge writes one, so the result would be a
+        # document this schema refuses.
+        $path = Join-Path $script:pProj 'reports/partial.json'
+        { Invoke-PSMutation -ConfigFile (Join-Path $script:pProj 'p.config.json') -SourceRoot $script:pProj `
+                -RecheckFrom $path -MergeIntoBaseline -Quiet } |
+            Should-Throw -ExceptionMessage "Cannot merge into*'Partial'*"
+        [System.IO.File]::ReadAllText($path) | Should-Be $script:partialText
     }
 
     It 'refuses a scored report that omits filesWithNoCandidate' {

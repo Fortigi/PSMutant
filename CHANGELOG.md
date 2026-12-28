@@ -26,6 +26,14 @@ them. It now also lists them in `uncoveredMutants`, one row each with the `Id`, 
 lines no covering test executes. The field is optional in the report schema, so `schemaVersion`
 stays 3.
 
+**A report that a recheck was merged into now matches the report schema.** With `-RecheckFrom` and
+`-MergeIntoBaseline`, PSMutant records `mergedFrom` and `carriedOverUnverified` in the full report.
+The schema knew the second only beside `resumed`, which a merge does not write, so it refused every
+merged report. It now describes `mergedFrom` and accepts either field beside the count.
+`schemaVersion` stays 3, and a report merged by an earlier version is valid too. Merging into an
+interrupted run's report or a recheck report is now refused before a mutant runs. Such a report
+never carries a score, and a merge wrote one into an interrupted run's report.
+
 **An argument of `[Parameter()]` or `[CmdletBinding()]` is no longer always uncovered.** Pester's coverage counts
 commands, and `Mandatory = $true` in a `[Parameter()]` attribute is not one, so its mutant was
 skipped as uncovered on every run, however well the function was tested, and no test could change

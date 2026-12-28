@@ -44,6 +44,7 @@
 
 - A worker process that ends, does not answer, or starts without a debugger no longer stops the run.
 - The report says where each uncovered mutant is.
+- A report that a recheck was merged into now matches the report schema.
 - An argument of [Parameter()] or [CmdletBinding()] is no longer always uncovered.
 - A suite that fails only in a worker, with no failed test, is refused with what failed.
 - A suite that fails only in a worker gives the error of each failed test.
