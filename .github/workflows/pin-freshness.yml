@@ -65,3 +65,38 @@ jobs:
             if ($existing[0].state -eq 'CLOSED') { gh issue reopen $existing[0].number }
           }
           else { gh issue create --title $title --body $env:BODY }
+
+  # The issue above says a pin is stale. This one says nobody looked: a run that failed files
+  # nothing, and that is indistinguishable from every pin being current. A separate job rather than
+  # a last step, so that it also runs when the check could not start or ran out of time.
+  report-failure:
+    needs: check
+    # Not failure(): GitHub reports a job that ran out of time as cancelled, and failure() skips it.
+    # cancelled() is about the whole run, so somebody stopping a run by hand files nothing.
+    if: ${{ !cancelled() && needs.check.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # There is no checkout here for gh to read the repository from.
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: pwsh
+        run: |
+          # Without this a failed lookup reads as "no such issue" and files a duplicate.
+          $PSNativeCommandUseErrorActionPreference = $true
+          $title = 'Pin freshness check is failing'
+          $body = "The scheduled pin check did not finish, so nothing is watching the pinned " +
+                  "dependencies: $env:RUN_URL`n`nUntil it passes again, the absence of a stale-pin " +
+                  "issue says nothing about whether the pins are current. Close this once a run succeeds."
+          # The search matches words, not titles, and the match gets its body overwritten -- so only
+          # an exact title counts.
+          $existing = gh issue list --state all --search "$title in:title" --json number,state,title --limit 100 |
+            ConvertFrom-Json | Where-Object { $_.title -eq $title } | Select-Object -First 1
+          if ($existing) {
+            gh issue edit $existing.number --body $body
+            if ($existing.state -eq 'CLOSED') { gh issue reopen $existing.number }
+          }
+          else { gh issue create --title $title --body $body }
