@@ -598,7 +598,8 @@ own, on an idle worker between mutants. That does not catch the example above, w
 alone as well.
 
 The report records the setting in `killersFirst`. `-ResumeFrom` and `-MergeIntoBaseline` refuse a report
-that was made with it on, or that does not say, unless the run has it on itself.
+that was made with it on, or that does not say, unless the run has it on itself. Don't merge into the same
+report with an older PSMutant: it leaves the field as it was, so the report no longer tells the truth.
 
 The first pass has its own deadline, by the same rule as each file's -- `max(floor, seconds × factor)`
 -- with `seconds` the slowest of its tests run alone, and never longer than the whole files' deadline.

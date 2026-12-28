@@ -13,7 +13,8 @@ can fail on a file it passed over before.
 prints `src/café.ps1` as it is, and a Windows console with another code page turns that into a name no
 file has. The run passed without looking at the file. It now stops, and asks you to let git escape
 such names with `git -c core.quotepath=on diff --name-only`. A deleted file still passes, unless its
-name holds a special character that git did not escape.
+name holds a special character that git did not escape. git never escapes a `?`, so on Linux a deleted
+file with a real `?` in its name is refused as well.
 
 **A run on changed files now checks a package in a subfolder of the repository.** git names a changed
 file from the repository root, as `pkg/src/a.ps1`. With `-SourceRoot ./pkg`, `-ChangedFile` looked for

@@ -487,7 +487,12 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Should-Invoke Save-PSMutationReportDocument -Times 0 -Exactly
     }
 
-    It 'merges into such a report when the config turns killersFirst on, and records that' {
+    It 'merges into such a report when the config turns killersFirst on, and records that: recordAllKillers <All>' -ForEach @(
+        @{ All = $false }
+        # A full run would write false here. A recheck stops at the first failure whatever this says,
+        # so killersFirst does decide its kills.
+        @{ All = $true }
+    ) {
         # The same report as above, so only the config differs. What is written must say that the
         # setting was on, or a later run without it would take these kills over.
         '{ "producedBy": { "version": "0.9.2" }, "survivors": [], "mutants": [] }' | Set-Content $script:reportFile -Encoding utf8
@@ -502,7 +507,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Save-PSMutationReportDocument { }
 
         $null = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-            -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 -Cfg ([pscustomobject]@{ killersFirst = $true }) `
+            -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 -Cfg ([pscustomobject]@{ killersFirst = $true; recordAllKillers = $All }) `
             -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline
         Should-Invoke Invoke-PSMutationLoop -Times 1 -Exactly -ParameterFilter { $KillersFirst }
         Should-Invoke Save-PSMutationReportDocument -Times 1 -Exactly -ParameterFilter { $Document.killersFirst -eq $true }
