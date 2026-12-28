@@ -777,11 +777,19 @@ Describe 'Get-PSMutantGatePlan' {
     }
 
     It 'runs compatibility, and only it, for the scripts the compatibility legs execute' {
-        foreach ($f in 'tools/Test-PSMutantPesterCompatibility.ps1', 'tools/Test-PSMutantPowerShellCompatibility.ps1', 'tools/GateDecisions.ps1') {
+        foreach ($f in 'tools/Test-PSMutantPesterCompatibility.ps1', 'tools/Test-PSMutantPowerShellCompatibility.ps1') {
             $p = Plan @($f)
             Should-BeFalse -Actual $p.SelfMutation -Because "$f is not run by self-mutation"
             Should-BeTrue -Actual $p.Compatibility -Because "$f is run by the compatibility legs"
         }
+    }
+
+    It 'runs self-mutation for the scripts that divide it and judge it' {
+        # A mistake in one of them can leave mutants out, and only the run itself would show it.
+        foreach ($f in 'tools/MutationParts.ps1', 'tools/Invoke-PSMutantMutationPart.ps1', 'tools/GateDecisions.ps1') {
+            Should-BeTrue -Actual (Plan @($f)).SelfMutation -Because $f
+        }
+        Should-BeTrue -Actual (Plan @('tools/GateDecisions.ps1')).Compatibility
     }
 
     It 'runs a gate for a path nobody listed' {

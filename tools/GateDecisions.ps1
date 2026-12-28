@@ -975,7 +975,8 @@ function Test-PSMutantSkipSafePath {
         Whether a changed path is one the named expensive gate cannot be affected by.
     .DESCRIPTION
         SelfMutation runs the module from its manifest against the covering suites the self config
-        maps, so tools/ and every OTHER test file are outside what it reads. Compatibility runs the
+        maps, so every OTHER test file and all of tools/ but the three files that divide and judge
+        the run are outside what it reads. Compatibility runs the
         two compatibility scripts, which build their fixtures inline and dot-source the decisions
         file, so tests/ is outside it and only those three files under tools/ are inside.
 
@@ -994,7 +995,7 @@ function Test-PSMutantSkipSafePath {
     $p = $Path -replace '\\', '/'
     foreach ($re in $script:PSMutantSkipSafePattern) { if ($p -match $re) { return $true } }
     if ($Gate -eq 'SelfMutation') {
-        if ($p -match '^tools/') { return $true }
+        if ($p -match '^tools/') { return $p -notmatch '^tools/(MutationParts|Invoke-PSMutantMutationPart|GateDecisions)\.ps1$' }
         return ($p -match '^tests/') -and ($p -notin $CoveringSuite)
     }
     if ($p -match '^tests/') { return $true }
@@ -1184,4 +1185,49 @@ function Get-PSMutantSwallowedFailureFault {
         $faults.Add("'$Aggregate' has no 'if: always()'. A failed job then skips it, and GitHub accepts a skipped required check as passed.")
     }
     return $faults.ToArray()
+}
+
+function Get-PSMutantMutationPartFault {
+    <#
+    .SYNOPSIS
+        Why one part of the self-mutation run may not start, or $null when it may.
+    .DESCRIPTION
+        A workflow that runs fewer parts than there are would pass with mutants nobody evaluated.
+        No part can see that from its own work, so each compares the counts.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Requested,
+        [Parameter(Mandatory)] [int]$Of,
+        [Parameter(Mandatory)] [string[]]$Name
+    )
+    if ($Of -ne $Name.Count) {
+        return "The workflow runs $Of part(s) of the self-mutation run and there are $($Name.Count): $($Name -join ', '). A part nobody runs is source nobody checked."
+    }
+    if ($Requested -notin $Name) { return "There is no part '$Requested' of the self-mutation run. The parts are $($Name -join ', ')." }
+    return $null
+}
+
+function Get-PSMutantSelfMutationFault {
+    <#
+    .SYNOPSIS
+        Why a self-mutation run fails the gate, or $null when it holds.
+    .DESCRIPTION
+        Exit code 1 has more than one cause, so the message comes from the reason the run gives
+        rather than assuming a low score.
+
+        No mutant at all is a fault here although PSMutant passes a run whose named lines hold none.
+        For a pull request that is an honest answer; for a part of the gate it means the part was
+        divided wrongly, and it would pass every time.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Result)
+    if ($Result.FailureReason -eq 'StaleEquivalents') {
+        return "Equivalence declarations no longer describe this run: $($Result.StaleEquivalents -join '; '). A declaration that stopped matching is inflating the score; delete it or fix the key."
+    }
+    if ($Result.ExitCode -ne 0) { return "Mutation score $($Result.Score)% does not pass ($($Result.FailureReason))." }
+    if ($Result.Total -le 0) { return 'The run evaluated no mutants, so it proved nothing.' }
+    return $null
 }

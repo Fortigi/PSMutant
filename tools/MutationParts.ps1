@@ -1,0 +1,113 @@
+<#
+.SYNOPSIS
+    Dividing the self-mutation run over several CI machines, as pure functions.
+
+.DESCRIPTION
+    Unlike a scoped config, the parts TOGETHER are the gate, so the one thing that must never
+    happen is a mutant that belongs to no part: every part would pass and nobody would have looked
+    at it. Three choices make that impossible rather than unlikely:
+
+      * The files nobody named form a part of their own, so a new source file is always in one.
+      * A sliced file is divided by line NUMBER, line n going to slice n mod the slice count. Every
+        line is then in exactly one slice, whatever is added to or removed from the file.
+      * An equivalence declaration about a file in no part is refused, because no part would judge it.
+
+    A mutant spanning several lines is kept by every slice that owns one of them, so it can be
+    evaluated twice. That costs seconds; the other rounding would lose it.
+#>
+
+# How the work is divided. Only the balance depends on this, never what is covered: a file left out
+# is in the last part. Runner.ps1 is sliced because it is more than half of all the time, so no
+# division by whole files can get below it.
+$script:PSMutantMutationSlicedFile = 'src/PSMutation.Runner.ps1'
+$script:PSMutantMutationSliceCount = 3
+$script:PSMutantMutationNamedFile = @(
+    'src/PSMutation.Report.ps1'
+    'src/PSMutation.Config.ps1'
+    'src/PSMutation.Operators.ps1'
+)
+
+function Get-PSMutantMutationPart {
+    <#
+    .SYNOPSIS
+        Every part of the self-mutation run: its name, its files, and which slice of them.
+    .PARAMETER Mutate
+        The self config's whole mutate list.
+    .OUTPUTS
+        [pscustomobject] per part: Name; File, the files it mutates; Slice and SliceCount, 0 of 1
+        for a part that mutates its files whole.
+    #>
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string[]]$Mutate,
+        [string]$SlicedFile = $script:PSMutantMutationSlicedFile,
+        [int]$SliceCount = $script:PSMutantMutationSliceCount,
+        [string[]]$NamedFile = $script:PSMutantMutationNamedFile
+    )
+    foreach ($f in @($SlicedFile) + $NamedFile) {
+        if ($f -notin $Mutate) { throw "tools/MutationParts.ps1 names '$f', which the self config does not mutate. Correct the name, or take it out." }
+    }
+    for ($i = 0; $i -lt $SliceCount; $i++) {
+        [pscustomobject]@{ Name = "runner-$($i + 1)"; File = [string[]]@($SlicedFile); Slice = $i; SliceCount = $SliceCount }
+    }
+    [pscustomobject]@{ Name = 'report-config-operators'; File = [string[]]$NamedFile; Slice = 0; SliceCount = 1 }
+    $rest = [string[]]@($Mutate | Where-Object { $_ -ne $SlicedFile -and $_ -notin $NamedFile })
+    # A part with nothing in it has nothing to run, and a mutation config refuses an empty list.
+    if ($rest.Count -gt 0) { [pscustomobject]@{ Name = 'other-files'; File = $rest; Slice = 0; SliceCount = 1 } }
+}
+
+function Get-PSMutantMutationSliceLine {
+    # The line numbers one slice owns, of a file with this many lines.
+    [OutputType([int[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [int]$LineCount,
+        [Parameter(Mandatory)] [int]$Slice,
+        [Parameter(Mandatory)] [int]$SliceCount
+    )
+    return [int[]]@(1..$LineCount | Where-Object { $_ % $SliceCount -eq $Slice })
+}
+
+function Get-PSMutantMutationPartConfig {
+    <#
+    .SYNOPSIS
+        The self config narrowed to one part's files, with every other setting unchanged.
+    .DESCRIPTION
+        Everything not narrowed is copied, rather than a list of keys worth copying: a setting
+        added to the self config later then applies to the parts too, instead of being dropped
+        without a word.
+    #>
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
+    [CmdletBinding()]
+    param(
+        # The self config, parsed from JSON.
+        [Parameter(Mandatory)] $BaseConfig,
+        # One object from Get-PSMutantMutationPart.
+        [Parameter(Mandatory)] $Part,
+        [Parameter(Mandatory)] [string]$ReportPath
+    )
+    $mutate = @($BaseConfig.mutate)
+    $equivalents = [ordered]@{}
+    foreach ($d in $BaseConfig.equivalents.PSObject.Properties) {
+        # The whole "file:" prefix, because the rest of a key may hold colons too.
+        $owner = @($mutate | Where-Object { $d.Name.StartsWith("${_}:") })
+        if ($owner.Count -eq 0) { throw "The equivalence declaration '$($d.Name)' names no file in mutate, so no part of the run would judge it." }
+        if ($owner[0] -in $Part.File) { $equivalents[$d.Name] = $d.Value }
+    }
+    $tests = [ordered]@{}
+    foreach ($f in $Part.File) {
+        $entry = $BaseConfig.tests.PSObject.Properties[$f]
+        if ($null -ne $entry) { $tests[$f] = [string[]]@($entry.Value) }
+    }
+    $out = [ordered]@{}
+    foreach ($p in $BaseConfig.PSObject.Properties) {
+        # Comments argue about the whole config, and $schema is relative to where that file is.
+        if ($p.Name -notmatch '^[_$]') { $out[$p.Name] = $p.Value }
+    }
+    $out['mutate'] = [string[]]$Part.File
+    $out['tests'] = $tests
+    $out['equivalents'] = $equivalents
+    $out['reportPath'] = $ReportPath
+    return $out
+}
