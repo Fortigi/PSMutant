@@ -238,6 +238,10 @@ be withdrawn — and runs, in order:
   - **The branch ruleset and `publish.yml` read `test` and nothing else.** A job missing from its
     `needs` can fail while the merge and the release go through, with a valid workflow and a green
     check. `Get-PSMutantUngatedJobFault` fails the suite for that.
+  - **Two more edits would hide a failure, and `Get-PSMutantSwallowedFailureFault` refuses both:**
+    `continue-on-error` on a job or step, and `test` without `if: always()`. Without the latter a
+    failed job skips `test`, and GitHub accepts a skipped required check as passed. Only the download
+    of main's report may fail, because losing it means every mutant is evaluated.
   - **Only `success` counts.** The mutation job therefore always runs and skips its STEPS by the plan.
     Skipped as a job, a planned skip would look the same as a run that never happened.
   - **The setup steps are YAML anchors in `gates` and aliases in `mutation`,** so the two jobs cannot

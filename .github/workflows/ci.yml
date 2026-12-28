@@ -395,11 +395,11 @@ jobs:
   # under this one. The branch ruleset requires `test` and publish.yml queries it before a
   # release, so both would otherwise wait for a context that can never report.
   #
-  # `needs` lists every other job, and tests/GateDecisions.Tests.ps1 fails when one is left out:
-  # a job missing here can go red while `test` stays green.
+  # `needs` lists every other job: one missing here can go red while `test` stays green.
   #
-  # if: always() so a failed job still reports here rather than leaving the aggregate skipped,
-  # which a branch rule cannot tell apart from pending.
+  # if: always() because a failed job would otherwise SKIP this one, and GitHub accepts a skipped
+  # required check as passed. tests/GateDecisions.Tests.ps1 holds both, and refuses
+  # continue-on-error wherever it would hide a failure.
   test:
     needs: [gates, mutation]
     if: always()

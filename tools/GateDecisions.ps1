@@ -1140,3 +1140,48 @@ function Get-PSMutantUngatedJobFault {
     }
     return $faults.ToArray()
 }
+
+function Get-PSMutantSwallowedFailureFault {
+    <#
+    .SYNOPSIS
+        The places in a workflow where a failure is reported as success, or not at all.
+    .DESCRIPTION
+        Waiting for a job is not enough when that job cannot report a failure. Two edits do that
+        without touching `needs`:
+
+        - `continue-on-error` on a job or a step. The job then counts as success to whatever waits
+          for it. A step whose failure only costs time is named in -MayFail.
+        - No `if: always()` on the aggregate. A failed job then SKIPS it, and GitHub accepts a
+          skipped required check as passed.
+    .OUTPUTS
+        [string[]] one message per fault, empty when every failure reaches the aggregate.
+    #>
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line,
+        [string]$Aggregate = 'test',
+        [AllowEmptyCollection()] [string[]]$MayFail = @()
+    )
+    $faults = [System.Collections.Generic.List[string]]::new()
+    $job = ''
+    $step = ''
+    $always = $false
+    foreach ($l in $Line) {
+        if ($l -match '^  ([\w-]+):') { $job = $Matches[1]; $step = '' }
+        # A new step forgets the last one's name, so an unnamed step cannot borrow an allowed one.
+        if ($l -match '^      - ') { $step = '' }
+        if ($l -match '^      (?:- |  )name:\s*(.+?)\s*$') { $step = $Matches[1] }
+        if ($job -eq $Aggregate -and $l -match '^    if:\s*always\(\)\s*$') { $always = $true }
+        if ($l -match '^    continue-on-error:') {
+            $faults.Add("The job '$job' has continue-on-error, so it counts as success when it fails.")
+        }
+        elseif ($l -match '^      (?:- |  )continue-on-error:' -and $step -notin $MayFail) {
+            $faults.Add("The step '$step' in the job '$job' has continue-on-error, so the job stays green when it fails.")
+        }
+    }
+    if (-not $always) {
+        $faults.Add("'$Aggregate' has no 'if: always()'. A failed job then skips it, and GitHub accepts a skipped required check as passed.")
+    }
+    return $faults.ToArray()
+}
