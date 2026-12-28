@@ -3,8 +3,8 @@
 # a self-mutation regression all block the merge. Dependencies are pinned for
 # reproducibility.
 #
-# Self-mutation has a job of its own, beside the other gates: it takes three times as long as
-# all of them together, and neither needs anything the other produces.
+# Self-mutation has jobs of its own, beside the other gates: on one machine it takes three times
+# as long as all of them together, and neither needs anything the other produces.
 #
 # Pester is pinned to ONE version for the test estate, and every step imports that exact
 # version rather than letting PowerShell resolve the name. CI used to pin 5.8.0 while
@@ -311,14 +311,23 @@ jobs:
   # and that is exercised on both by the unit tests and by the compatibility guard
   # above, which runs a real end-to-end mutation. This is the long pole of the
   # whole workflow, so doubling it buys the least of anything here.
+  #
+  # Divided over several machines, because one takes 48 to 68 minutes. tools/MutationParts.ps1 says
+  # which part mutates what, and makes sure every line is in one. All parts together are the gate:
+  # `test` below sees one result for the whole matrix, and it is success only when every part is.
   mutation:
+    strategy:
+      # Every part reports, so one run names the survivors of all of them.
+      fail-fast: false
+      matrix:
+        # The names from Get-PSMutantMutationPart. tests/MutationParts.Tests.ps1 fails when the two
+        # lists differ, and each part refuses to run when their lengths do.
+        part: [runner-1, runner-2, runner-3, report-config-operators, other-files]
     runs-on: ubuntu-latest
     # The module bounds each mutant with its own timeout, but nothing else bounds the job, and a
-    # wedged runner would sit on the 6-hour default. Measured on main with the per-file baseline:
-    # 34 minutes of mutation. With killersFirst off, every kill is decided by the whole covering
-    # files, which nearly doubled the time of the mutants (3426 against 6575 worker-seconds over
-    # 2502 of them). 90 leaves room for that.
-    timeout-minutes: 90
+    # wedged runner would sit on the 6-hour default. A part is about a fifth of a run that took up
+    # to 68 minutes, plus its own preparation.
+    timeout-minutes: 45
     steps:
       - *checkout
       # Its own copy of the plan rather than a job-level `if:`. A job skipped by `if:` reports
@@ -334,45 +343,36 @@ jobs:
       # plan says when that is safe (Get-PSMutantReusePlan). Anything else -- no such run, an
       # expired artifact, a version the report was not written by -- and PSMutant evaluates every
       # mutant and says why, so a failure here costs time and never a verdict.
+      #
+      # Only the parts that mutate whole files reuse anything. A slice's report does not hold every
+      # mutant of its file, so PSMutant does not take verdicts from it.
       - name: Main's self-mutation report, for reuse
         if: steps.plan.outputs.selfmutation == 'true' && steps.plan.outputs.reuse == 'true'
         continue-on-error: true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PART: ${{ matrix.part }}
         run: |
+          if ($env:PART -like 'runner-*') { Write-Output 'A slice of a file reuses nothing.'; return }
           $run = gh run list --repo $env:GITHUB_REPOSITORY --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId'
           if (-not $run) { Write-Output 'No green push run on main to reuse verdicts from.'; return }
-          gh run download $run --repo $env:GITHUB_REPOSITORY --name self-mutation-report --dir reports
+          gh run download $run --repo $env:GITHUB_REPOSITORY --name "self-mutation-report-$env:PART" --dir reports
           Write-Output "Reusing verdicts from main's run $run where a file's key is unchanged."
 
-      # -Incremental on EVERY run, and it means two things. Without a previous report -- a push to
-      # main, or a pull request the plan does not let reuse -- it evaluates every mutant and records
-      # each file's key, which costs about a fifth more and is what the next pull request reuses.
-      # With main's report in place, it evaluates only files whose key changed. Measured on this
-      # repo with killersFirst on: 28 minutes recording; 2.5 to 5 with a test, a leaf file or Config.ps1 touched; 22
-      # with Runner.ps1 touched; verdicts identical to a full run in every case.
+      # The parts that mutate whole files run with -Incremental, always, and it means two things.
+      # Without a previous report -- a push to main, or a pull request the plan does not let reuse --
+      # a part evaluates every mutant and records each file's key, which the next pull request
+      # reuses. With main's report in place, it evaluates only files whose key changed.
       - name: Mutation test PSMutant against itself (gated)
         if: steps.plan.outputs.selfmutation == 'true'
         shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
         run: |
           Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
-          Import-Module ./PSMutant.psd1 -Force
-          $result = Invoke-PSMutation -ConfigFile ./psmutant.self.config.json -SourceRoot . -Quiet -Incremental
-          Write-Host "Self mutation score: $($result.Score)% ($($result.Killed)/$($result.Total))"
-          # Read the REASON off the result rather than assuming one. Exit code 1 means either a
-          # stale equivalence declaration or a score under the break threshold, and this line
-          # used to say "below the break threshold" for both -- so the run that scored 100% with
-          # one stale declaration failed with a message that was simply untrue, and the actual
-          # reason lived only in a JSON file nothing uploads and a summary line -Quiet suppresses.
-          if ($result.ExitCode -ne 0) {
-            if ($result.FailureReason -eq 'StaleEquivalents') {
-              throw ("Equivalence declarations no longer describe this run: " +
-                ($result.StaleEquivalents -join '; ') +
-                ". A declaration that stopped matching is inflating the score; delete it or fix the key.")
-            }
-            throw "Mutation score $($result.Score)% is below the break threshold ($($result.FailureReason))"
-          }
+          ./tools/Invoke-PSMutantMutationPart.ps1 -Part $env:PART -Of $env:PARTS
 
       # The report the step above writes holds every mutant's verdict AND duration, and nothing
       # used to keep it -- so a run's own timings were gone with its runner. Kept, it is the
@@ -385,8 +385,8 @@ jobs:
         if: always() && steps.plan.outputs.selfmutation == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: self-mutation-report
-          path: reports/ps-mutation-self.json
+          name: self-mutation-report-${{ matrix.part }}
+          path: reports/ps-mutation-self-*.json
           if-no-files-found: warn
 
   # One check named `test`, green only when EVERY job above was green, on every matrix leg.
