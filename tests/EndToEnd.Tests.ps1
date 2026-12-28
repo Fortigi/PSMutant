@@ -433,6 +433,37 @@ Describe 'b' { It 'runs' { { Get-Flag 2 } | Should -Not -Throw } }
         $r = Invoke-PSMutation -ConfigFile $withBaseline -SourceRoot $script:cf -ChangedFile @('src/a.ps1') -Quiet
         $r.FailureReason | Should-Be 'SurvivorBaseline'
     }
+
+    It 'accepts what it recorded, and a declaration in the code, when mutate spells the file <Spelling>' -ForEach @(
+        @{ Spelling = './src/b.ps1' }
+        @{ Spelling = 'src\b.ps1' }
+    ) {
+        $cfg = Get-Content $script:cfConfig -Raw | ConvertFrom-Json
+        $cfg.mutate = @('src/a.ps1', $Spelling)
+        $cfg.reportPath = 'reports/spelled.json'
+        $plain = Join-Path $script:cf 'c4.json'
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $plain -Encoding utf8
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'spelled-baseline.json'
+        $withBaseline = Join-Path $script:cf 'c5.json'
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $withBaseline -Encoding utf8
+
+        Invoke-PSMutation -ConfigFile $withBaseline -SourceRoot $script:cf -UpdateBaseline -Quiet | Out-Null
+        # The survivor has to be recorded, or the run below has nothing to accept.
+        $recorded = (Get-Content (Join-Path $script:cf 'spelled-baseline.json') -Raw | ConvertFrom-Json).survivors
+        @($recorded.PSObject.Properties.Name) | Should-BeCollection @('src/b.ps1:Get-Flag:-gt -> -le')
+        (Invoke-PSMutation -ConfigFile $withBaseline -SourceRoot $script:cf -Quiet).FailureReason | Should-Be 'None'
+
+        # The declaration's key is built from the mutate entry, and has to match the mutant row.
+        $b = Join-Path $script:cf 'src/b.ps1'
+        $before = [System.IO.File]::ReadAllText($b)
+        try {
+            [System.IO.File]::WriteAllText($b, "# PSMutant-Equivalent: -gt -> -le: declared for this test`n$before")
+            $r = Invoke-PSMutation -ConfigFile $plain -SourceRoot $script:cf -Quiet
+        }
+        finally { [System.IO.File]::WriteAllText($b, $before) }
+        $r.StaleEquivalents | Should-BeCollection @()
+        $r.Total | Should-Be 1
+    }
 }
 
 Describe 'Invoke-PSMutation -ChangedLine end-to-end' {

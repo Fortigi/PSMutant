@@ -92,9 +92,10 @@ function Get-PSMutationRunContext {
     if ($null -ne $ChangedFile) {
         $t.Mutate = Select-PSMutationScopedMutateFile -Mutate $t.Mutate -ChangedFile $ChangedFile `
             -SourceRoot $SourceRoot -SandboxRoot $SandboxRoot
-        # Named the way the CONFIG names them, because that is how equivalence declarations are
-        # keyed. Stays $null on a whole-tree run: absent and empty are different answers, and
-        # only absent means "every declaration was judged".
+        # Named the way the resolved config names them, which is the way the mutant rows do, because
+        # that is how equivalence declarations and baseline entries are keyed. Stays $null on a
+        # whole-tree run: absent and empty are different answers, and only absent means "every
+        # declaration was judged".
         # A foreach STATEMENT, not a pipeline: over an empty scope a pipeline iterates once with
         # $_ = $null and indexes the map with it. The same shape as the coverage collector in
         # Invoke-PSMutationBaseline, and reached the same way -- by a case that produces nothing.
@@ -103,7 +104,7 @@ function Get-PSMutationRunContext {
         $inScope = [string[]]@($inScope)
     }
     # Resolved against the NARROWED set, so only a file this run mutates carries a line filter, and
-    # recorded in the config's spelling for the report. Both stay $null without -ChangedLine:
+    # recorded under the mutant rows' file names for the report. Both stay $null without -ChangedLine:
     # absent says every file of the scope was mutated whole.
     $changedLines = $null
     $lineRecord = $null

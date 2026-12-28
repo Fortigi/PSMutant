@@ -1079,6 +1079,61 @@ Describe 'Invoke-PSMutation -ChangedFile' {
             Should-Be 'SurvivorBaseline'
     }
 
+    It 'judges an accepted survivor of a file that mutate spells <Spelling>' -ForEach @(
+        @{ Spelling = './src/a.ps1' }
+        @{ Spelling = 'src\a.ps1' }
+        @{ Spelling = 'src/../src/a.ps1' }
+    ) {
+        # The baseline and the mutant rows say src/a.ps1 whatever the config says. Compared with the
+        # config's spelling, the accepted survivor is reported as a file dropped from `mutate`; and
+        # with only that comparison corrected, a scoped run takes the file for one it left out and
+        # passes over a survivor that somebody killed.
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg.mutate = @($Spelling, 'src/b.ps1')
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'baseline.json'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        '{ "schemaVersion": 1, "survivors": { "src/a.ps1:F:d": "" } }' |
+            Set-Content (Join-Path $script:root 'baseline.json') -Encoding utf8
+        $run = @{ ConfigFile = $script:configFile; SourceRoot = $script:root }
+        Mock Write-PSMutationOutput { }
+
+        # Killed: the ratchet's own finding, on a whole run and on a scoped one.
+        (Invoke-PSMutation @run).FailureReason | Should-Be 'SurvivorBaseline'
+        (Invoke-PSMutation @run -ChangedFile @('src/a.ps1')).FailureReason | Should-Be 'SurvivorBaseline'
+        Should-Invoke Write-PSMutationOutput -Exactly 2 -ParameterFilter { $Lines.Text -match 'no longer survives' }
+        Should-Invoke Write-PSMutationOutput -Exactly 0 -ParameterFilter { $Lines.Text -match 'no longer in mutate' }
+
+        # Still surviving, beside a kill that keeps the score over the threshold: accepted.
+        Mock Invoke-PSMutationLoop {
+            , @(foreach ($status in 'Survived', 'Killed') {
+                    [pscustomobject]@{ Id = 1; File = 'src/a.ps1'; Function = 'F'; Line = 1; Operator = 'BinaryOperator'
+                        Description = $status -eq 'Survived' ? 'd' : 'e'; Status = $status
+                    }
+                })
+        }
+        (Invoke-PSMutation @run).FailureReason | Should-Be 'None'
+        (Invoke-PSMutation @run -ChangedFile @('src/a.ps1')).FailureReason | Should-Be 'None'
+    }
+
+    It 'calls a stale declaration stale on a scoped run when mutate spells its file <Spelling>' -ForEach @(
+        @{ Spelling = './src/a.ps1' }
+        @{ Spelling = 'src\a.ps1' }
+    ) {
+        # A declaration has to say src/a.ps1 to match a mutant. Compared with the config's spelling
+        # it looks like one about a file outside the scope, and is skipped without a word.
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg.mutate = @($Spelling, 'src/b.ps1')
+        $cfg | Add-Member -NotePropertyName equivalents -NotePropertyValue ([pscustomobject]@{
+                'src/a.ps1:F:gone' = 'about a mutant that does not exist'
+                'src/b.ps1:G:gone' = 'about a file this run leaves out'
+            })
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -ChangedFile @('src/a.ps1') -Quiet
+        $r.FailureReason | Should-Be 'StaleEquivalents'
+        @($r.StaleEquivalents).Count | Should-Be 1
+        @($r.StaleEquivalents)[0] | Should-BeLikeString 'src/a.ps1:F:gone*'
+    }
+
     It 'prints no fixed survivor on a run that touched no mutable file' {
         # Such a run passes whatever the baseline says, so only the console shows the difference: a
         # red line per accepted survivor above a pass.

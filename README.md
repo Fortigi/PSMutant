@@ -122,8 +122,8 @@ report goes to `<report>.changed.json` and never the project's file, `mode` is `
 *requires* it there: a percentage over part of a tree that does not say which part is the number
 this module exists to stop people quoting.
 
-Accepted survivors in the `survivorBaseline` are judged only for the files the run mutated. One in
-another file is not called fixed, because nothing looked at it.
+An accepted survivor in the `survivorBaseline` is called fixed only when the run mutated its file,
+because nothing looked at the others. One whose file is no longer in `mutate` still fails the run.
 
 It cannot be combined with `-RecheckFrom`, `-UpdateBaseline` or `-MergeIntoBaseline` — folding a
 scoped run's survivors into a whole-project baseline would record "no survivors" for every file the
@@ -157,7 +157,7 @@ and changed on the third, `ConditionForcing`, which replaces the condition, keep
 mutant of one operator or number in it is kept only when its own line changed. The others are
 taken out after numbering, so every kept mutant has the id a full run gives it. They are counted per
 file as `Unchanged` — on the `-ListOnly` result as well — and the scoped report records the lines as
-`changedLines` (config path to sorted line numbers) and the count as `skippedAsUnchanged`, which is
+`changedLines` (file to sorted line numbers) and the count as `skippedAsUnchanged`, which is
 excluded from `total` and from both scores as `skippedAsIgnoredCall` is. Everything `-ChangedFile`
 refuses is refused here too, `-Incremental` and `-ResumeFrom` included.
 

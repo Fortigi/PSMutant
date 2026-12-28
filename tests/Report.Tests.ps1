@@ -1677,6 +1677,38 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
         ($whole -join ' ') | Should-MatchString 'no longer survives'
     }
 
+    It 'takes a file whose case differs between the baseline and mutate for the same file' {
+        # A killed mutant still fails, in the scope and on a whole run, and the message says what
+        # happened: the file is measured, so telling the reader it was dropped is false.
+        $killed = @(script:Sv -File 'SRC/a.ps1' -Fn 'Get-Thing' -Desc '-gt -> -le' -Status 'Killed')
+        foreach ($scope in $null, @('SRC/a.ps1')) {
+            $f = Get-PSMutationSurvivorBaselineFault -Results $killed -Baseline $script:base `
+                -MutateFiles @('SRC/a.ps1') -InScopeFile $scope
+            @($f).Count | Should-Be 1
+            $f | Should-BeLikeString "$($script:key) is accepted in the baseline but no longer survives*"
+        }
+    }
+
+    It 'accepts a recorded survivor when only the case of its file differs, evaluated or not' {
+        # Nothing changed but the config's spelling, so neither "new" nor "no longer survives".
+        $row = script:Sv -File 'SRC/a.ps1' -Fn 'Get-Thing' -Desc '-gt -> -le' -Status 'Survived'
+        $f = Get-PSMutationSurvivorBaselineFault -Results @($row) -Baseline $script:base -MutateFiles @('SRC/a.ps1')
+        @($f).Count | Should-Be 0
+        $f = Get-PSMutationSurvivorBaselineFault -Results @() -Unexamined @($row) -Baseline $script:base -MutateFiles @('SRC/a.ps1')
+        @($f).Count | Should-Be 0
+    }
+
+    It 'does not accept a survivor whose description differs from the recorded one only in case' {
+        # Two string literals are two mutants. Accepting one must not accept the other.
+        $recorded = '{ "src/a.ps1:Get-Thing:''abc'' -> ''''": "" }' | ConvertFrom-Json
+        $f = Get-PSMutationSurvivorBaselineFault -Baseline $recorded -MutateFiles $script:mutate -Results @(
+            (script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc "'abc' -> ''" -Status 'Survived')
+            (script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc "'ABC' -> ''" -Status 'Survived')
+        )
+        @($f).Count | Should-Be 1
+        $f | Should-BeLikeString "NEW survivor not in the baseline: src/a.ps1:Get-Thing:'ABC'*"
+    }
+
     It 'still reports a file that left the mutate list on a -ChangedFile run' {
         # Being outside the run excuses "no longer survives" only. A pull request that drops the
         # weak file from `mutate` is the one that has to fail.
