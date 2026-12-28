@@ -655,9 +655,10 @@ The tests did not pass, and the run goes on. With one worker, which runs in PSMu
 such a mutant ends the run, as it always has. An unmutated covering suite that ends its worker is
 refused before the first mutant.
 
-**The run-wide per-mutant timeout is multiplied by `workers`.** With one worker the baseline has the
-machine to itself. With several, its test files run side by side, so their times already
-hold part of that load, and only the rest is multiplied in. N mutants sharing a machine are slower for reasons that have nothing to do with the
+**The run-wide per-mutant timeout is multiplied by `workers`.** It is sized on the baseline's
+wall clock. With several workers the baseline's test files run side by side, so the sum of their times
+already holds the load; the wall clock times the workers covers that sum without counting the load twice.
+N mutants sharing a machine are slower for reasons that have nothing to do with the
 fault injected in them — and an overrun is scored **Killed**, so a budget sized for a solo run turns
 ordinary contention into kills and the score goes **up**. A repo adopting parallelism to make the
 gate affordable would watch its score improve with no way to tell that from having written better

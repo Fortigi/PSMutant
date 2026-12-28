@@ -127,7 +127,7 @@ another one now fails the baseline**, and the message says so. With one worker t
 seconds against 344.
 
 **The baseline runs its test files side by side when `workers` is above one.** Each worker process runs
-one test file at a time, over its own copy of the sandbox. A worker process that ends under a test
+one test file at a time, and no two share a sandbox. A worker process that ends under a test
 file stops the run and names the file. `durations.baselineSeconds` is then the sum of the test files'
 times, and the console also gives the wall clock. On a suite of 39 test files with 4 workers: 345
 seconds against 1090 one after another.

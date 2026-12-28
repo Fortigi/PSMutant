@@ -156,8 +156,10 @@ function Get-PSMutationRunContext {
     # Derived on BOTH paths from the one duration, rather than a literal in the preview arm. A
     # timeout nothing in a preview reads is unobservable, and every mutant of a hardcoded one
     # survives a test that can only assert the preview did not throw.
-    $timeout = Get-PSMutationTimeout -Cfg $Cfg -BaselineSeconds $baseline.DurationSeconds `
-        -Workers (Get-PSMutationUnmeasuredLoad -Workers $workers -Processes $baseline.Processes)
+    # The WALL CLOCK, times the workers. Test files that ran side by side slowed each other down, and
+    # the sum of their times holds that load already: multiplied by the workers it would count twice.
+    # The wall clock times the workers is never less than that sum, however uneven the files are.
+    $timeout = Get-PSMutationTimeout -Cfg $Cfg -BaselineSeconds $baseline.WallSeconds -Workers $workers
     if ($baselineNeeded) {
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Good' `
                 -Text (Get-PSMutationBaselineText -Baseline $baseline -TimeoutSeconds $timeout))

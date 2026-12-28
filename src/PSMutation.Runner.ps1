@@ -64,7 +64,8 @@ function New-PSMutationBaselineConfiguration {
         [switch]$Coverage
     )
     $cfg = New-PesterConfiguration
-    $cfg.Run.Path = @($TestPath)
+    # Escaped: Pester reads a path as a wildcard, and [ ] in a file or folder name would match nothing.
+    $cfg.Run.Path = @([WildcardPattern]::Escape($TestPath))
     $cfg.Run.PassThru = $true
     $cfg.Output.Verbosity = 'None'
     Set-PSMutationCiFormatOff -Output $cfg.Output
@@ -161,19 +162,31 @@ function Invoke-PSMutationBaseline {
 
 function Get-PSMutationBaselineTestFile {
     # The test files the baseline runs, each once, in the config's order: a folder gives the files
-    # Pester would find in it, and a file named twice, or also found in a folder, counts once. A path
-    # that gives nothing is kept as it is, so that Pester says what is wrong with it.
-    [OutputType([string])]
+    # Pester would find in it, and a file named twice, or also found in a folder, counts once. A
+    # folder without a test file is left out, as Pester does when there are others to run. With
+    # nothing to run at all, the paths are kept as they are, so that Pester says what is wrong.
+    [OutputType([string[]], [object[]])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path)
     $seen = [System.Collections.Generic.HashSet[string]]::new()
-    foreach ($p in $Path) {
-        $found = @(if (Test-Path -LiteralPath $p -PathType Container) {
-                foreach ($f in Get-ChildItem -LiteralPath $p -Recurse -File -Force -Filter '*.Tests.ps1') { $f.FullName }
-            })
-        if ($found.Count -eq 0) { $found = @($p) }
-        foreach ($f in $found) { if ($seen.Add([System.IO.Path]::GetFullPath($f))) { $f } }
-    }
+    $files = @(foreach ($p in $Path) {
+            foreach ($f in Get-PSMutationFolderTestFile -Path $p) { if ($seen.Add([System.IO.Path]::GetFullPath($f))) { $f } }
+        })
+    if ($files.Count -eq 0) { return $Path }
+    return $files
+}
+
+function Get-PSMutationFolderTestFile {
+    # The test files of one folder, or the path itself when it is not a folder. A folder that holds a
+    # HIDDEN test file stays whole: Pester runs such a file as part of its folder, and refuses to open
+    # it by its own path.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $Path }
+    $found = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force -Filter '*.Tests.ps1')
+    foreach ($f in $found) { if ($f.Attributes.HasFlag([System.IO.FileAttributes]::Hidden)) { return $Path } }
+    foreach ($f in $found) { $f.FullName }
 }
 
 function Invoke-PSMutationBaselineFile {
@@ -222,12 +235,10 @@ function Join-PSMutationBaselineRun {
         A line is covered when any run covered it, and the suite is green when every run is. The
         failures keep the order of the runs, which is the order of the test files.
 
-        DurationSeconds is what the per-mutant timeout and the run's deadline are sized on, and it
-        is the TIME OF THE TEST FILES: the larger of the wall clock and the sum of the runs. One
-        after another, that is the wall clock, as it always was. Side by side, the wall clock is
-        shorter than the test files took, and sizing on it would shorten every budget by as much as
-        the runs overlapped. The sum is measured with the other workers running, so it holds the
-        contention the mutants will meet as well.
+        DurationSeconds is what the report gives and the run's deadline starts from, and it is the
+        TIME OF THE TEST FILES: the larger of the wall clock and the sum of the runs. One after
+        another, that is the wall clock. Side by side, the wall clock is shorter, and WallSeconds
+        carries it: the per-mutant timeout is sized on that.
     #>
     [OutputType([hashtable])]
     [CmdletBinding()]
@@ -776,7 +787,7 @@ function Get-PSMutationRunBaseline {
         [switch]$Coverage,
         [switch]$Quiet
     )
-    if (-not $Measure) { return [pscustomobject]@{ DurationSeconds = 0.0; CoveredLines = @{} } }
+    if (-not $Measure) { return [pscustomobject]@{ DurationSeconds = 0.0; WallSeconds = 0.0; CoveredLines = @{} } }
     Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Banner' `
             -Text "`nPSMutant - PowerShell mutation testing (sandboxed)`n  Running baseline suite...")
     $copyRoots = @()
