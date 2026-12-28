@@ -62,6 +62,7 @@
 - A line that a test ran is no longer dropped as uncovered in a large suite.
 - The baseline runs its test files side by side when workers is above one.
 - A mutate path may be written as ./src/a.ps1 or src\a.ps1.
+- A source file with [ or ] in its name is now mutated.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.0'
         }

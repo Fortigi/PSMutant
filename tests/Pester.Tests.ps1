@@ -232,6 +232,71 @@ Describe 'cwd' { It 'starts here' { (Get-Location).ProviderPath | Should-Be '$($
     }
 }
 
+Describe 'coverage of a source file with a wildcard character in its name' {
+    BeforeAll {
+        $script:oddDir = Join-Path $TestDrive 'odd'
+        [void][System.IO.Directory]::CreateDirectory($script:oddDir)
+        $script:oddFile = Join-Path $script:oddDir 'a[1].ps1'
+        [System.IO.File]::WriteAllText($script:oddFile, "function Get-Odd {`n    'ran'`n}")
+        # The file a wildcard a[1] matches: a breakpoint meant for the other one lands here.
+        $script:decoy = Join-Path $script:oddDir 'a1.ps1'
+        [System.IO.File]::WriteAllText($script:decoy, "function Get-Decoy {`n    'never'`n}")
+        function Get-StandIn { New-Module { $script:SafeCommands = @{ 'Set-PSBreakpoint' = 'the original' } } }
+    }
+
+    It 'says a path was escaped only when a wildcard character is in it' {
+        Test-PSMutationEscapedPath -Path @('/s/plain.ps1', '/s/a`[1`].ps1') | Should-BeTrue
+        Test-PSMutationEscapedPath -Path @('/s/plain.ps1', '/s/b.ps1') | Should-BeFalse
+        Test-PSMutationEscapedPath -Path $null | Should-BeFalse
+    }
+
+    It 'sets the breakpoint in the file named, with the line, column and action Pester gave' {
+        $module = Get-StandIn
+        Use-PSMutationLiteralBreakpoint -Pester $module
+        $set = & $module { $SafeCommands['Set-PSBreakpoint'] }
+        $location = @{ Script = $script:oddFile; Line = 2; Column = 5; Action = { 'hit' } }
+        $b = & $set @location
+        try {
+            $b.Script | Should-Be $script:oddFile
+            $b.Line | Should-Be 2
+            $b.Column | Should-Be 5
+            "$($b.Action)".Trim() | Should-Be "'hit'"
+        }
+        finally { $b | Remove-PSBreakpoint }
+    }
+
+    It 'refuses a Pester without the table it changes, instead of dropping the mutants' {
+        { Use-PSMutationLiteralBreakpoint -Pester (New-Module { $script:SafeCommands = @{} }) } |
+            Should-Throw -ExceptionMessage 'PSMutant cannot measure coverage of a file with a wildcard character in its name*'
+    }
+
+    It 'measures the file through a real Pester run' {
+        $test = Join-Path $script:oddDir 'odd.Tests.ps1'
+        [System.IO.File]::WriteAllText($test, "Describe 'odd' { It 'runs' { . '$($script:oddFile)'; Get-Odd | Should -Be 'ran' } }")
+        $c = New-PesterConfiguration
+        $c.Run.Path = $test; $c.Run.PassThru = $true; $c.Output.Verbosity = 'None'
+        $c.CodeCoverage.Enabled = $true; $c.CodeCoverage.UseBreakpoints = $true
+        $c.CodeCoverage.OutputPath = Join-Path $script:oddDir 'coverage.xml'
+        $c.CodeCoverage.Path = [string[]]@([WildcardPattern]::Escape($script:oddFile), $script:decoy)
+        $r = Invoke-PSMutationIsolatedPester -Configuration $c
+        $r.Result | Should-Be 'Passed'
+        @($r.CodeCoverage.CommandsExecuted | ForEach-Object { "$(Split-Path -Leaf $_.File):$($_.Line)" }) -join ',' | Should-Be 'a[1].ps1:2'
+        @($r.CodeCoverage.CommandsMissed | ForEach-Object { "$(Split-Path -Leaf $_.File):$($_.Line)" }) -join ',' | Should-Be 'a1.ps1:2'
+    }
+
+    It 'leaves Pester alone when no path needs it' {
+        # The fake has no command table, so changing it would throw.
+        $fake = Join-Path $TestDrive "fake-$([System.Guid]::NewGuid().ToString('N')).psm1"
+        Set-Content -LiteralPath $fake -Value "function Invoke-Pester { [pscustomobject]@{ Result = 'Passed' } }"
+        Mock Get-PSMutationPesterPath { $fake }
+        $c = New-PesterConfiguration
+        $c.CodeCoverage.Path = '/s/plain.ps1'
+        (Invoke-PSMutationIsolatedPester -Configuration $c).Result | Should-Be 'Passed'
+        $c.CodeCoverage.Path = '/s/a`[1`].ps1'
+        { Invoke-PSMutationIsolatedPester -Configuration $c } | Should-Throw -ExceptionMessage '*cannot measure coverage*'
+    }
+}
+
 Describe 'Get-PSMutationBoundedPesterScript' {
     It 'imports the pinned Pester by path and stops the child if that fails' {
         # Both halves are load-bearing and easy to "simplify" away. Importing by NAME
