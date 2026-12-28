@@ -246,6 +246,11 @@ be withdrawn — and runs, in order:
   - **A step's condition is on a list, word for word.** A skipped step leaves its job green, so a
     misspelled plan output would switch off self-mutation on every run. `Get-PSMutantStepConditionFault`
     compares each with the list in `GateDecisions.ps1`.
+  - **A plan that gives no answer runs everything.** The conditions say `!= 'false'`, because GitHub reads a
+    missing output as empty, and `== 'true'` would then skip the gate on every run.
+  - **The steps each job must have are on a list too,** in `Get-PSMutantMissingCheckFault`: a deleted step
+    leaves its job green. It also refuses `steps.<id>` for an id no step has, and an `os` matrix whose job does
+    not run on `matrix.os`. A step whose command is emptied is not seen.
   - **`test` reads `ci.yml` itself,** with `Test-PSMutantJobResult.ps1`. The unit tests hold the same rules, but
     they run inside `gates`: `continue-on-error` on `gates` would turn their own failure into success.
   - **An unread spelling is refused, not guessed.** YAML writes one key in many ways, and a pattern that

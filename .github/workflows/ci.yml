@@ -276,14 +276,14 @@ jobs:
       # self-contained. It is one leg because "does this PowerShell version run the module" is not
       # an OS question, and the matrix already answers the path half on the runners' own PowerShell.
       - name: Cache downloaded PowerShell runtimes
-        if: matrix.os == 'windows-latest' && steps.plan.outputs.compatibility == 'true'
+        if: matrix.os == 'windows-latest' && steps.plan.outputs.compatibility != 'false'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.psmut-pwsh
           key: pwsh-runtimes-${{ runner.os }}-${{ hashFiles('.github/pins.env') }}
 
       - name: PowerShell compatibility (every supported PowerShell, one leg per minor)
-        if: matrix.os == 'windows-latest' && steps.plan.outputs.compatibility == 'true'
+        if: matrix.os == 'windows-latest' && steps.plan.outputs.compatibility != 'false'
         shell: pwsh
         # No argument: the script reads PS_COMPAT_VERSIONS and PS_COMPAT_PESTER from the
         # environment or pins.env, and refuses an empty list rather than reporting a pass over
@@ -295,7 +295,7 @@ jobs:
       # every supported Pester, each in its own process, with a fixture that must leave survivors.
       # Before issue #16 this reported a silent, perfect, entirely fake 100%.
       - name: Pester compatibility guard (runs under the version the suite does not use)
-        if: steps.plan.outputs.compatibility == 'true'
+        if: steps.plan.outputs.compatibility != 'false'
         shell: pwsh
         # No argument: the script reads PESTER_COMPAT_VERSIONS from the environment or straight
         # from pins.env, so running it by hand is the same run. It refuses an empty list rather
@@ -347,7 +347,7 @@ jobs:
       # Only the parts that mutate whole files reuse anything. A slice's report does not hold every
       # mutant of its file, so PSMutant does not take verdicts from it.
       - name: Main's self-mutation report, for reuse
-        if: steps.plan.outputs.selfmutation == 'true' && steps.plan.outputs.reuse == 'true'
+        if: steps.plan.outputs.selfmutation != 'false' && steps.plan.outputs.reuse == 'true'
         continue-on-error: true
         shell: pwsh
         env:
@@ -365,7 +365,7 @@ jobs:
       # a part evaluates every mutant and records each file's key, which the next pull request
       # reuses. With main's report in place, it evaluates only files whose key changed.
       - name: Mutation test PSMutant against itself (gated)
-        if: steps.plan.outputs.selfmutation == 'true'
+        if: steps.plan.outputs.selfmutation != 'false'
         shell: pwsh
         env:
           PART: ${{ matrix.part }}
@@ -382,7 +382,7 @@ jobs:
       # noisy for an A/B -- #253-#257 were measured on a developer machine for that reason.
       # always(): a run that FAILED the gate is the one whose report is wanted most.
       - name: Keep the self-mutation report
-        if: always() && steps.plan.outputs.selfmutation == 'true'
+        if: always() && steps.plan.outputs.selfmutation != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: self-mutation-report-${{ matrix.part }}
