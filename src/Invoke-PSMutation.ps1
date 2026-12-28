@@ -44,6 +44,9 @@ function Get-PSMutationRunContext {
         that holds files, none of which are in `mutate`, is a different situation entirely -- an
         ordinary documentation change -- and passes, saying so.
 
+        With -SourceRoot in a subfolder of a repository, a name may be relative to either: git
+        prints it from the repository root, and `git diff --relative` from the current directory.
+
         The score is real but it is not the project's: it covers the files named and nothing else.
         So the report goes to <report>.changed.json, never the project's file, `mode` is 'Changed',
         and `changedFiles` sits beside the score in both the document and the result. It cannot be

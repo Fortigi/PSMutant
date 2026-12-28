@@ -1597,6 +1597,10 @@ Describe 'Get-PSMutationDamagedNameFault' {
         NameFault -Files @("`"$script:dnDamaged\`"x.ps1`"") | Should-BeLikeString '-ChangedFile names*'
     }
 
+    It 'refuses a name a plain ASCII console wrote with question marks' {
+        NameFault -Files @('src/caf??.ps1') | Should-BeLikeString "-ChangedFile names 'src/caf`?`?.ps1'*"
+    }
+
     It 'finds the damaged name behind entries that are fine' {
         NameFault -Files @('', 'src/gone.ps1', $script:dnReal, "$script:dnDamaged.ps1") |
             Should-BeLikeString "-ChangedFile names '$script:dnDamaged.ps1'*"
@@ -2088,16 +2092,99 @@ Describe 'ConvertTo-PSMutationChangedPath' {
         $root = Join-Path $TestDrive 'cp-repo'
         $sb = Join-Path $TestDrive 'cp-sb'
         $expected = [System.IO.Path]::GetFullPath((Join-Path $sb 'src/a.ps1'))
-        ConvertTo-PSMutationChangedPath -Path 'src/a.ps1' -SourceRoot $root -SandboxRoot $sb | Should-Be $expected
-        ConvertTo-PSMutationChangedPath -Path 'src/./a.ps1' -SourceRoot $root -SandboxRoot $sb | Should-Be $expected
+        ConvertTo-PSMutationChangedPath -Path 'src/a.ps1' -SourceRoot $root -SandboxRoot $sb -RepoRoot $root | Should-Be $expected
+        ConvertTo-PSMutationChangedPath -Path 'src/./a.ps1' -SourceRoot $root -SandboxRoot $sb -RepoRoot $root | Should-Be $expected
     }
 
     It 'resolves a name git quoted to the file it names' {
         # Unread, it matches no mutate entry, and the run passes as a documentation change does.
         $root = Join-Path $TestDrive 'cp-repo'
         $sb = Join-Path $TestDrive 'cp-sb'
-        ConvertTo-PSMutationChangedPath -Path '"src/caf\303\251.ps1"' -SourceRoot $root -SandboxRoot $sb |
+        ConvertTo-PSMutationChangedPath -Path '"src/caf\303\251.ps1"' -SourceRoot $root -SandboxRoot $sb -RepoRoot $root |
             Should-Be ([System.IO.Path]::GetFullPath((Join-Path $sb "src/caf$([char]0xE9).ps1")))
+    }
+
+    It 'reads <Path> against the source root<Also>' -ForEach @(
+        @{ Path = 'pkg/src/a.ps1'; Expected = 'pkg/src/a.ps1', 'src/a.ps1'; Also = ' and the repository root' }
+        @{ Path = 'PKG/src/a.ps1'; Expected = 'PKG/src/a.ps1', 'src/a.ps1'; Also = ' and the repository root, ignoring case as mutate does' }
+        @{ Path = 'src/a.ps1'; Expected = , 'src/a.ps1'; Also = ' alone, when the repository holds that path outside it' }
+        @{ Path = 'pkg-two/src/a.ps1'; Expected = , 'pkg-two/src/a.ps1'; Also = ' alone, when only the start of the folder name is the same' }
+    ) {
+        # A trailing separator is what tab completion leaves on -SourceRoot.
+        $repo = Join-Path $TestDrive 'cp-mono'
+        $sb = Join-Path $TestDrive 'cp-sb'
+        foreach ($root in (Join-Path $repo 'pkg'), ((Join-Path $repo 'pkg') + [System.IO.Path]::DirectorySeparatorChar)) {
+            $paths = ConvertTo-PSMutationChangedPath -Path $Path -SourceRoot $root -SandboxRoot $sb -RepoRoot $repo
+            $wanted = foreach ($e in $Expected) { [System.IO.Path]::GetFullPath((Join-Path $sb $e)) }
+            $paths -join '|' | Should-Be ($wanted -join '|')
+        }
+    }
+}
+
+Describe 'Get-PSMutationRepositoryRoot' {
+    BeforeAll {
+        $script:rrBase = Join-Path $TestDrive 'rr'
+        New-Item -ItemType Directory -Path (Join-Path $script:rrBase 'clone/.git'), (Join-Path $script:rrBase 'clone/a/b'),
+            (Join-Path $script:rrBase 'clone/tree/c'), (Join-Path $script:rrBase 'none') -Force | Out-Null
+        # A worktree and a submodule hold a FILE of that name.
+        'gitdir: elsewhere' | Set-Content (Join-Path $script:rrBase 'clone/tree/.git')
+    }
+
+    It 'gives <Expected> for <From>' -ForEach @(
+        @{ From = 'clone'; Expected = 'clone' }
+        @{ From = 'clone/a/b'; Expected = 'clone' }
+        @{ From = 'clone/tree/c'; Expected = 'clone/tree' }
+        @{ From = 'none'; Expected = 'none' }
+    ) {
+        Get-PSMutationRepositoryRoot -SourceRoot ([System.IO.Path]::GetFullPath((Join-Path $script:rrBase $From))) |
+            Should-Be ([System.IO.Path]::GetFullPath((Join-Path $script:rrBase $Expected)))
+    }
+}
+
+Describe 'a package in a subfolder of the repository' {
+    # git names every file from the repository root, so read against the package alone each of these
+    # matches nothing and the run passes with no mutant.
+    BeforeAll {
+        $script:pkRepo = Join-Path $TestDrive 'pk'
+        $script:pkRoot = Join-Path $script:pkRepo 'pkg'
+        $script:pkSb = Join-Path $TestDrive 'pk-sb'
+        New-Item -ItemType Directory -Path (Join-Path $script:pkRepo '.git'), $script:pkRoot, (Join-Path $script:pkRepo 'other') -Force | Out-Null
+        $script:pkA = [System.IO.Path]::GetFullPath((Join-Path $script:pkSb 'src/a.ps1'))
+        $script:pkB = [System.IO.Path]::GetFullPath((Join-Path $script:pkSb 'src/b.ps1'))
+        $script:pkElsewhere = 'other/caf{0}.ps1' -f [char]0xE9
+        '1' | Set-Content -LiteralPath (Join-Path $script:pkRepo $script:pkElsewhere)
+    }
+
+    It 'scopes to a file named <From>, and not to the same file of another package' -ForEach @(
+        @{ From = 'from the repository root'; Name = 'pkg/src/a.ps1' }
+        @{ From = 'from the package, as git diff --relative does'; Name = 'src/a.ps1' }
+    ) {
+        $out = Select-PSMutationScopedMutateFile -Mutate @($script:pkA, $script:pkB) -ChangedFile @('other/src/b.ps1', $Name) `
+            -SourceRoot $script:pkRoot -SandboxRoot $script:pkSb
+        $out | Should-BeCollection @($script:pkA)
+    }
+
+    It 'finds the lines of a key named <Key> with the file named <File>' -ForEach @(
+        @{ Key = 'pkg/src/a.ps1'; File = 'pkg/src/a.ps1' }
+        @{ Key = 'pkg/src/a.ps1'; File = 'src/a.ps1' }
+        @{ Key = 'src/a.ps1'; File = 'pkg/src/a.ps1' }
+    ) {
+        Get-PSMutationChangedLineFault -ChangedLine @{ $Key = 4 } -Changed $true -ChangedFile @($File) -SourceRoot $script:pkRoot |
+            Should-Be ''
+        $lines = ConvertTo-PSMutationScopedChangedLine -Mutate @($script:pkA) -ChangedLine @{ $Key = 4, 5 } `
+            -SourceRoot $script:pkRoot -SandboxRoot $script:pkSb
+        @($lines[$script:pkA]) | Should-BeCollection @(4, 5)
+    }
+
+    It 'still refuses a key for the same file of another package' {
+        Get-PSMutationChangedLineFault -ChangedLine @{ 'other/src/a.ps1' = 4 } -Changed $true -ChangedFile @('pkg/src/a.ps1') `
+            -SourceRoot $script:pkRoot | Should-BeLikeString "-ChangedLine names 'other/src/a.ps1', which is not in -ChangedFile*"
+    }
+
+    It 'does not call a name damaged when the file is in another package' {
+        Get-PSMutationDamagedNameFault -ChangedFile @($script:pkElsewhere) -SourceRoot $script:pkRoot | Should-Be ''
+        Get-PSMutationDamagedNameFault -ChangedFile @("pkg/$script:pkElsewhere") -SourceRoot $script:pkRoot |
+            Should-BeLikeString "*there is no such file under '$script:pkRepo'*"
     }
 }
 

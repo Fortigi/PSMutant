@@ -15,6 +15,12 @@ file has. The run passed without looking at the file. It now stops, and asks you
 such names with `git -c core.quotepath=on diff --name-only`. A deleted file still passes, unless its
 name holds a special character that git did not escape.
 
+**A run on changed files now checks a package in a subfolder of the repository.** git names a changed
+file from the repository root, as `pkg/src/a.ps1`. With `-SourceRoot ./pkg`, `-ChangedFile` looked for
+`pkg/pkg/src/a.ps1`, found nothing in `mutate`, and the run passed with no mutant. It now reads each name
+from the repository root as well as from `-SourceRoot`, and so do the keys of `-ChangedLine`. A list
+made with `git diff --relative` keeps working. A gate on such a package can fail where it passed before.
+
 ## [0.10.0] - 2026-12-28
 
 ### For consumers

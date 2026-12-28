@@ -516,7 +516,7 @@ function Get-PSMutationInputFault {
     .SYNOPSIS
         The first reason this run's ARGUMENTS are refused, or empty when they are not.
     .DESCRIPTION
-        Four refusals in one place, in a deliberate order, for the reason the sibling module
+        Five refusals in one place, in a deliberate order, for the reason the sibling module
         sequences its scan faults together: written as separate guards at the call site they can
         only be read one at a time, and the order between them -- which is a decision -- is
         wherever somebody happened to put them.
@@ -529,7 +529,9 @@ function Get-PSMutationInputFault {
         2. **Mode conflicts**, because they need nothing from the filesystem.
         3. **An empty -ChangedFile**, because it says the caller's diff produced nothing, which is
            only worth saying once the run is otherwise coherent.
-        4. **-ChangedLine**, last because it is the narrowest: it refines the files of step 3, so
+        4. **A -ChangedFile name damaged on its way here**, before the keys of -ChangedLine, because a
+           key that differs only from the damaged spelling is itself right.
+        5. **-ChangedLine**, last because it is the narrowest: it refines the files of steps 3 and 4, so
            its keys are worth checking only against a list that holds some.
 
         Asked of `-ChangedFileBound` rather than of the value: an omitted -ChangedFile is a
@@ -729,10 +731,11 @@ function Get-PSMutationDamagedNameFault {
     .DESCRIPTION
         With core.quotepath off, git prints a name outside ASCII as plain UTF-8, and a console with
         another code page turns that into different characters. The result names no file, which
-        reads as a file outside `mutate`: a pass over a file nothing looked at.
+        reads as a file outside `mutate`: a pass over a file nothing looked at. A plain ASCII
+        console writes a ? for every byte instead.
 
-        Only an entry holding characters outside ASCII is refused, and only when no such file
-        exists. A missing file is otherwise ordinary, because the diff lists deleted files too, and
+        Only an entry holding such characters is refused, and only when no such file exists, in the
+        source root or anywhere else in the repository. A missing file is otherwise ordinary, because the diff lists deleted files too, and
         a name git quoted is ASCII and cannot be damaged this way. So with git's own default a
         deleted file passes whatever its name.
     #>
@@ -744,13 +747,15 @@ function Get-PSMutationDamagedNameFault {
         [Parameter(Mandatory)] [string]$SourceRoot
     )
     $root = (Resolve-Path -LiteralPath $SourceRoot).Path
+    $repo = Get-PSMutationRepositoryRoot -SourceRoot $root
     foreach ($f in $ChangedFile) {
-        if ($f -notmatch '[^\x00-\x7F].*\.psm?1"?$') { continue }
-        if (Test-Path -LiteralPath (ConvertTo-PSMutationChangedPath -Path $f -SourceRoot $root -SandboxRoot $root)) { continue }
+        if ($f -notmatch '[?\u0080-\uFFFF].*\.psm?1"?$') { continue }
+        $name = ConvertFrom-PSMutationGitPath -Path $f
+        if ((Test-Path -LiteralPath (Join-Path $root $name), (Join-Path $repo $name)) -contains $true) { continue }
         return ("-ChangedFile names '{0}', and there is no such file under '{1}'. Its name holds " +
-            'characters outside ASCII, which a console with another code page changes on the way here, ' +
+            'a ? or characters outside ASCII, which a console with another code page changes on the way here, ' +
             'so the file that did change would pass unchecked. Let git escape such names, with ' +
-            '`git -c core.quotepath=on diff --name-only`; a file the change deleted then passes too.') -f $f, $root
+            '`git -c core.quotepath=on diff --name-only`; a file the change deleted then passes too.') -f $f, $repo
     }
     return ''
 }
@@ -786,8 +791,11 @@ function Select-PSMutationScopedMutateFile {
     # entry adds a key that matches nothing. Measured. A guard here would be a branch whose two
     # arms produce identical output, which is the shape this repo deletes rather than tests: its
     # mutants survive because nothing can tell it from its own absence.
+    $repo = Get-PSMutationRepositoryRoot -SourceRoot $SourceRoot
     foreach ($f in $ChangedFile) {
-        [void]$wanted.Add((ConvertTo-PSMutationChangedPath -Path $f -SourceRoot $SourceRoot -SandboxRoot $SandboxRoot))
+        foreach ($path in ConvertTo-PSMutationChangedPath -Path $f -SourceRoot $SourceRoot -SandboxRoot $SandboxRoot -RepoRoot $repo) {
+            [void]$wanted.Add($path)
+        }
     }
     # ORDER FROM $Mutate, not from $ChangedFile. The config's order is what every other run
     # reports in, and a scoped report that listed files in diff order would sort differently
@@ -823,23 +831,63 @@ function ConvertFrom-PSMutationGitPath {
     }
 }
 
+function Get-PSMutationRepositoryRoot {
+    <#
+    .SYNOPSIS
+        The nearest directory at or above -SourceRoot that holds .git, or -SourceRoot when none does.
+    .DESCRIPTION
+        git prints a changed file relative to this directory, whichever directory it ran in. .git is
+        a directory in a clone and a FILE in a worktree or a submodule, so either counts.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    # A full path: a relative one has no parents to walk.
+    param([Parameter(Mandatory)] [string]$SourceRoot)
+    $current = $SourceRoot
+    while ($current) {
+        if (Test-Path -LiteralPath (Join-Path $current '.git')) { return $current }
+        $current = [System.IO.Path]::GetDirectoryName($current)
+    }
+    return $SourceRoot
+}
+
 function ConvertTo-PSMutationChangedPath {
     <#
     .SYNOPSIS
-        The sandbox path a -ChangedFile entry or a -ChangedLine key names. Pure.
+        The sandbox paths a -ChangedFile entry or a -ChangedLine key can name: one, or two. Pure.
     .DESCRIPTION
-        One resolution for both, so a key and the -ChangedFile entry it refines are equal exactly
+        One resolution for both, so a key and the -ChangedFile entry it refines share a path exactly
         when they name the same file, however each was spelled.
+
+        An entry is read against -SourceRoot, as `git diff --relative` prints it there, AND against
+        the repository root, as git prints it otherwise. Read against -SourceRoot alone, every file
+        of a package in a subfolder matches nothing, and the run passes over the whole change.
+
+        Both rather than the likelier one, because pkg/a.ps1 can be a.ps1 in the package or a file
+        in a folder of the package that is named pkg too. Choosing wrong would leave out the file
+        that changed; keeping both at worst mutates a file that did not.
     #>
     [OutputType([string])]
     [CmdletBinding()]
     param(
         [AllowEmptyString()] [string]$Path,
         [Parameter(Mandatory)] [string]$SourceRoot,
-        [Parameter(Mandatory)] [string]$SandboxRoot
+        [Parameter(Mandatory)] [string]$SandboxRoot,
+        [Parameter(Mandatory)] [string]$RepoRoot
     )
     $name = ConvertFrom-PSMutationGitPath -Path $Path
-    return ConvertTo-PSMutationSandboxPath -Path (Join-Path $SourceRoot $name) -RepoRoot $SourceRoot -SandboxRoot $SandboxRoot
+    $full = @(Join-Path $SourceRoot $name)
+    # Only when it lies inside the source root: a file of another package is an ordinary part of the
+    # change, and the sandbox mapping refuses a path outside the root as a fault in the config.
+    $fromRepo = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $name))
+    $inside = [System.IO.Path]::TrimEndingDirectorySeparator($SourceRoot) + [System.IO.Path]::DirectorySeparatorChar
+    # Ignoring case, as `mutate` is matched, and rebuilt on the source root's own spelling: where the
+    # file system tells case apart, the mapping would refuse another spelling as outside the root.
+    if ($fromRepo.StartsWith($inside, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $full += Join-Path $SourceRoot $fromRepo.Substring($inside.Length)
+    }
+    return $full | ForEach-Object { ConvertTo-PSMutationSandboxPath -Path $_ -RepoRoot $SourceRoot -SandboxRoot $SandboxRoot } |
+        Select-Object -Unique
 }
 
 function Get-PSMutationChangedLineFault {
@@ -880,9 +928,12 @@ function Get-PSMutationChangedLineFault {
     }
     $root = (Resolve-Path -LiteralPath $SourceRoot).Path
     $named = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($f in $ChangedFile) { [void]$named.Add((ConvertTo-PSMutationChangedPath -Path $f -SourceRoot $root -SandboxRoot $root)) }
+    $resolve = @{ SourceRoot = $root; SandboxRoot = $root; RepoRoot = Get-PSMutationRepositoryRoot -SourceRoot $root }
+    foreach ($f in $ChangedFile) {
+        foreach ($path in ConvertTo-PSMutationChangedPath -Path $f @resolve) { [void]$named.Add($path) }
+    }
     foreach ($key in $ChangedLine.Keys) {
-        if (-not $named.Contains((ConvertTo-PSMutationChangedPath -Path $key -SourceRoot $root -SandboxRoot $root))) {
+        if (-not $named.Overlaps([string[]]@(ConvertTo-PSMutationChangedPath -Path $key @resolve))) {
             return ("-ChangedLine names '{0}', which is not in -ChangedFile. Each key must name a file " +
                 '-ChangedFile names too: a key that matched no file would leave its lines out of the ' +
                 'run without a word. Add the file to -ChangedFile, or drop the key.') -f $key
@@ -946,10 +997,12 @@ function ConvertTo-PSMutationScopedChangedLine {
     )
     $byPath = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.HashSet[int]]]::new(
         [System.StringComparer]::OrdinalIgnoreCase)
+    $repo = Get-PSMutationRepositoryRoot -SourceRoot $SourceRoot
     foreach ($key in $ChangedLine.Keys) {
-        $path = ConvertTo-PSMutationChangedPath -Path $key -SourceRoot $SourceRoot -SandboxRoot $SandboxRoot
-        if (-not $byPath.ContainsKey($path)) { $byPath[$path] = [System.Collections.Generic.HashSet[int]]::new() }
-        foreach ($n in @($ChangedLine[$key])) { [void]$byPath[$path].Add([int]$n) }
+        foreach ($path in ConvertTo-PSMutationChangedPath -Path $key -SourceRoot $SourceRoot -SandboxRoot $SandboxRoot -RepoRoot $repo) {
+            if (-not $byPath.ContainsKey($path)) { $byPath[$path] = [System.Collections.Generic.HashSet[int]]::new() }
+            foreach ($n in @($ChangedLine[$key])) { [void]$byPath[$path].Add([int]$n) }
+        }
     }
     $scoped = @{}
     foreach ($m in $Mutate) {

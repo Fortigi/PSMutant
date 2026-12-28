@@ -44,6 +44,7 @@
 
 - A changed file with a special character in its name is no longer skipped.
 - A changed PowerShell file whose name arrives damaged stops the run.
+- A run on changed files now checks a package in a subfolder of the repository.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.1'
         }

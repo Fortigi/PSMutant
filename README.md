@@ -92,6 +92,20 @@ $worst = $configs | Invoke-PSMutation -Quiet | Sort-Object ExitCode -Descending 
 `-SourceRoot` from the same object's `FullName`, which would point the root at the config file —
 so that is refused by name rather than surfacing later as a puzzling sandbox error.
 
+To check only what a pull request changed, pass the same list to every package. git names files from
+the repository root, and each run picks out the files of its own package:
+
+```powershell
+$changed = git diff --name-only origin/main...HEAD
+Get-ChildItem ./packages -Directory |
+    Invoke-PSMutation -ConfigFile ./psmutant.config.json -ChangedFile $changed -Quiet |
+    Where-Object ExitCode -ne 0
+```
+
+A list made inside the package with `git diff --name-only --relative` works too. When a name fits both
+ways, such as `pkg/a.ps1` in a package `pkg` that has a folder `pkg` of its own, both files are checked.
+The keys of `-ChangedLine` are read the same way.
+
 ### Gating a pull request on what it changed
 
 ```powershell
@@ -117,8 +131,9 @@ list that *holds* files, none of which are in `mutate`, is a different situation
 documentation change, which passes and says so.
 
 **Leave git's `core.quotepath` on**, which is its default. Turned off, a console with another code
-page can damage a name such as `src/café.ps1`. A PowerShell name outside ASCII that arrives without
-git's escapes and matches no file is refused, because the file it stood for would go unchecked.
+page can damage a name such as `src/café.ps1`. A PowerShell name outside ASCII, or with a `?` in it,
+that arrives without git's escapes and matches no file is refused, because the file it stood for would
+go unchecked.
 
 The score is real — every mutant in those files was evaluated — but it is not the project's. So the
 report goes to `<report>.changed.json` and never the project's file, `mode` is `"Changed"`, and
