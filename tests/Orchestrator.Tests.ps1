@@ -969,6 +969,15 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         $r.Mode | Should-Be 'Changed'
     }
 
+    It 'mutates a file whose name git quoted, and records the name it has on disk' {
+        # Unread, the quoted name matches nothing and the run passes over the file. \141 is an a:
+        # escaped as git escapes a letter outside ASCII, which this file cannot hold.
+        $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
+            -ChangedFile @('"src/\141.ps1"') -Quiet
+        $r.Total | Should-Be 1
+        $r.ChangedFiles | Should-BeCollection @('src/a.ps1')
+    }
+
     It 'mutates everything when -ChangedFile is omitted' {
         # The other arm, so the scoping cannot pass by the fixture only ever producing one.
         $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet

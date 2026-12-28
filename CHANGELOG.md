@@ -1,3 +1,14 @@
+## [0.10.1] - 2026-12-28
+
+### For consumers
+
+**A changed file with a special character in its name is no longer skipped.** `git diff --name-only`
+quotes such a name: `src/café.ps1` arrives as `"src/caf\303\251.ps1"`. `-ChangedFile` matched that to no
+file in `mutate`, so the file was left out without a message, and a run whose only change was that
+file passed with no mutant. Such names are now read as git means them, in `-ChangedFile` and in the
+keys of `-ChangedLine`, and `changedFiles` in the report holds the real name. A gate on changed files
+can fail on a file it passed over before.
+
 ## [0.10.0] - 2026-12-28
 
 ### For consumers

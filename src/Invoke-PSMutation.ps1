@@ -185,6 +185,9 @@ function Get-PSMutationRunContext {
     # Never the project's file. This run measured part of the tree, and the convention
     # -RecheckFrom established is that a partial answer gets a path of its own.
     if ($null -ne $ChangedFile) { $reportPath = Get-PSMutationScopedReportPath -ReportPath $reportPath }
+    # As the files are named on disk, because a reader of the report looks them up there. A foreach
+    # over $null yields nothing, which the cast keeps as the $null a whole-tree run must record.
+    $changedNames = [string[]]$(foreach ($f in $ChangedFile) { ConvertFrom-PSMutationGitPath -Path $f })
     return @{
         Plan             = $t
         Baseline         = $baseline
@@ -214,7 +217,7 @@ function Get-PSMutationRunContext {
         MutationTestingReportPath = Get-PSMutationOptionalOutputPath -Cfg $Cfg -Key 'mutationTestingReportPath' -SourceRoot $SourceRoot -Scoped ($null -ne $ChangedFile)
         # $null on a whole-tree run, which is what the report writer keys its `mode` marker off
         # and what tells a reader the score covered everything in `mutate`.
-        ChangedFiles     = $ChangedFile
+        ChangedFiles     = $changedNames
         # The line filter the selection applied, sandbox path -> lines, and the same as the report
         # records it; both $null without -ChangedLine.
         ChangedLines     = $changedLines

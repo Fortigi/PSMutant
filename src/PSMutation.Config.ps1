@@ -766,6 +766,28 @@ function Select-PSMutationScopedMutateFile {
     return , $scoped
 }
 
+function ConvertFrom-PSMutationGitPath {
+    <#
+    .SYNOPSIS
+        A path as git printed it, back to the name on disk. One git did not quote is unchanged. Pure.
+    .DESCRIPTION
+        git quotes a name holding a double quote, a backslash, a control character or, unless
+        core.quotepath is off, anything outside ASCII, and writes the last as the octal value of each
+        UTF-8 byte: "src/caf\303\251.ps1". Left as it is, that matches no entry of `mutate`, which
+        reads as an ordinary documentation change -- a pass over a file nothing looked at.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([AllowEmptyString()] [string]$Path)
+    if ($Path -notmatch '^"(.*)"$') { return $Path }
+    # Only the escapes git writes, so a backslash in a Windows path that a caller quoted is left
+    # alone. A whole run of them at once, because one character can be several escaped bytes.
+    return $Matches[1] -creplace '(?:\\(?:[0-7]{3}|[abtnvfr"\\]))+', {
+        $bytes = [System.Text.Encoding]::GetEncoding('iso-8859-1').GetBytes([regex]::Unescape($_.Value))
+        [System.Text.Encoding]::UTF8.GetString($bytes)
+    }
+}
+
 function ConvertTo-PSMutationChangedPath {
     <#
     .SYNOPSIS
@@ -781,7 +803,8 @@ function ConvertTo-PSMutationChangedPath {
         [Parameter(Mandatory)] [string]$SourceRoot,
         [Parameter(Mandatory)] [string]$SandboxRoot
     )
-    return ConvertTo-PSMutationSandboxPath -Path (Join-Path $SourceRoot $Path) -RepoRoot $SourceRoot -SandboxRoot $SandboxRoot
+    $name = ConvertFrom-PSMutationGitPath -Path $Path
+    return ConvertTo-PSMutationSandboxPath -Path (Join-Path $SourceRoot $name) -RepoRoot $SourceRoot -SandboxRoot $SandboxRoot
 }
 
 function Get-PSMutationChangedLineFault {
