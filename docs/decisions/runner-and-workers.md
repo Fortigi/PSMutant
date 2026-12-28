@@ -63,13 +63,26 @@ Four things about it are easy to undo:
 different places: each worker has its own sandbox copy and its own runspace or process. A
 suite green in the first and red in the second scores every mutant Killed. So before the loop, each
 distinct covering suite runs once unmutated in every worker -- through `Get-PSMutationSuiteShell`, the
-same shell preparation a mutant uses, so the two cannot drift. Three things about it:
+same shell preparation a mutant uses, so the two cannot drift. Then each suite runs once more, in one
+worker. Six things about it:
 
 - **It is called BEFORE the loop, by both callers, not from inside it.** A throw inside the loop is an
   interruption to `Invoke-PSMutationRun`, which writes a partial report saying "Interrupted after 0 of
   N" -- the wrong account of a run that was refused.
 - **Every worker, not one.** Each has its own sandbox copy, and a suite red in one copy kills that
   worker's mutants only. The workers check in parallel, so it costs one pass, not one per worker.
+- **Every suite runs again, after all of them have run** (#357). In one pass a suite only meets what
+  the suites BEFORE it left behind. A suite listed last that sets an environment variable broke an
+  earlier one unseen, and all 4 mutants of that one were scored Killed where no test caught any. The
+  same goes for a suite that breaks its own next run. By the second pass every worker has run every
+  suite, so one worker per suite is enough: the cost is one pass divided by the workers. It is not a
+  proof for every order: state that a third suite happens to clear again can still pass.
+- **All workers are made ready before the first one starts.** A process takes about a second to come up.
+  Started one by one, 8 copies of a suite that holds a fixed port for 2 seconds did not always meet, and
+  one run passed the check and counted 3 of 4 mutants Killed.
+- **A pass in only TWO workers was tried and declined** (#336, #337). It missed the case above, and with a
+  second pass it saves time only well above 4 workers. The times it measures are too short as well: with
+  8 workers on 4 cores the slowest mutant took 10 times the shortest suite, and the limit allows 4.
 - **The baseline runs in a runspace of its own, never through `Invoke-Pester` in this module** (#322).
   Pester runs a suite in its CALLER'S session state, and called from here that is PSMutant's: a
   consumer's `Mock Write-Host -ModuleName $null` captured nothing, and a parameter filter reading an

@@ -28,6 +28,19 @@ from 0.8.0 to 0.9.2, a surviving mutant could count as killed, and `-MergeIntoBa
 `killersFirst`. Both options refuse a report made with it on, or one that does not say, unless the run
 has it on too. No report from before 0.10.1 says it, so run the full set once.
 
+**A test file that leaves something behind now stops the run, also when it comes last.** Before the first
+mutant, PSMutant runs your covering tests unmutated where the mutants run, and refuses the run if they
+fail there. A test file that sets an environment variable or a global variable and never clears it was
+only noticed when a test it breaks came after it. Listed last, or breaking only its own next run, it
+passed, and every mutant of the broken tests was counted as killed: 4 of 4 in an example where no test
+caught any. Each covering suite now runs once more after all the others, spread over the workers, so
+the check takes a little longer. A run that this now refuses may have counted wrong kills before:
+clean up in `AfterAll`, or in `AfterEach`.
+
+**Two workers that need the same port or file are noticed more reliably.** The workers now start that check
+at the same moment. Started one by one, copies of a short test file could run one after another and
+never meet, and the clash then showed up as killed mutants.
+
 ## [0.10.0] - 2026-12-28
 
 ### For consumers

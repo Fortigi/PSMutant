@@ -2461,3 +2461,45 @@ Describe 'V' {
         { Invoke-PSMutation @run -ResumeFrom $partial } | Should-Throw -ExceptionMessage 'Cannot resume from*made with killersFirst on*'
     }
 }
+
+Describe 'a test file listed last that leaves state behind for an earlier one' {
+    # The leaking file runs AFTER the one it breaks, so one pass over the suites is green, and every
+    # mutant of the broken one would then be Killed although its tests catch nothing.
+    BeforeAll {
+        $script:lproj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-leak-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $script:lproj 'src'), (Join-Path $script:lproj 'tests') -Force | Out-Null
+        'function Get-First { param($n) return ($n -gt 5) }' | Set-Content (Join-Path $script:lproj 'src/first.ps1') -Encoding utf8
+        'function Get-Last { param($n) return ($n -gt 5) }' | Set-Content (Join-Path $script:lproj 'src/last.ps1') -Encoding utf8
+        @'
+BeforeAll { . "$PSScriptRoot/../src/first.ps1" }
+Describe 'first' { It 'needs a clean session' { $null = Get-First 9; $global:PSMutE2ELeak | Should -BeNullOrEmpty } }
+'@ | Set-Content (Join-Path $script:lproj 'tests/first.Tests.ps1') -Encoding utf8
+        @{
+            mutate = @('src/first.ps1', 'src/last.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'
+            tests = @{ 'src/first.ps1' = @('tests/first.Tests.ps1'); 'src/last.ps1' = @('tests/last.Tests.ps1') }
+        } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $script:lproj 'c.json') -Encoding utf8
+        function WriteLastSuite {
+            param([string]$Teardown)
+            @"
+BeforeAll { . "`$PSScriptRoot/../src/last.ps1"; `$global:PSMutE2ELeak = 'set' }
+AfterAll { $Teardown }
+Describe 'last' { It 'runs' { `$null = Get-Last 9 } }
+"@ | Set-Content (Join-Path $script:lproj 'tests/last.Tests.ps1') -Encoding utf8
+        }
+    }
+
+    AfterAll { Remove-Item -LiteralPath $script:lproj -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'refuses the run and names the test it broke' {
+        WriteLastSuite -Teardown ''
+        { Invoke-PSMutation -ConfigFile (Join-Path $script:lproj 'c.json') -SourceRoot $script:lproj -Quiet } |
+            Should-Throw -ExceptionMessage 'The covering suite passed in a worker but fails when it runs again*tests/first.Tests.ps1 in worker 0. Failed: first.needs a clean session*'
+    }
+
+    It 'runs, and counts no kill, once that file cleans up after itself' {
+        WriteLastSuite -Teardown 'Remove-Variable -Name PSMutE2ELeak -Scope Global'
+        $r = Invoke-PSMutation -ConfigFile (Join-Path $script:lproj 'c.json') -SourceRoot $script:lproj -Quiet
+        $r.Total | Should-Be 2
+        $r.Killed | Should-Be 0
+    }
+}

@@ -715,6 +715,11 @@ one taken, so the contention is already in it. Multiplied again, a hung mutant o
 workers waited 128 times its suite. The report's `durations.perMutantTimeoutSeconds` is the
 largest deadline any mutant got.
 
+**Tests must clean up after themselves.** After that pass, each covering suite runs once more, in one
+worker. A suite that fails then stops the run: some test file, perhaps the suite itself, left
+something behind, such as an environment variable, a global variable or a file. The same worker runs
+many mutants, so every mutant of that suite would otherwise be scored as killed.
+
 ## Operators
 
 | Name | Mutation |

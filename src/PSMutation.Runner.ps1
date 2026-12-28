@@ -2191,6 +2191,9 @@ function Get-PSMutationWorkerGreenFault {
         $null when the suite passed there. Otherwise the refusal, naming the suite and the worker,
         because "the suite is not green" is false in the session the user is looking at -- the
         baseline just said it was -- and the reader needs to know where else it was run.
+
+        -Again is for the run after every other suite. The suite has passed in a worker by then, so
+        the sandbox is not the cause, and saying so would send the reader to the wrong place.
     .OUTPUTS
         [string] the refusal, or $null.
     #>
@@ -2200,7 +2203,8 @@ function Get-PSMutationWorkerGreenFault {
         [Parameter(Mandatory)] $Run,
         [Parameter(Mandatory)] [string[]]$Suite,
         [Parameter(Mandatory)] [int]$WorkerId,
-        [Parameter(Mandatory)] [int]$TimeoutSeconds
+        [Parameter(Mandatory)] [int]$TimeoutSeconds,
+        [switch]$Again
     )
     $where = "$($Suite -join ', ') in worker $WorkerId"
     # Before the pass, so a suite that runs nothing is refused rather than waved through: every
@@ -2231,6 +2235,12 @@ function Get-PSMutationWorkerGreenFault {
     # An error that ends its own sentence keeps one full stop, not two.
     if ($outside.Count -gt 0) { $failed = " No test failed, but Pester reported: $((Join-PSMutationCappedList -Item $outside).TrimEnd('.'))." }
     if ($named.Count -gt 0) { $failed = " Failed: $((Join-PSMutationCappedList -Item $named).TrimEnd('.')).$(Get-PSMutationSetupReason -Run $Run)" }
+    if ($Again) {
+        return ("The covering suite passed in a worker but fails when it runs again after the other covering suites, as it does between mutants: $where.$failed " +
+            'Either a test file leaves something behind, such as an environment variable, a global variable or a file -- this suite itself or another one -- ' +
+            'or two suites need the same port or file at the same moment. ' +
+            'Every mutant it covers would be scored Killed by that failure rather than by a test.')
+    }
     return ("The covering suite passed the baseline but fails in a worker, which is where every mutant runs: $where.$failed " +
         'Both are clean runspaces, so it depends on something that differs between them -- most often the sandbox: ' +
         'a worker runs its own copy, so an absolute path into another copy, or a port or file another worker holds, ' +
@@ -2269,11 +2279,11 @@ function Join-PSMutationCappedList {
     return "$(@($Item | Select-Object -First 10) -join '; ')$more"
 }
 
-function Start-PSMutationGreenJob {
-    # One worker's unmutated run of one suite, started and not waited for. Its own function so the
-    # check's loop stays under the cognitive ceiling this repo gates itself on.
+function New-PSMutationGreenJob {
+    # One worker's unmutated run of one suite, ready to start: its process is up and Pester is
+    # loaded. Not started here, so that Invoke-PSMutationGreenRound can start all workers together.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
-        Justification = 'Starts an in-process pipeline on an unmutated suite; nothing is written.')]
+        Justification = 'Prepares a pipeline on an unmutated suite; nothing is written.')]
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param(
@@ -2292,7 +2302,7 @@ function Start-PSMutationGreenJob {
     # Every failing test is wanted here, not the first: this is a refusal the reader has to act
     # on, and it is paid once per run rather than once per mutant.
     $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $tests -SandboxRoot $WorkerRoot -RecordAllKillers -Process:$Process
-    return [pscustomobject]@{ WorkerId = $WorkerId; Shell = $ps; Async = $ps.BeginInvoke() }
+    return [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $ps; Async = $null }
 }
 
 function Wait-PSMutationGreenJob {
@@ -2312,6 +2322,46 @@ function Wait-PSMutationGreenJob {
     }
 }
 
+function Invoke-PSMutationGreenRound {
+    <#
+    .SYNOPSIS
+        Run one unmutated suite in each worker, all at the same moment: the first fault, or $null.
+    .DESCRIPTION
+        Every worker is made ready before the first one starts. A worker process takes about a
+        second to come up, so workers started one by one run a short suite one after another, and
+        two copies that need the same port never meet.
+
+        Every job is collected before the fault is handed back, so no runspace is left mid-run when
+        the refusal unwinds the run.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        # One suite per worker: the first is for worker 0. It may name fewer suites than workers.
+        [Parameter(Mandatory)] [object[]]$Suite,
+        [Parameter(Mandatory)] [string[]]$Root,
+        [Parameter(Mandatory)] [string]$SandboxRoot,
+        [Parameter(Mandatory)] [int]$TimeoutSeconds,
+        [switch]$Again
+    )
+    $w = 0
+    $jobs = @(foreach ($s in $Suite) {
+            New-PSMutationGreenJob -Suite $s -WorkerId $w -WorkerRoot $Root[$w] -SandboxRoot $SandboxRoot -Process:($Root.Count -gt 1)
+            $w++
+        })
+    foreach ($job in $jobs) { $job.Async = $job.Shell.BeginInvoke() }
+    $faults = foreach ($job in $jobs) {
+        $run = Wait-PSMutationGreenJob -Job $job -TimeoutSeconds $TimeoutSeconds
+        # Named as the report names files, relative to the source root: the sandbox is a temp
+        # directory the reader has never seen, and which copy a worker ran the worker number says.
+        $shown = [string[]]@(foreach ($path in $job.Suite) { ConvertFrom-PSMutationSandboxPath -Path $path -SandboxRoot $SandboxRoot })
+        Get-PSMutationWorkerGreenFault -Run $run -Suite $shown -WorkerId $job.WorkerId -TimeoutSeconds $TimeoutSeconds -Again:$Again
+    }
+    # A passing job yields $null, which a foreach statement still collects -- so the first
+    # FAULT is asked for, not the first element.
+    return @($faults | Where-Object { $_ })[0]
+}
+
 function Assert-PSMutationWorkerGreen {
     <#
     .SYNOPSIS
@@ -2329,8 +2379,11 @@ function Assert-PSMutationWorkerGreen {
         suite red in one copy would kill that worker's mutants only. The workers run in parallel,
         so the cost is about one pass over the covering suites -- not one per worker.
 
-        Every job is collected before any fault is raised, so no runspace is left mid-run when the
-        refusal unwinds the run.
+        Then every suite runs ONCE MORE, in one worker each, side by side. In the first pass a
+        suite only meets what the suites before it left behind, so one that breaks an EARLIER
+        suite, or its own next run, passes there -- and every mutant after it is tested in a spoiled
+        worker. By the second pass each worker has run every suite, so one worker per suite is
+        enough. Its times are not read: a deadline comes from a suite running in every worker.
 
         Called by the two callers of Invoke-PSMutationLoop, just before it, rather than from inside
         it. A throw inside the loop is an interruption to its callers, which write a partial report
@@ -2348,27 +2401,23 @@ function Assert-PSMutationWorkerGreen {
         [AllowEmptyCollection()] [string[]]$WorkerSandbox = @()
     )
     $roots = [string[]]@(@($SandboxRoot) + @($WorkerSandbox))
+    $round = @{ Root = $roots; SandboxRoot = $SandboxRoot; TimeoutSeconds = $TimeoutSeconds }
+    $suites = Get-PSMutationSuiteGroup -Candidates $Candidates -TestsByFile $TestsByFile -AllTests $AllTests
     $bySuite = @{}
-    foreach ($suite in (Get-PSMutationSuiteGroup -Candidates $Candidates -TestsByFile $TestsByFile -AllTests $AllTests)) {
-        # Timed across ALL workers, so it is the slowest copy's time: the run waits for each job
-        # in turn, and the clock stops after the last. Measured under the same parallel load the
-        # mutants will run under, which is what makes it the right basis for their deadlines.
+    foreach ($suite in $suites) {
+        # Timed across ALL workers, so it is the slowest copy's time: the clock stops after the last
+        # job. Measured under the same parallel load the mutants will run under, which is what makes
+        # it the right basis for their deadlines.
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
-        $jobs = @(for ($w = 0; $w -lt $roots.Count; $w++) {
-                Start-PSMutationGreenJob -Suite $suite -WorkerId $w -WorkerRoot $roots[$w] -SandboxRoot $SandboxRoot -Process:($roots.Count -gt 1)
-            })
-        # Named as the report names files, relative to the source root: the sandbox is a temp
-        # directory the reader has never seen, and which copy a worker ran the worker number says.
-        $shown = [string[]]@($suite | ForEach-Object { ConvertFrom-PSMutationSandboxPath -Path $_ -SandboxRoot $SandboxRoot })
-        $faults = foreach ($job in $jobs) {
-            $run = Wait-PSMutationGreenJob -Job $job -TimeoutSeconds $TimeoutSeconds
-            Get-PSMutationWorkerGreenFault -Run $run -Suite $shown -WorkerId $job.WorkerId -TimeoutSeconds $TimeoutSeconds
-        }
-        # A passing job yields $null, which a foreach statement still collects -- so the first
-        # FAULT is asked for, not the first element.
-        $first = @($faults | Where-Object { $_ })[0]
-        if ($first) { throw $first }
+        $fault = Invoke-PSMutationGreenRound @round -Suite @(foreach ($r in $roots) { , $suite })
+        if ($fault) { throw $fault }
         $bySuite[$suite -join "`n"] = $clock.Elapsed.TotalSeconds
+    }
+    # Slowest first, so suites of about the same length share a round and few workers wait.
+    $again = @($suites | Sort-Object -Property { $bySuite[$_ -join "`n"] } -Descending)
+    for ($i = 0; $i -lt $again.Count; $i += $roots.Count) {
+        $fault = Invoke-PSMutationGreenRound @round -Again -Suite @($again | Select-Object -Skip $i -First $roots.Count)
+        if ($fault) { throw $fault }
     }
     return Get-PSMutationFileSecond -Candidates $Candidates -TestsByFile $TestsByFile -AllTests $AllTests -SuiteSeconds $bySuite
 }
