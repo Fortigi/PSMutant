@@ -200,7 +200,7 @@
         },
         "uniqueItems": true
       },
-      "description": "Optional, and only on a scoped run given -ChangedLine. Each mutated file that was limited to its changed lines, named as the config names it, with those line numbers in ascending order. A mutant was evaluated when one of them lies between its first and last line. A file of the scope without an entry was mutated whole; an empty list means no line of the file was left to mutate."
+      "description": "Optional, and only on a scoped run given -ChangedLine. Each mutated file that was limited to its changed lines, named as a mutant's File is, with those line numbers in ascending order. A mutant was evaluated when one of them lies between its first and last line. A file of the scope without an entry was mutated whole; an empty list means no line of the file was left to mutate."
     },
     "skippedAsUnchanged": {
       "type": "integer",

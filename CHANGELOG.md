@@ -4,20 +4,17 @@
 
 **A worker process that ends, does not answer, or starts without a debugger no longer stops the run.** With
 `workers` above one, three events stopped a run with "Interrupted after N of M mutant(s)" and no
-score, at random. After a worker process ended, under a mutant or by a timeout, the mutated file
-was written back at once. On Windows another process can still hold that file for a moment, such
-as a child process of the tests or a virus scanner, and the write then failed with "The process
-cannot access the file ... because it is being used by another process". PSMutant now waits for
-the file, up to thirty seconds, and stops the run only when the file stays held. And a new worker
-process could open its runspace without a debugger, which threw "You cannot call a method on a
-null-valued expression". PowerShell makes that debugger once, when the runspace opens, from data
-that the worker sends; on a busy machine the data can arrive just after the runspace opened, and
-a worker that ends during its start sends none. A new worker could also end, or give no answer for a
-minute, before its runspace opened, which threw "An error has occurred which PowerShell cannot
-handle. A remote session might have ended". PSMutant now starts another process, up to three
-times, also when the first one lives on, and writes a warning for each with the exit code and the
-error output of the process that ended. No mutant runs before its worker is ready, so such a start
-gives no mutant a verdict.
+score, at random. After a worker process ended, the mutated file was written back at once. On Windows
+another process, such as a child of the tests or a virus scanner, can still hold that file, and the
+write failed with "The process cannot access the file ... because it is being used by another
+process". PSMutant now waits for the file, up to thirty seconds, and stops the run only when it stays
+held. A new worker could also open its runspace without a debugger on a busy machine, which threw
+"You cannot call a method on a null-valued expression", or end or give no answer for a minute before
+its runspace opened, which threw "An error has occurred which PowerShell cannot handle. A remote
+session might have ended". PSMutant now starts another process, up to three times, also when the
+first one lives on, and writes a warning for each with the exit code and the error output of the
+process that ended. No mutant runs before its worker is ready, so such a start gives no mutant a
+verdict.
 
 **On Linux, a damaged PowerShell startup cache no longer stops a run with workers.** PowerShell keeps
 a startup profile in the user's cache folder, and every new process reads it and writes it again.
@@ -30,10 +27,8 @@ takes a few hundredths of a second longer to start.
 
 **The report says where each uncovered mutant is.** A full report counted the mutants the
 covered-lines filter removed as `skippedAsUncovered` and named only the files that lost all of
-them. It now also lists them in `uncoveredMutants`, one row each with the `Id`, `Function`, `File`,
-`Line`, `Operator` and `Description` of a mutant row and no `Status`, so a consumer can name the
-lines no covering test executes. The field is optional in the report schema, so `schemaVersion`
-stays 3.
+them. It now also lists them in `uncoveredMutants`, one row each with the fields of a mutant row up
+to its `Status`. The field is optional in the report schema, so `schemaVersion` stays 3.
 
 **`testsWithoutKills` no longer lists test files that killed mutants.** With `recordAllKillers`, the
 report compared the paths of the test files with the names of the tests in `KilledBy`. The two never
@@ -95,8 +90,7 @@ failed block or test file, such as `Add-One: The process cannot access the file 
 because it is being used by another process.`
 
 **A suite that fails only in a worker gives the error of each failed test.** The refusal named the
-failed tests without their errors, which the baseline refusal gives. Such a failure does not occur
-when the file runs alone, so a run that failed in this way once did not show its cause. Each name
+failed tests without their errors, and running the file alone does not show such a failure. Each name
 now has the first line of the test's error after it, as in the baseline refusal:
 `Failed: Add-One.adds -- Expected 2, but got 3.` When a `BeforeAll` failed, its tests carry no error,
 and the refusal gives the one Pester kept on the block or the test file.
@@ -129,6 +123,12 @@ fixed; a declaration that matches no mutant at all still fails the run. The same
 baseline but no longer survives", and the run failed with `SurvivorBaseline`, although nothing had
 evaluated those mutants. Such an entry is now judged only when the run mutated its file. An accepted
 survivor that the run killed still fails it, and so does an entry whose file has left `mutate`.
+
+**A `mutate` path may be written as `./src/a.ps1` or `src\a.ps1` everywhere.** Results name that file
+`src/a.ps1`, and some checks compared that with the config's spelling. With a `survivorBaseline`,
+every run failed with "no longer in mutate". A declaration in such a file's code was called stale,
+and a `-ChangedFile` run missed stale declarations about it. The one spelling is now used throughout;
+a declaration in the config still has to use it.
 
 ## [0.9.3] - 2026-11-09
 

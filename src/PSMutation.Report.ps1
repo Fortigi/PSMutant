@@ -271,7 +271,7 @@ function Invoke-PSMutationSurvivorBaseline {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         $Equivalents,
-        # The files this run mutated, as the config spells them; $null for everything in `mutate`.
+        # The files this run mutated, as the mutant rows name them; $null for everything in `mutate`.
         [string[]]$InScopeFile = $null,
         # The mutants a -ChangedLine run took out without evaluating them, as result rows.
         [AllowEmptyCollection()] [object[]]$Unexamined = @(),
@@ -326,7 +326,7 @@ function Get-PSMutationSurvivorBaselineFault {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         # The equivalence declarations, so an entry that is BOTH can be refused.
         $Equivalents,
-        # The files this run mutated, as the config spells them, or $null for a run over everything
+        # The files this run mutated, as the mutant rows name them, or $null for a run over everything
         # in `mutate`. An EMPTY list is a scoped run that found no file to mutate.
         [string[]]$InScopeFile = $null,
         # Mutants that exist but were not evaluated, as result rows: the ones -ChangedLine took out.
@@ -355,7 +355,10 @@ function Get-PSMutationSurvivorBaselineFault {
     # string, which is never in the mutate list, so a clean run reported a scope-shrink fault.
     $accepted = [System.Collections.Generic.HashSet[string]]::new(
         [string[]]@($Baseline.PSObject.Properties.Name | Where-Object { $_ }))
-    $mutating = [System.Collections.Generic.HashSet[string]]::new([string[]]@($MutateFiles))
+    # Without case, as Test-PSMutationFileInScope compares: an entry the one check takes for a
+    # dropped file and the other for a mutated one gets the wrong message.
+    $mutating = [System.Collections.Generic.HashSet[string]]::new([string[]]@($MutateFiles),
+        [System.StringComparer]::OrdinalIgnoreCase)
 
     # Keyed by the SAME builder equivalence declarations use, so an entry survives a line moving.
     # Get-PSMutationEquivalentKey returns the function-keyed form first and the line-keyed form
@@ -1047,7 +1050,7 @@ function Write-PSMutationReport {
         # $null when -ChangedLine was not given. A file of the scope without an entry was mutated
         # whole, so a reader needs the map to know which files are only partly behind the score.
         [System.Collections.IDictionary]$ChangedLines = $null,
-        # The subset of `mutate` this run covered, as the config spells them; $null on a
+        # The subset of `mutate` this run covered, as the mutant rows name them; $null on a
         # whole-tree run. Read only to scope equivalence declarations.
         [string[]]$InScopeFile = $null,
         # The mutants a -ChangedLine run took out without evaluating them, as result rows without
@@ -1245,8 +1248,8 @@ function Write-PSMutationPartialReport {
 function Get-PSMutationDeclarationFile {
     # The file an equivalence declaration is about, from its key. Pure.
     #
-    # Keys are `file:function:description` or `file:line:description`, written in the config in
-    # the same spelling as `mutate`, so the file is everything before the first colon.
+    # Keys are `file:function:description` or `file:line:description`, with the file as the mutant
+    # rows name it: relative to the source root, with `/`. It is everything before the first colon.
     #
     # Only used to decide whether a declaration is IN SCOPE for a run, which is why a key it
     # cannot parse yields the whole string: that then matches no scoped file and is left to the
@@ -1282,7 +1285,7 @@ function Get-PSMutationDeclarationCoverageFault {
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results,
         $Equivalents,
-        # The files this run actually mutated, as the config spells them, or $null for a run over
+        # The files this run actually mutated, as the mutant rows name them, or $null for a run over
         # everything in `mutate`.
         [string[]]$InScopeFile = $null,
         # Mutants that exist but were not evaluated, as result rows: the ones -ChangedLine took out.
