@@ -858,6 +858,92 @@ Describe 'Get-PSMutantGatePlan' {
     }
 }
 
+Describe 'Get-PSMutantUngatedJobFault' {
+    BeforeAll {
+        # `on:` holds an indented key before the jobs and a comment sits at column 0 between them:
+        # read as a job, the first is a false alarm; read as the end of the jobs, the second hides one.
+        function script:JobList {
+            param([string]$Needs)
+            return @('on:', '  push:', 'jobs:', '  gates:', '    runs-on: x', '# a note', '  mutation:', '    runs-on: x',
+                '  test:', "    needs: $Needs", '    runs-on: x')
+        }
+    }
+
+    It 'accepts an aggregate that waits for every other job' {
+        @(Get-PSMutantUngatedJobFault -Line (JobList '[gates, mutation]')) -join ' ' | Should-Be ''
+    }
+
+    It 'names the job that can fail unseen, and only that one' {
+        # The single-value spelling too, because that is what a workflow with one job has.
+        foreach ($n in 'gates', '[gates]') {
+            $f = @(Get-PSMutantUngatedJobFault -Line (JobList $n))
+            $f.Count | Should-Be 1
+            $f[0] | Should-BeLikeString "*does not wait for the job 'mutation'*"
+        }
+    }
+
+    It 'refuses a workflow without the aggregate, or with nothing beside it' {
+        @(Get-PSMutantUngatedJobFault -Line @('jobs:', '  gates:', '    runs-on: x')) -join ' ' |
+            Should-BeLikeString "*No job named 'test'*"
+        @(Get-PSMutantUngatedJobFault -Line @('jobs:', '  test:', '    runs-on: x')) -join ' ' |
+            Should-BeLikeString '*is the only job*'
+    }
+
+    It 'holds for ci.yml as shipped' {
+        $ci = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'
+        @(Get-PSMutantUngatedJobFault -Line @(Get-Content -LiteralPath $ci)) -join "`n" | Should-Be ''
+    }
+}
+
+Describe 'Get-PSMutantSwallowedFailureFault' {
+    BeforeAll {
+        # The real workflow, so each case is one edit away from what ships.
+        $script:ciLine = @(Get-Content -LiteralPath (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'))
+        # Losing main's report only means that every mutant is evaluated.
+        $script:mayFail = @("Main's self-mutation report, for reuse")
+        function script:EditedFault {
+            param([string]$After, [string]$Add, [string]$Drop)
+            $out = @(foreach ($l in $script:ciLine) {
+                    if (-not $Drop -or $l -ne $Drop) { $l }
+                    if ($After -and $l -eq $After) { $Add }
+                })
+            $out.Count | Should-NotBe $script:ciLine.Count -Because 'the edit must have changed the file'
+            return @(Get-PSMutantSwallowedFailureFault -Line $out -MayFail $script:mayFail)
+        }
+    }
+
+    It 'holds for ci.yml as shipped' {
+        @(Get-PSMutantSwallowedFailureFault -Line $script:ciLine -MayFail $script:mayFail) -join "`n" | Should-Be ''
+    }
+
+    It 'names a step that may fail once nothing allows it' {
+        # Without this the case above could pass because no step was ever read.
+        $f = @(Get-PSMutantSwallowedFailureFault -Line $script:ciLine)
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The step 'Main's self-mutation report, for reuse' in the job 'mutation'*"
+    }
+
+    It 'catches continue-on-error on the mutation job' {
+        $f = @(EditedFault -After '  mutation:' -Add '    continue-on-error: true')
+        $f -join ' ' | Should-BeLikeString "The job 'mutation' has continue-on-error*"
+    }
+
+    It 'catches continue-on-error on the mutation step, which follows an allowed one' {
+        $f = @(EditedFault -After '      - name: Mutation test PSMutant against itself (gated)' -Add '        continue-on-error: true')
+        $f -join ' ' | Should-BeLikeString "The step 'Mutation test PSMutant against itself (gated)'*"
+    }
+
+    It 'catches an unnamed step, which has no name to allow' {
+        $f = @(EditedFault -After '          Write-Output "Reusing verdicts from main''s run $run where a file''s key is unchanged."' -Add '      - continue-on-error: true')
+        $f -join ' ' | Should-BeLikeString "The step '' in the job 'mutation'*"
+    }
+
+    It 'catches an aggregate that a failed job would skip' {
+        $f = @(EditedFault -Drop '    if: always()')
+        $f -join ' ' | Should-BeLikeString "'test' has no 'if: always()'*"
+    }
+}
+
 Describe 'the README tells a contributor to run the gates CI runs' {
     BeforeAll {
         $script:repoRoot = Split-Path -Parent $PSScriptRoot

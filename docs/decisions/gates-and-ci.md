@@ -2,7 +2,8 @@
 
 ## Gates
 
-CI (`.github/workflows/ci.yml`) runs, in order:
+CI (`.github/workflows/ci.yml`) runs these. Self-mutation is a job of its own, `mutation`; the rest are
+the job `gates`, in this order:
 
 | Gate | What it is |
 |---|---|
@@ -228,6 +229,23 @@ be withdrawn — and runs, in order:
 
   Writing it hit the sibling trap immediately: `Get-PropertyPipeline` comma-wraps its result, and
   PIPING that wrapper hands the whole array through as one element. The caller assigns.
+
+- **Self-mutation runs beside the other gates, and `test` is the one check that sums them up.** One
+  after the other on Linux, main took 46 minutes, 34 of them mutation. Neither half needs anything the
+  other produces, so they are two jobs and the slower one sets the time. The cost is that the mutation
+  run also starts when a cheap gate is about to fail.
+
+  - **The branch ruleset and `publish.yml` read `test` and nothing else.** A job missing from its
+    `needs` can fail while the merge and the release go through, with a valid workflow and a green
+    check. `Get-PSMutantUngatedJobFault` fails the suite for that.
+  - **Two more edits would hide a failure, and `Get-PSMutantSwallowedFailureFault` refuses both:**
+    `continue-on-error` on a job or step, and `test` without `if: always()`. Without the latter a
+    failed job skips `test`, and GitHub accepts a skipped required check as passed. Only the download
+    of main's report may fail, because losing it means every mutant is evaluated.
+  - **Only `success` counts.** The mutation job therefore always runs and skips its STEPS by the plan.
+    Skipped as a job, a planned skip would look the same as a run that never happened.
+  - **The setup steps are YAML anchors in `gates` and aliases in `mutation`,** so the two jobs cannot
+    install different versions.
 
 - **A pull request pays only for the expensive gates its change can reach.** `Get-PSMutantGatePlan`
   in `GateDecisions.ps1` decides, from the files a PR changed, whether self-mutation and the
