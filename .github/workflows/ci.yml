@@ -313,7 +313,7 @@ jobs:
   # whole workflow, so doubling it buys the least of anything here.
   #
   # Divided over several machines, because one takes 48 to 68 minutes. tools/MutationParts.ps1 says
-  # which part mutates what, and makes sure every line is in one. All parts together are the gate:
+  # which part mutates what, and makes sure every file is in one. All parts together are the gate:
   # `test` below sees one result for the whole matrix, and it is success only when every part is.
   mutation:
     strategy:
@@ -322,7 +322,7 @@ jobs:
       matrix:
         # The names from Get-PSMutantMutationPart. tests/MutationParts.Tests.ps1 fails when the two
         # lists differ, and each part refuses to run when their lengths do.
-        part: [runner-1, runner-2, runner-3, report-config-operators, other-files]
+        part: [runner, preparation, pester, report-config-operators, other-files]
     runs-on: ubuntu-latest
     # The module bounds each mutant with its own timeout, but nothing else bounds the job, and a
     # wedged runner would sit on the 6-hour default. A part is about a fifth of a run that took up
@@ -343,9 +343,6 @@ jobs:
       # plan says when that is safe (Get-PSMutantReusePlan). Anything else -- no such run, an
       # expired artifact, a version the report was not written by -- and PSMutant evaluates every
       # mutant and says why, so a failure here costs time and never a verdict.
-      #
-      # Only the parts that mutate whole files reuse anything. A slice's report does not hold every
-      # mutant of its file, so PSMutant does not take verdicts from it.
       - name: Main's self-mutation report, for reuse
         if: steps.plan.outputs.selfmutation != 'false' && steps.plan.outputs.reuse == 'true'
         continue-on-error: true
@@ -354,13 +351,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PART: ${{ matrix.part }}
         run: |
-          if ($env:PART -like 'runner-*') { Write-Output 'A slice of a file reuses nothing.'; return }
           $run = gh run list --repo $env:GITHUB_REPOSITORY --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId'
           if (-not $run) { Write-Output 'No green push run on main to reuse verdicts from.'; return }
           gh run download $run --repo $env:GITHUB_REPOSITORY --name "self-mutation-report-$env:PART" --dir reports
           Write-Output "Reusing verdicts from main's run $run where a file's key is unchanged."
 
-      # The parts that mutate whole files run with -Incremental, always, and it means two things.
+      # Every part runs with -Incremental, always, and it means two things.
       # Without a previous report -- a push to main, or a pull request the plan does not let reuse --
       # a part evaluates every mutant and records each file's key, which the next pull request
       # reuses. With main's report in place, it evaluates only files whose key changed.

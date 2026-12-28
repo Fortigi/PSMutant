@@ -1385,15 +1385,6 @@ function Get-PSMutantSelfMutationFault {
     return $null
 }
 
-function Get-PSMutantPartDeclarationFault {
-    # Why a part's equivalence declarations fail the gate, or $null. Pure.
-    [OutputType([string])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Fault)
-    if ($Fault.Count -eq 0) { return $null }
-    return "Equivalence declarations do not each describe one mutant of the whole file: $($Fault -join '; '). Fix or delete them; one part alone would not have noticed."
-}
-
 function Get-PSMutantUncoveredMutantFault {
     <#
     .SYNOPSIS
@@ -1408,7 +1399,7 @@ function Get-PSMutantUncoveredMutantFault {
     param(
         # The report's uncoveredMutants.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Uncovered,
-        # The ones no test could reach, from Get-PSMutantWholeFileFact.
+        # The ones no test could reach, from Get-PSMutantUnreachableMutant.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Unreachable
     )
     $allowed = [string[]]@(foreach ($u in $Unreachable) { "$($u.File):$($u.Id)" })
