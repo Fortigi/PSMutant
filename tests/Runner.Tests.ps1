@@ -1114,10 +1114,31 @@ Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
         $none = Join-Path $dir 'none'
         # The error stream too: a path that is not there is Pester's to report, and is not looked into here.
         $got = @(Get-PSMutationBaselineTestFile -Path $dir, $one, $none, 'gone.Tests.ps1', 'gone.Tests.ps1' 2>&1)
-        $got -join '|' | Should-Be (@($one, (Join-Path (Join-Path $dir 'sub') 'two.Tests.ps1'), $none, 'gone.Tests.ps1') -join '|')
+        $got -join '|' | Should-Be (@($one, (Join-Path (Join-Path $dir 'sub') 'two.Tests.ps1'), 'gone.Tests.ps1') -join '|')
+        # Nothing to run at all: the folder stays, and Pester says that it holds no test file.
+        @(Get-PSMutationBaselineTestFile -Path $none) -join '|' | Should-Be $none
         Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
         Invoke-PSMutationBaseline -TestPath $dir -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
         Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 2
+    }
+
+    It 'keeps a folder with a hidden test file whole' {
+        # Pester runs a hidden file as part of its folder and refuses to open it by its own path.
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        foreach ($n in 'one.Tests.ps1', '.two.Tests.ps1') { Set-Content -LiteralPath (Join-Path $dir $n) -Value '#' }
+        # On Windows a leading dot hides nothing.
+        if ($IsWindows) { (Get-Item -LiteralPath (Join-Path $dir '.two.Tests.ps1')).Attributes = 'Hidden' }
+        @(Get-PSMutationBaselineTestFile -Path $dir) -join '|' | Should-Be $dir
+    }
+
+    It 'hands Pester a path with [ ] in it as that path, not as a wildcard' {
+        # Real, because Pester is what reads the path: unescaped it finds no test file here.
+        $dir = Join-Path $TestDrive 'odd[x]'
+        [void][System.IO.Directory]::CreateDirectory($dir)
+        [System.IO.File]::WriteAllText((Join-Path $dir 'a[1].Tests.ps1'), "Describe 'd' { It 'i' { 1 | Should -Be 1 } }")
+        $r = Invoke-PSMutationBaseline -TestPath $dir -MutateFiles @() -SandboxRoot $script:coverageDir
+        $r.Passed | Should-BeTrue
     }
 
     It 'runs them here, one after another, when it has no worker sandbox' {
@@ -1236,8 +1257,8 @@ Describe 'Join-PSMutationBaselineRun' {
     }
 
     It 'gives the time of the test files, which is their sum in a parallel baseline' {
-        # Side by side, the wall clock is shorter than the test files took. The per-mutant timeout
-        # is sized on the test files, measured with the others running, so it is not shortened.
+        # Side by side, the wall clock is shorter than the test files took. Both are carried: the
+        # report gives the test files' time, and the per-mutant timeout is sized on the wall clock.
         $b = Join-PSMutationBaselineRun -Run (RunOf -Seconds 3), (RunOf -Seconds 5) -WallSeconds 5.5 -Processes 2
         $b.DurationSeconds | Should-Be 8
         $b.WallSeconds | Should-Be 5.5
@@ -2753,6 +2774,7 @@ Describe 'Get-PSMutationRunBaseline' {
         # test that only looks at the run.
         $b = Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 0 -Subtrees @('tests')
         $b.DurationSeconds | Should-Be 0
+        $b.WallSeconds | Should-Be 0
         $b.CoveredLines.Count | Should-Be 0
     }
 
@@ -2762,7 +2784,7 @@ Describe 'Get-PSMutationRunBaseline' {
         $b = Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 0 -Subtrees @('tests')
         # The exact field list, not an absence: an absence certifies whatever the code happens
         # to return, and would still pass if the function stopped returning anything at all.
-        @($b.PSObject.Properties.Name) | Should-BeCollection @('DurationSeconds', 'CoveredLines')
+        @($b.PSObject.Properties.Name) | Should-BeCollection @('DurationSeconds', 'WallSeconds', 'CoveredLines')
     }
 
     It 'measures, and refuses a red suite, when asked to' {

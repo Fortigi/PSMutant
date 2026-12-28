@@ -487,7 +487,8 @@ above it.
    `mutate` files, recording which lines actually executed. Each test file gets a Pester run of
    its own: PowerShell clears its cache of compiled scripts at about 1024 entries, and a coverage
    breakpoint does not bind to a script compiled after the clear, so in one long run the lines of a
-   later test file could read as not run. A folder is split into its test files. Every
+   later test file could read as not run. A folder is split into its test files, unless it
+   holds a hidden one: Pester opens that only through its folder, so the folder then runs whole. Every
    test file must pass on its own: one that passes only after another file fails the baseline. A statement written over several
    lines counts on all of them: a line is covered when the innermost command spanning it ran, so
    the second line of a long condition is judged with the condition, and the body of a script
@@ -655,9 +656,10 @@ The tests did not pass, and the run goes on. With one worker, which runs in PSMu
 such a mutant ends the run, as it always has. An unmutated covering suite that ends its worker is
 refused before the first mutant.
 
-**The run-wide per-mutant timeout is multiplied by `workers`.** With one worker the baseline has the
-machine to itself. With several, its test files run side by side, so their times already
-hold part of that load, and only the rest is multiplied in. N mutants sharing a machine are slower for reasons that have nothing to do with the
+**The run-wide per-mutant timeout is multiplied by `workers`.** It is sized on the baseline's
+wall clock. With several workers the baseline's test files run side by side, so the sum of their times
+already holds the load; the wall clock times the workers covers that sum without counting the load twice.
+N mutants sharing a machine are slower for reasons that have nothing to do with the
 fault injected in them — and an overrun is scored **Killed**, so a budget sized for a solo run turns
 ordinary contention into kills and the score goes **up**. A repo adopting parallelism to make the
 gate affordable would watch its score improve with no way to tell that from having written better
