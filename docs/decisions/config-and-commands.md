@@ -100,6 +100,15 @@
   that are simply not in `mutate` is a docs-only pull request and passes, saying so. Conflating the
   two either fails every documentation change or passes every broken diff.
 
+  That second case is also what a name **nobody could match** looks like, so three ways a real change
+  read as a docs-only one are closed. A name git quoted is decoded. A `.ps1` or `.psm1` name outside
+  ASCII, or with a `?`, that matches no file is refused: a console with another code page damaged it.
+  Other missing files pass, because the documented command lists deleted files; PSComplexity refuses
+  every missing PowerShell file and documents `--diff-filter=d` instead. And each name is read from the
+  repository root as well as from `-SourceRoot`, because git prints it from the root and a package in
+  a subfolder matched nothing. The root is found by looking for `.git`, without running git. Where a
+  name fits both readings both files are mutated: choosing the wrong one would skip the change.
+
   Such a run scores 0 over 0, so `Get-PSMutationFailureReason` needs an explicit empty-scope arm
   before the threshold check, or a break threshold fails a pull request for having nothing to say.
 
