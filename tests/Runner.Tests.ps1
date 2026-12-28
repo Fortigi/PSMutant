@@ -537,6 +537,17 @@ Describe "a worker's child runspace" {
         $r.Ran | Should-Be 4
     }
 
+    It 'counts the failed tests that gave no reason' {
+        # Two without and one with, so neither the other group nor all of them gives the same count.
+        # What a refusal adds about a failed BeforeAll depends on this number.
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 3; KillerError = @(foreach ($m in "", "locked", "`n ") { [pscustomobject]@{ Name = "t"; Message = $m } }) }'
+        }
+        $r = Invoke-ChildForTest
+        $r.Unexplained | Should-Be 2
+        ($r.KillerReason -join '|') | Should-Be 't|t -- locked|t'
+    }
+
     It 'fails loudly when the child returns no verdict, and says what the child said' {
         # A child that returned nothing proved nothing, but the verdict reader takes
         # anything-but-Passed as a kill -- so silence used to score as a caught fault.
