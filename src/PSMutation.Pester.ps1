@@ -618,23 +618,29 @@ function Start-PSMutationWorkerProcess {
     # would open a window.
     #
     # Started without PowerShell's startup profile, a file in the user's cache that every pwsh reads
-    # and rewrites in place. A damaged one aborts each new process while it starts -- measured: an
-    # assembly name cut short in it gives exit code 134 -- so starting another worker cannot help.
-    # .NET leaves the profile alone on a machine with fewer processors than this setting, a
-    # hexadecimal number. The COMPlus_ spelling, because .NET Core 3.1 and 5 (PowerShell 7.0 and 7.1)
-    # know no other and later versions read it too. Set here and put back, because Start-Process
-    # takes an environment only from PowerShell 7.4.
-    $setting = 'COMPlus_MultiCoreJitMinNumCpus'
-    $before = [System.Environment]::GetEnvironmentVariable($setting)
+    # and rewrites in place. On Linux a damaged one aborts each new process while it starts --
+    # measured: an assembly name cut short in it gives exit code 134 -- so starting another worker
+    # cannot help. .NET leaves the profile alone on a machine with fewer processors than this
+    # setting, a hexadecimal number. Both spellings: .NET Core 3.1 and 5 (PowerShell 7.0 and 7.1)
+    # know only COMPlus_, and a DOTNET_ value of the user's own wins over it from .NET 6. Set here and
+    # put back, because Start-Process takes an environment only from PowerShell 7.4.
+    $before = @{}
+    foreach ($setting in 'COMPlus_MultiCoreJitMinNumCpus', 'DOTNET_MultiCoreJitMinNumCpus') {
+        $before[$setting] = [System.Environment]::GetEnvironmentVariable($setting)
+    }
     try {
-        [System.Environment]::SetEnvironmentVariable($setting, 'FFFF')
+        foreach ($setting in $before.Keys) { [System.Environment]::SetEnvironmentVariable($setting, 'FFFF') }
         $proc = Start-Process -FilePath $pwsh -PassThru -NoNewWindow `
             -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $name, '-Command', $watch `
             -RedirectStandardInput $stdin -RedirectStandardOutput (Join-Path $dir 'stdout') -RedirectStandardError (Join-Path $dir 'stderr')
     }
     # NullString, because PowerShell hands a string parameter '' for $null, and from .NET 9 that sets
     # an empty variable instead of removing it.
-    finally { [System.Environment]::SetEnvironmentVariable($setting, $before ?? [NullString]::Value) }
+    finally {
+        foreach ($setting in $before.Keys) {
+            [System.Environment]::SetEnvironmentVariable($setting, $before[$setting] ?? [NullString]::Value)
+        }
+    }
     return [pscustomobject]@{ Process = $proc; PipeName = $name; Directory = $dir }
 }
 

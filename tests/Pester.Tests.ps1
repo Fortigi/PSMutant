@@ -772,21 +772,24 @@ Describe 'a worker in a process of its own (#256)' {
 
     It 'runs in another process, with Pester, from this process''s directory; is reused, renewed on its own interval, and ended when replaced' {
         # One test rather than four, because each process costs every mutant of Pester.ps1.
-        $setting = [System.Environment]::GetEnvironmentVariable('COMPlus_MultiCoreJitMinNumCpus')
+        $com = [System.Environment]::GetEnvironmentVariable('COMPlus_MultiCoreJitMinNumCpus')
+        $dotnet = [System.Environment]::GetEnvironmentVariable('DOTNET_MultiCoreJitMinNumCpus')
         $shell = Get-PSMutationWarmShell -WorkerId 20 -Process
         $first = $script:PSMutationWarmProcess[20].Process
         $shell.Commands.Clear()
-        [void]$shell.AddScript('$PID; (Get-Module Pester | Select-Object -First 1).Name; $PWD.ProviderPath; $env:COMPlus_MultiCoreJitMinNumCpus')
+        [void]$shell.AddScript('$PID; (Get-Module Pester | Select-Object -First 1).Name; $PWD.ProviderPath; $env:COMPlus_MultiCoreJitMinNumCpus; $env:DOTNET_MultiCoreJitMinNumCpus')
         $out = @($shell.Invoke())
         $out[0] | Should-NotBe $PID
         $out[0] | Should-Be $first.Id
         $out[1] | Should-Be 'Pester'
         # Where an in-process runspace starts; a process left alone starts in the user's home.
         $out[2] | Should-Be ([System.Environment]::CurrentDirectory)
-        # Without PowerShell's startup profile, which aborts every new process once it is damaged;
-        # and the setting that says so stays out of the caller's environment.
+        # Without PowerShell's startup profile, which can abort every new process once it is damaged;
+        # and the settings that say so stay out of the caller's environment.
         $out[3] | Should-Be 'FFFF'
-        [System.Environment]::GetEnvironmentVariable('COMPlus_MultiCoreJitMinNumCpus') | Should-Be $setting
+        $out[4] | Should-Be 'FFFF'
+        [System.Environment]::GetEnvironmentVariable('COMPlus_MultiCoreJitMinNumCpus') | Should-Be $com
+        [System.Environment]::GetEnvironmentVariable('DOTNET_MultiCoreJitMinNumCpus') | Should-Be $dotnet
         Should-BeFalse -Actual (Test-PSMutationWorkerExited -WorkerId 20)
         # A breakpoint with an action fires there, as Pester's breakpoint coverage needs: a worker
         # process refuses Set-PSBreakpoint outright until its client allows remote debugging.
