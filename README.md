@@ -413,7 +413,7 @@ that re-evaluates a file measures its suite again.
 
 The previous report is the one at `reportPath`, and it must be a **full** run's report that recorded
 incremental data, written by the same PSMutant, Pester and PowerShell minor version, under the same
-`timeoutFactor`, `timeoutFloorSeconds` and `recordAllKillers`. Anything else is not reused, and the
+`timeoutFactor`, `timeoutFloorSeconds`, `recordAllKillers` and `killersFirst`. Anything else is not reused, and the
 run says why. A file whose candidates no longer match its recorded rows -- you changed `operators`,
 say -- is evaluated in full. The result is a **complete** run with a real score; before it starts it
 says how many verdicts it reused, under `-Quiet` too, and the report marks each reused row with
@@ -550,28 +550,39 @@ running inside the process can stop it. Leave code that calls it out of `mutate`
 
 Most of a run's time goes to killed mutants, and a killed mutant runs its covering files until the
 first test fails -- the whole of a slow file, when that test is near the end. But the mutants in one
-function are mostly killed by the same few tests. So once a mutant is killed, its killing tests are
-remembered, and each later mutant in the same function, then the same file, first runs up to three of
-them alone. If one fails, the mutant is killed and nothing else runs. If none does, the whole files
-run as they always did, so a survivor pays one short extra run. The first pass has its own
-deadline, by the same rule as each file's -- `max(floor, seconds × factor)` -- with `seconds` the
-slowest of its tests run alone, and never longer than the whole files' deadline. When
-it runs out, the whole files run; a mutant that hangs the first pass is still judged by them.
+function are mostly killed by the same few tests. Set `killersFirst` to `true`, and once a mutant is
+killed, its killing tests are remembered: each later mutant in the same function, then the same file,
+first runs up to three of them alone. If one fails, the mutant is killed and nothing else runs. If
+none does, the whole files run, so a survivor pays one short extra run.
 
-Measured on this repo's own runner file, interleaved, two rounds each way with three workers: 307
-mutants in about 22% less wall clock (931 and 924 seconds off, 703 and 729 on), every one killed
-both ways. CPU time fell only about 4%: the saving is mostly time a worker spent waiting on a slow
-file, not work it did.
+**It is off by default, because it can count a kill the whole files would not give.** The score is
+then too high. It happens when a test depends on what an earlier test in its file left behind:
 
-**A test is only tried first once it has passed alone, against unmutated source.** A test that
-depends on what an earlier test left behind fails alone whatever the code is, and trusted blindly it
-would kill every mutant it was tried on. Each learned test is run once on its own, on an idle worker
-between mutants, before any mutant relies on it; one that fails there is never tried first.
+```powershell
+# source: if ($null -eq $script:cache) { $script:cache = 5 + 1 }
+It 'seeds' { $script:cache = 6 }
+It 'reads' { Get-V | Should -Be 6 }
+```
 
-So a verdict is the same either way: a test failing against a mutant, having passed alone without
-it, is a failure the whole files would show too. What can differ is **which test the report names in
-`KilledBy`**, and with several workers it can differ between two runs, since what has been learned
-depends on which mutants finished first. Set `killersFirst` to `false` for the old timing.
+In the whole file the cache is filled, so `5 + 1` never runs and `5 - 1` survives. `reads` alone runs
+that line and fails. Which mutants this reaches also depends on which finished first, so with several
+workers the score can differ between two runs. Turn it on only when no test depends on what another
+one leaves behind, and run without it when the exact score matters.
+
+**A test is only tried first once it has passed alone, against unmutated source.** Otherwise a test
+that always fails alone would kill every mutant it was tried on. Each learned test is run once on its
+own, on an idle worker between mutants. That does not catch the example above, where `reads` passes
+alone as well.
+
+The first pass has its own deadline, by the same rule as each file's -- `max(floor, seconds × factor)`
+-- with `seconds` the slowest of its tests run alone, and never longer than the whole files' deadline.
+When it runs out, the whole files run; a mutant that hangs the first pass is still judged by them.
+The report can also name **another test in `KilledBy`** than a run without it.
+
+Measured on this repo's own run with three workers, over the same 2502 mutants: with it on they took
+3426 seconds of worker time, without it 6575. The gain is largest where a covering file is slow and
+its killing tests come late. All but one mutant got the same verdict both ways, and that one was
+killed by a test with it on and by its deadline without.
 
 ### Running mutants in parallel
 
@@ -744,7 +755,7 @@ schema cannot give.
 | `testsByConvention` | Pair a mutate file that has no `tests` entry with `tests/<Name>.Tests.ps1`, when that file exists (default `false`). An explicit entry always wins, every pair made this way is printed at start-up, and `tests` may then be `{}`. A file with neither still runs the whole suite, as before. |
 | `operators` | Operator classes to inject. Default is the four expression operators; `StringLiteral`, `ConditionalBoundary`, `ConditionForcing`, `ReturnValue`, `ComparisonOperator`, `CaseSensitivity`, `BitwiseOperator`, `StringOperatorRemoval`, `NumberBoundary` and `ArithmeticOperator` are opt-in. |
 | `coveredLinesOnly` | Restrict mutants to lines the baseline executed (default `true`). |
-| `killersFirst` | Before running a mutant's whole covering files, run only the tests that already killed a mutant in the same function or file (default `true`). See [Tests that killed a neighbour run first](#tests-that-killed-a-neighbour-run-first). `false` runs the whole files for every mutant; `recordAllKillers` turns it off too. |
+| `killersFirst` | Before running a mutant's whole covering files, run only the tests that already killed a mutant in the same function or file (default `false`). Faster, but it can count a kill the whole files would not give. See [Tests that killed a neighbour run first](#tests-that-killed-a-neighbour-run-first). `recordAllKillers` turns it off. |
 | `ignoreCalls` | Commands whose arguments are never mutated. Default: the logging commands `Write-Verbose`, `Write-Debug`, `Write-Information`, `Write-Host` and `Write-Progress`, whose text rarely says anything about your tests. `[]` mutates inside every call. Every mutant inside such a call is skipped, from any operator, and the number is printed beside the score and written to the report as `skippedAsIgnoredCall`, with the list as `ignoreCalls`. Matched by name, ignoring case and a module qualifier. `Write-Warning`, `Write-Error` and `throw` are not in the default, because tests often assert those messages. |
 | `sandboxSubtrees` | Directories copied into the sandbox (default `["src","tests"]`; set to your layout). |
 | `workers` | How many mutants to evaluate at once, each in its own sandbox copy and its own Pester runspace -- in a `pwsh` process of its own when there is more than one. Default `1`; `0` means this machine (`ProcessorCount - 1`). See [Running mutants in parallel](#running-mutants-in-parallel) — it is opt-in for a reason. |

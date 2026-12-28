@@ -340,7 +340,8 @@ function Invoke-PSMutationRun {
             -SandboxRoot $sandbox -ReportPath $ctx.ReportPath -Basis (New-PSMutationIncrementalBasis `
                 -ModuleVersion "$($ctx.ProvenanceArgs.ModuleVersion)" -PesterVersion "$((Get-PSMutationLoadedPester).Version)" `
                 -PowerShellVersion "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" `
-                -TimeoutRule (Get-PSMutationTimeoutRule -Cfg $cfg) -RecordAllKillers $ctx.RecordAllKillers)
+                -TimeoutRule (Get-PSMutationTimeoutRule -Cfg $cfg) -RecordAllKillers $ctx.RecordAllKillers `
+                -KillersFirst (Get-PSMutationKillersFirst -Cfg $cfg))
         $cands = $inc.Candidates
         # NOT passed -Quiet, as the annotations are not: a score some of whose verdicts this run
         # did not check must say so in every log, a CI one most of all.

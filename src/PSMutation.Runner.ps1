@@ -1898,7 +1898,9 @@ function Step-PSMutationFirstPass {
         the whole-files run -- Phase 'Whole' -- and is in flight again.
     .DESCRIPTION
         A failing first test kills the mutant, and the verdict rides on the job the way a decided
-        job's does, so the ordinary collection restores the file and records it. Anything else --
+        job's does, so the ordinary collection restores the file and records it. The whole files
+        could still have let that mutant survive, when an earlier test leaves state that hides it,
+        which is why the pass runs only where the config asks for it. Anything else --
         the names passed, matched nothing, or ran out of their short deadline -- says nothing about
         the mutant, and the whole files run against it as they would have without a first pass. A
         timed-out pass is not a TimedOut verdict: a test that hangs alone may be reached after an
@@ -2438,8 +2440,9 @@ function Invoke-PSMutationLoop {
         [switch]$Quiet,
         [switch]$RecordAllKillers,
         # Try the tests that killed a mutant's neighbours before its whole covering files (#254).
-        # Off under -RecordAllKillers, which has to run every test anyway.
-        [bool]$KillersFirst = $true,
+        # Off under -RecordAllKillers, which has to run every test anyway, and off unless the config
+        # asks for it: a failure there can be one the whole files would not show.
+        [bool]$KillersFirst,
         # How a first pass's deadline is sized from its tests' proof time: the run's timeoutFactor
         # and timeoutFloorSeconds, as every other deadline is. MANDATORY: a default here would be a
         # second copy of the config's defaults, which nothing could tell from the first.

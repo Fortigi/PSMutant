@@ -42,6 +42,7 @@
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
             ReleaseNotes = 'PSMutant 0.10.0
 
+- killersFirst is now off by default, because it could count a surviving mutant as killed.
 - A run with a survivor no longer scores 100%, so it no longer passes thresholds.break: 100.
 - PSMutant''s own Pester runs no longer put error annotations on a pull request.
 - A worker process that ends, does not answer, or starts without a debugger no longer stops the run.

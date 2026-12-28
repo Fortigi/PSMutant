@@ -418,15 +418,13 @@ function Get-PSMutationKillersFirst {
     .SYNOPSIS
         Whether a mutant tries the tests that killed its neighbours before its whole covering files.
     #>
-    # Default TRUE (#254), so absent needs its own branch, as coveredLinesOnly does: [bool]$null is
-    # false. A verdict cannot change with it -- a first test is trusted only once it has passed alone
-    # on unmutated source, so its failure is a failure the whole files would also report -- and on
-    # this repo's own run it removes most of the time a killed mutant spends in its covering files.
-    # What does change is WHICH test the report names as the killer. Off restores the old timing.
+    # Default FALSE, because it can turn a survivor into a kill, and only the whole files give the
+    # exact verdict. Passing alone on unmutated source is no proof that a test's failure alone is one
+    # the whole files would show: an earlier test can leave state, such as a cached value, that hides
+    # the mutated line from it. Absent needs no branch: [bool]$null is already false.
     [OutputType([bool])]
     [CmdletBinding()]
     param($Cfg)
-    if ($null -eq $Cfg.killersFirst) { return $true }
     return [bool]$Cfg.killersFirst
 }
 

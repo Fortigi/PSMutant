@@ -444,7 +444,7 @@ Describe 'Get-PSMutationTimeoutRule' {
 
 Describe 'Get-PSMutationKillersFirst' {
     It 'is <Expected> for <Why>' -ForEach @(
-        @{ Why = 'a config that omits it'; Json = '{ "mutate": ["a"] }'; Expected = $true }
+        @{ Why = 'a config that omits it'; Json = '{ "mutate": ["a"] }'; Expected = $false }
         @{ Why = 'an explicit false'; Json = '{ "killersFirst": false }'; Expected = $false }
         @{ Why = 'an explicit true'; Json = '{ "killersFirst": true }'; Expected = $true }
     ) {
@@ -474,6 +474,12 @@ Describe 'the defaults the README documents' {
     # sandboxSubtrees to ["tools","test","setup"], a value the code never had.
     It 'defaults coveredLinesOnly to true' {
         Should-BeTrue -Actual (Get-PSMutationCoveredLinesOnly -Cfg ('{}' | ConvertFrom-Json))
+    }
+
+    It 'defaults killersFirst to false, in the schema too' {
+        # On, it can count a kill the whole files would not give, so nobody gets it unasked.
+        Should-BeFalse -Actual (Get-PSMutationKillersFirst -Cfg ('{}' | ConvertFrom-Json))
+        Should-BeFalse -Actual (Get-PSMutationConfigSchema | ConvertFrom-Json).properties.killersFirst.default
     }
 
     It 'defaults sandboxSubtrees to src and tests' {

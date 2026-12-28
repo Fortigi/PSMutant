@@ -2356,3 +2356,48 @@ Describe 'Get-Size' { It 'tells big from small' { "$(Get-Size 5) $(Get-Size 6)" 
         @($doc.testsWithoutKills).Count | Should-Be 0
     }
 }
+
+Describe 'a mutant that an earlier test hides from the test that would catch it' {
+    # 'seeds' leaves a cached value, so in the whole file 'reads' never runs the line that fills the
+    # cache and the mutants there survive. Alone, 'reads' passes on unmutated source and fails on each
+    # of them. Only the whole file gives the right verdict.
+    BeforeAll {
+        $script:hd = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-hidden-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $script:hd 'src'), (Join-Path $script:hd 'tests') -Force | Out-Null
+        @'
+function Get-V {
+    $base = 10 + 1
+    if ($null -eq $script:cache) { $script:cache = 5 + 1 }
+    return $base + $script:cache
+}
+'@ | Set-Content (Join-Path $script:hd 'src/v.ps1') -Encoding utf8
+        @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'v.ps1') }
+Describe 'V' {
+    It 'seeds' { $script:cache = 6; $script:cache | Should -Be 6 }
+    It 'reads' { Get-V | Should -Be 17 }
+}
+'@ | Set-Content (Join-Path $script:hd 'tests/v.Tests.ps1') -Encoding utf8
+        function script:Invoke-Hidden { param([string]$Name, [hashtable]$Extra)
+            $config = Join-Path $script:hd "$Name.json"
+            (@{ mutate = @('src/v.ps1'); tests = @{ 'src/v.ps1' = @('tests/v.Tests.ps1') }; operators = @('BinaryOperator')
+                    reportPath = "reports/$Name.json" } + $Extra) | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+            $null = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:hd -Quiet
+            $doc = Get-Content (Join-Path $script:hd "reports/$Name.json") -Raw | ConvertFrom-Json
+            return @($doc.mutants | ForEach-Object { "$($_.Line) $($_.Description) $($_.Status)" }) -join '|'
+        }
+    }
+
+    AfterAll { Remove-Item $script:hd -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'survives, whatever <Workers> worker(s) finished before it' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        # Line 2 and 4 are killed, so there IS an earlier killer that could have been tried first.
+        Invoke-Hidden -Name "w$Workers" -Extra @{ workers = $Workers } |
+            Should-Be '2 + -> - Killed|3 -eq -> -ne Survived|3 + -> - Survived|4 + -> - Killed'
+    }
+
+    It 'is counted as killed when the config asks for killersFirst, as the README warns' {
+        Invoke-Hidden -Name 'first' -Extra @{ killersFirst = $true } |
+            Should-Be '2 + -> - Killed|3 -eq -> -ne Killed|3 + -> - Killed|4 + -> - Killed'
+    }
+}

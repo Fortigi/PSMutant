@@ -57,11 +57,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The module bounds each mutant with its own timeout, but nothing bounded the job.
     # A wedged runner would otherwise sit on the 6-hour default. The limit is set by the
-    # leg that carries the self-mutation gate, the Linux one: measured on main after #301's
-    # two operators, 39 minutes in all, 26 of them mutation -- 58 seconds under the 40 this
-    # used to be, and the next PR (#302) went over. 60 leaves room for a few more files
-    # without inviting a wedged runner to sit for an hour unnoticed.
-    timeout-minutes: 60
+    # leg that carries the self-mutation gate, the Linux one: measured on main with the
+    # per-file baseline, 34 minutes of mutation, 46 in all. With killersFirst off, every kill is
+    # decided by the whole covering files, which nearly doubled the time of the mutants (3426
+    # against 6575 worker-seconds over 2502 of them). 90 leaves room for that without letting a
+    # wedged runner sit for the 6-hour default.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -288,7 +289,7 @@ jobs:
       # main, or a pull request the plan does not let reuse -- it evaluates every mutant and records
       # each file's key, which costs about a fifth more and is what the next pull request reuses.
       # With main's report in place, it evaluates only files whose key changed. Measured on this
-      # repo: 28 minutes recording; 2.5 to 5 with a test, a leaf file or Config.ps1 touched; 22
+      # repo with killersFirst on: 28 minutes recording; 2.5 to 5 with a test, a leaf file or Config.ps1 touched; 22
       # with Runner.ps1 touched; verdicts identical to a full run in every case.
       - name: Mutation test PSMutant against itself (gated)
         if: matrix.os == 'ubuntu-latest' && steps.plan.outputs.selfmutation == 'true'
