@@ -995,11 +995,11 @@ function Test-PSMutantSkipSafePath {
     $p = $Path -replace '\\', '/'
     foreach ($re in $script:PSMutantSkipSafePattern) { if ($p -match $re) { return $true } }
     if ($Gate -eq 'SelfMutation') {
-        if ($p -match '^tools/') { return $p -notmatch '^tools/(MutationParts|Invoke-PSMutantMutationPart|GateDecisions)\.ps1$' }
+        if ($p -match '^tools/') { return $p -notmatch '^tools/(MutationParts|Invoke-PSMutantMutationPart|GateDecisions|Get-PSMutantGatePlan)\.ps1$' }
         return ($p -match '^tests/') -and ($p -notin $CoveringSuite)
     }
     if ($p -match '^tests/') { return $true }
-    return ($p -match '^tools/') -and ($p -notmatch '^tools/(Test-PSMutant(PowerShell|Pester)Compatibility|GateDecisions)\.ps1$')
+    return ($p -match '^tools/') -and ($p -notmatch '^tools/(Test-PSMutant(PowerShell|Pester)Compatibility|GateDecisions|Get-PSMutantGatePlan)\.ps1$')
 }
 
 function Get-PSMutantReusePlan {
@@ -1108,6 +1108,9 @@ function Get-PSMutantUngatedJobFault {
 
         A workflow without the aggregate, or without any other job, is a fault as well. Either
         way there was nothing to compare, and an empty comparison passes.
+
+        YAML has many spellings for a job name, and this reads one. A line where a job name belongs
+        that is spelled otherwise is a fault, because a job nobody read is a job nobody waits for.
     .OUTPUTS
         [string[]] one message per fault, empty when the aggregate waits for every other job.
     #>
@@ -1123,7 +1126,11 @@ function Get-PSMutantUngatedJobFault {
     $inJobs = $false
     foreach ($l in $Line) {
         if ($l -match '^\S' -and $l -notmatch '^#') { $inJobs = $l -match '^jobs:'; $job = $null }
-        elseif ($inJobs -and $l -match '^  ([\w-]+):') { $job = $Matches[1]; $needs[$job] = @() }
+        elseif ($inJobs -and $l -match '^  ([\w-]+):\s*(#.*)?$') { $job = $Matches[1]; $needs[$job] = @() }
+        elseif ($inJobs -and $l -match '^ {1,3}[^\s#]') {
+            $faults.Add("The line '$($l.Trim())' stands where a job name does and cannot be read as one, so nothing checks that '$Aggregate' waits for that job. Write the name plain: 'lint:'.")
+            $job = $null
+        }
         elseif ($job -and $l -match '^    needs:\s*\[?([^\]#]*)') {
             $needs[$job] = @($Matches[1] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         }
@@ -1142,18 +1149,28 @@ function Get-PSMutantUngatedJobFault {
     return $faults.ToArray()
 }
 
+# The steps of ci.yml whose failure may go unnoticed. Losing main's report only means that every
+# mutant is evaluated.
+$script:PSMutantStepMayFail = @("Main's self-mutation report, for reuse")
+
 function Get-PSMutantSwallowedFailureFault {
     <#
     .SYNOPSIS
         The places in a workflow where a failure is reported as success, or not at all.
     .DESCRIPTION
-        Waiting for a job is not enough when that job cannot report a failure. Two edits do that
+        Waiting for a job is not enough when that job cannot report a failure. Three edits do that
         without touching `needs`:
 
         - `continue-on-error` on a job or a step. The job then counts as success to whatever waits
           for it. A step whose failure only costs time is named in -MayFail.
         - No `if: always()` on the aggregate. A failed job then SKIPS it, and GitHub accepts a
           skipped required check as passed.
+
+        - `exclude` in a matrix. The leg it drops, such as all of Windows, never runs, and the other
+          legs still count as success. Refused by its word, wherever it stands outside a comment.
+
+        `continue-on-error` in any other spelling or place is a fault too, -MayFail or not. YAML has
+        more spellings than a pattern here would know, and one it missed would pass.
     .OUTPUTS
         [string[]] one message per fault, empty when every failure reaches the aggregate.
     #>
@@ -1162,7 +1179,7 @@ function Get-PSMutantSwallowedFailureFault {
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line,
         [string]$Aggregate = 'test',
-        [AllowEmptyCollection()] [string[]]$MayFail = @()
+        [AllowEmptyCollection()] [string[]]$MayFail = $script:PSMutantStepMayFail
     )
     $faults = [System.Collections.Generic.List[string]]::new()
     $job = ''
@@ -1180,11 +1197,63 @@ function Get-PSMutantSwallowedFailureFault {
         elseif ($l -match '^      (?:- |  )continue-on-error:' -and $step -notin $MayFail) {
             $faults.Add("The step '$step' in the job '$job' has continue-on-error, so the job stays green when it fails.")
         }
+        elseif ($l -match 'continue-on-error' -and $l -notmatch '^\s*#' -and $l -notmatch '^      (?:- |  )continue-on-error:') {
+            $faults.Add("The line '$($l.Trim())' mentions continue-on-error in a form this check does not read. Write it plain, on a line of its own under the step.")
+        }
+        if ($l -cmatch '\bexclude\b' -and $l -notmatch '^\s*#') {
+            $faults.Add("The job '$job' has 'exclude', so a leg of its matrix can disappear while the job still counts as success. Take the value out of the matrix list instead.")
+        }
     }
     if (-not $always) {
         $faults.Add("'$Aggregate' has no 'if: always()'. A failed job then skips it, and GitHub accepts a skipped required check as passed.")
     }
     return $faults.ToArray()
+}
+
+# The steps of ci.yml that may be skipped, and the exact condition each may have.
+$script:PSMutantStepCondition = @{
+    'Block isolation (every Describe/Context passes alone)'                         = "matrix.os == 'ubuntu-latest'"
+    'Cache downloaded PowerShell runtimes'                                          = "matrix.os == 'windows-latest' && steps.plan.outputs.compatibility == 'true'"
+    'PowerShell compatibility (every supported PowerShell, one leg per minor)'      = "matrix.os == 'windows-latest' && steps.plan.outputs.compatibility == 'true'"
+    'Pester compatibility guard (runs under the version the suite does not use)'    = "steps.plan.outputs.compatibility == 'true'"
+    "Main's self-mutation report, for reuse"                                        = "steps.plan.outputs.selfmutation == 'true' && steps.plan.outputs.reuse == 'true'"
+    'Mutation test PSMutant against itself (gated)'                                 = "steps.plan.outputs.selfmutation == 'true'"
+    'Keep the self-mutation report'                                                 = "always() && steps.plan.outputs.selfmutation == 'true'"
+}
+
+function Get-PSMutantStepConditionFault {
+    # The steps that carry a condition nobody decided on. A skipped step leaves its job green, so a
+    # misspelled plan output, or an `if:` that keeps the tests off one operating system, shows nowhere.
+    #
+    # A condition on a JOB needs no rule: skipped, the job is not `success`, and `test` says so.
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line,
+        [hashtable]$Allowed = $script:PSMutantStepCondition
+    )
+    $step = ''
+    return [string[]]@(foreach ($l in $Line) {
+            # A new step forgets the last one's name, so an unnamed step cannot borrow its condition.
+            if ($l -match '^      - ') { $step = '' }
+            if ($l -match '^      (?:- |  )name:\s*(.+?)\s*$') { $step = $Matches[1] }
+            # Any spelling of the key at a step's own depth, or inside `- { ... }`.
+            if ($l -match '^      (?:- |  )\s*(?:\{.*)?["'']?\bif\b["'']?\s*:\s*(.*?)\s*$' -and ($step -eq '' -or $Allowed[$step] -cne $Matches[1])) {
+                "The step '$step' has the condition '$($Matches[1])', which tools/GateDecisions.ps1 does not list for it. A skipped step leaves its job green."
+            }
+        })
+}
+
+function Get-PSMutantJobResultFault {
+    # The jobs that did not succeed. Anything but `success` is a fault: skipped and cancelled prove
+    # nothing either, and an empty list is a check that waited for nobody.
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [hashtable]$Result)
+    if ($Result.Count -eq 0) { return [string[]]@('No job results were given, so nothing was checked.') }
+    return [string[]]@(foreach ($job in $Result.Keys | Sort-Object) {
+            if ($Result[$job] -ne 'success') { "The job '$job' did not succeed: its result is '$($Result[$job])'." }
+        })
 }
 
 function Get-PSMutantMutationPartFault {
