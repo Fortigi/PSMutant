@@ -87,13 +87,13 @@ because it is being used by another process.`
 **A suite that fails only in a worker gives the error of each failed test.** The refusal named the
 failed tests without their errors, and running the file alone does not show such a failure. Each name
 now has the first line of the test's error after it, as in the baseline refusal:
-`Failed: Add-One.adds -- Expected 2, but got 3.` When a `BeforeAll` failed, its tests carry no error,
-and the refusal gives the one Pester kept on the block or the test file.
+`Failed: Add-One.adds -- Expected 2, but got 3.` When a `BeforeAll` failed, the refusal
+gives that error.
 
 **A kill that no test made says what failed.** Such a mutant is still `Killed` with an empty
 `KilledBy`. Its row now also carries `KilledByError`, with the same lines, so a teardown that fails
-for a reason of its own can be told from a kill by a test. The field is only on such a row and is
-optional in the report schema, so `schemaVersion` stays 3.
+for a reason of its own can be told from a kill by a test. The field is optional, so
+`schemaVersion` stays 3.
 
 **`-ChangedLine` narrows a `-ChangedFile` run to the lines a pull request changed.** It takes a
 hashtable: each key a file named the way `-ChangedFile` names it, each value the changed line
@@ -111,9 +111,9 @@ not called stale or fixed; a declaration that matches no mutant at all still fai
 
 **A `-ChangedFile` run no longer fails on accepted survivors in files it did not mutate.** With a
 `survivorBaseline`, every accepted survivor outside the changed files was reported as "accepted in the
-baseline but no longer survives", and the run failed with `SurvivorBaseline`, although nothing had
-evaluated those mutants. Such an entry is now judged only when the run mutated its file. An accepted
-survivor that the run killed still fails it, and so does an entry whose file has left `mutate`.
+baseline but no longer survives", and the run failed with `SurvivorBaseline`. Such an entry is
+now judged only when the run mutated its file. An accepted survivor that the run killed still fails
+it, and so does an entry whose file has left `mutate`.
 
 **A line that a test ran is no longer dropped as uncovered in a large suite.** PowerShell clears its
 cache of compiled scripts at about 1024 entries, and a coverage breakpoint does not bind to a script
@@ -134,6 +134,9 @@ seconds against 1090 one after another.
 every run failed with "no longer in mutate". A declaration in such a file's code was called stale,
 and a `-ChangedFile` run missed stale declarations about it. A declaration in the config still has
 to say `src/a.ps1`.
+
+**A source file with `[` or `]` in its name is now mutated.** Pester reads the name as a wildcard, so
+`src/a[1].ps1` counted as not run and all its mutants were skipped as uncovered.
 
 ## [0.9.2] - 2026-11-09
 

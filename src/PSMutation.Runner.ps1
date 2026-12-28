@@ -70,7 +70,8 @@ function New-PSMutationBaselineConfiguration {
     $cfg.Output.Verbosity = 'None'
     Set-PSMutationCiFormatOff -Output $cfg.Output
     $cfg.CodeCoverage.Enabled = [bool]$Coverage
-    $cfg.CodeCoverage.Path = $MutateFiles
+    # Escaped for the same reason. Pester's breakpoints need more: see Use-PSMutationLiteralBreakpoint.
+    $cfg.CodeCoverage.Path = [string[]]@(foreach ($f in $MutateFiles) { [WildcardPattern]::Escape($f) })
     # Coverage is read from the RESULT OBJECT; this file is never opened. The path exists only
     # because Pester writes one somewhere, and its default is a coverage.xml in the working tree --
     # which is the thing to avoid. Each run of the baseline writes it again.

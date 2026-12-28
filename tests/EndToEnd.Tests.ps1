@@ -1841,7 +1841,7 @@ Describe 'a test file or folder with [ ] in its name kills what it catches' {
         foreach ($d in 'src', 'tests', 'tests/sub [x]') {
             [void][System.IO.Directory]::CreateDirectory((Join-Path $script:oddRoot $d))
         }
-        function WriteOdd($Name, $Text) { [System.IO.File]::WriteAllText((Join-Path $script:oddRoot $Name), $Text) }
+        function script:WriteOdd($Name, $Text) { [System.IO.File]::WriteAllText((Join-Path $script:oddRoot $Name), $Text) }
         WriteOdd 'src/a.ps1' 'function Get-A { param($x) if ($x -gt 3) { return $true } return $false }'
         WriteOdd 'tests/plain.Tests.ps1' "Describe 'plain' { It 'says nothing about the code' { 1 | Should -Be 1 } }"
         # The file that a wildcard b[1] matches. It catches nothing, so running it instead shows too.
@@ -1864,6 +1864,27 @@ Describe 'a test file or folder with [ ] in its name kills what it catches' {
         $r = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:oddRoot -Quiet
         $r.Total | Should-BeGreaterThan 0
         $r.Survived | Should-Be 0
+    }
+
+    It 'and a source file with [ ] in its name is mutated, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        # Read as a wildcard, a[1] is a1: every line of the file reads as not run, and its mutants are
+        # dropped. a1.ps1 is there, and never run, so coverage that lands in the wrong file shows too.
+        $code = 'function Get-A { param($x) if ($x -gt 3) { return $true } return $false }'
+        WriteOdd 'src/a[1].ps1' $code
+        WriteOdd 'src/a1.ps1' $code
+        $tests = "Describe 's' { It 'catches all' { . `"`$PSScriptRoot/../src/a[1].ps1`"; Get-A 4 | Should -Be `$true; Get-A 3 | Should -Be `$false } }"
+        WriteOdd 'tests/s.Tests.ps1' $tests
+        WriteOdd 'tests/s2.Tests.ps1' "Describe 's2' { It 'says nothing about the code' { 1 | Should -Be 1 } }"
+        $config = Join-Path $script:oddRoot 'c.json'
+        @{
+            mutate = @('src/a[1].ps1', 'src/a1.ps1'); workers = $Workers; reportPath = 'reports/r.json'
+            tests = @{ 'src/a[1].ps1' = @('tests/s.Tests.ps1'); 'src/a1.ps1' = @('tests/s2.Tests.ps1') }
+        } | ConvertTo-Json -Depth 5 | Set-Content $config -Encoding utf8
+        $r = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:oddRoot -Quiet
+        $r.Total | Should-BeGreaterThan 0
+        $r.Survived | Should-Be 0
+        $report = Get-Content -LiteralPath (Join-Path $script:oddRoot 'reports/r.json') -Raw | ConvertFrom-Json
+        @($report.filesWithNoMutants) -join ',' | Should-Be 'src/a1.ps1'
     }
 }
 

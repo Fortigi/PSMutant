@@ -172,6 +172,45 @@ function Get-PSMutationRunspaceError {
     return ($messages -join '; ')
 }
 
+function Test-PSMutationEscapedPath {
+    # Whether any of these paths, escaped for Pester, names a file with a wildcard character in it.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([AllowNull()] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Path)
+    foreach ($p in $Path) { if ([WildcardPattern]::Unescape($p) -ne $p) { return $true } }
+    return $false
+}
+
+function Use-PSMutationLiteralBreakpoint {
+    <#
+    .SYNOPSIS
+        Make one loaded Pester set its coverage breakpoints on the file it names.
+    .DESCRIPTION
+        Escaping CodeCoverage.Path is only half of it. Pester finds the file, then hands its plain
+        path to Set-PSBreakpoint, whose -Script is a wildcard too: for a[1].ps1 the breakpoint lands
+        in a1.ps1 or nowhere, with no error, and every line of the file reads as not run. Pester
+        offers no setting for it, so the command it calls is replaced in its own table.
+
+        THROWS when that table is not there, because the run would otherwise go on and drop every
+        mutant of the file as uncovered.
+
+        Its TEXT runs in the runspace the Pester was loaded into, so it may call nothing of this
+        module, and that Pester is discarded with the runspace.
+    #>
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.PSModuleInfo]$Pester)
+    & $Pester {
+        if (-not $SafeCommands -or -not $SafeCommands['Set-PSBreakpoint']) {
+            throw 'PSMutant cannot measure coverage of a file with a wildcard character in its name under this Pester. Rename the file, or set coveredLinesOnly to false.'
+        }
+        $SafeCommands['Set-PSBreakpoint'] = {
+            param([string]$Script)
+            Microsoft.PowerShell.Utility\Set-PSBreakpoint -Script ([WildcardPattern]::Escape($Script)) @args
+        }
+    }
+}
+
 function Invoke-PSMutationIsolatedPester {
     <#
     .SYNOPSIS
@@ -199,9 +238,13 @@ function Invoke-PSMutationIsolatedPester {
     try {
         $rs.Open()
         $shell.Runspace = $rs
-        [void]$shell.AddScript('param($pester, $cwd, $configuration) Set-Location -LiteralPath $cwd; Import-Module $pester -Force -ErrorAction Stop; Invoke-Pester -Configuration $configuration').
+        [void]$shell.AddScript('param($pester, $cwd, $configuration, $literal) Set-Location -LiteralPath $cwd; $module = Import-Module $pester -Force -PassThru -ErrorAction Stop; if ($literal) { & ([scriptblock]::Create($literal)) -Pester $module }; Invoke-Pester -Configuration $configuration').
             AddParameter('pester', (Get-PSMutationPesterPath)).AddParameter('cwd', (Get-Location -PSProvider FileSystem).ProviderPath).
             AddParameter('configuration', $Configuration)
+        # Only for a path that needs it: this reaches inside Pester, and no other run should depend on that.
+        if (Test-PSMutationEscapedPath -Path $Configuration.CodeCoverage.Path.Value) {
+            [void]$shell.AddParameter('literal', ${function:Use-PSMutationLiteralBreakpoint}.ToString())
+        }
         $result = $shell.Invoke() | Select-Object -Last 1
         # Thrown rather than handed on: a missing result read as a red suite would send the reader to
         # tests that never ran.
