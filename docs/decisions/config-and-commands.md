@@ -1,0 +1,122 @@
+# Config values, parameters and refusals
+
+- **An unrecognised config key is an error, and the message names the key.** Every key is
+  checked against `$script:PSMutationConfigKeys`, every `thresholds` sub-key and every
+  operator name likewise, and the message offers the nearest valid name within two edits --
+  two being what a transposition costs, beyond which a suggestion is a guess that sends the
+  reader to fix a key that was never the problem.
+
+  An **error**, never a warning: a warning in a CI log is indistinguishable from silence,
+  and every failure in this class made the gate weaker while the run stayed green.
+  `thresholds.brake` left the break gate unable to fail; a misspelled operator was dropped
+  and then written into the report as though it had run, handing back the vacuous score #5
+  exists to prevent. `_`-prefixed keys are exempt, because JSON has no comments and the
+  shipped configs use them.
+
+  **The type is checked too, and the schema is what checks it.** A wrong type does not
+  error in PowerShell, it produces a confident wrong answer: a non-numeric `timeoutFactor`
+  makes the timeout arithmetic yield *nothing*, and a timeout expiry is scored as a
+  **kill**. `coveredLinesOnly` is milder and the same shape of bug -- any non-empty string
+  is `$true`.
+
+  **A `tests` key is checked differently, because the schema cannot check it.** Its keys are
+  arbitrary file paths, so `additionalProperties` describes their VALUES and says nothing about
+  their names -- and `"_comment": "prose"` is schema-VALID, because a bare string is a legal
+  single test file. JSON Schema also cannot say "this key must appear in that array". So the rule
+  lives in code and only in code: a `tests` key must name a file in `mutate`.
+
+  It earns that place by what it catches. A key matching nothing was accepted, and did three
+  quiet things: its test files still joined the baseline's set, its entry covered no mutant, and
+  whichever file it was MEANT to name had no entry -- so every one of that file's mutants fell
+  back to running the whole suite. Nothing failed. The run just got slower while the score stayed
+  believable, which is #141's cost arriving by accident and unseen.
+
+  It is checked in `Get-PSMutationSandboxPlan` rather than `Assert-PSMutationConfig`, beside the
+  duplicate-mutate check and for the same recorded reason: the validator sees config STRINGS, and
+  two spellings of one path are only equal once resolved.
+
+  A `_`-prefixed key gets its own sentence in the message. Those are comments at the **top level**
+  only -- somebody who has just written `_comment` beside `mutate` has no reason to expect the
+  rule to change one level down, and this was found by doing exactly that.
+
+  **Adding a key means editing `schemas/v1/config.schema.json`, and that is the whole list.**
+  The key names, the threshold sub-keys and every type are read back out of the schema at
+  run time, so there is no PowerShell copy to keep in step. Update the README table in the
+  same commit; that one is still on you. (#24, #83, #84)
+
+- **Never compare a raw config value; compare a resolved one.** Both of PowerShell's
+  null coercions fail *open* -- `$anyNumber -ge $null` is `$true`, and `[bool]$null` is
+  `$false` -- so an unresolved config value does not produce an error, it produces a
+  confident wrong answer in whichever direction flatters the run.
+
+  Both have already shipped. `[bool]$cfg.coveredLinesOnly` silently meant "mutate uncovered
+  lines too" (#25), and `$Summary.Score -ge $Thresholds.high` printed **every** score green,
+  `0%` included, for any config without colour bands (#40). Each config value gets a resolver
+  in `PSMutation.Config.ps1` with a documented default. The one legitimate exception is a
+  value whose *absence is meaningful* -- `thresholds.break` being unset means report-only --
+  and that one guards with an explicit `$null -ne` before it compares.
+
+  A corollary worth stating separately: a resolver tests `$null -ne`, not truthiness, whenever
+  `0` or `''` is a legal setting. `Get-PSMutationScoreBand` has to, because a band of `0`
+  means "never colour this red"; `Get-PSMutationOperatorList` deliberately does not, because
+  an empty operator list means "use the defaults".
+
+- **A documented default is pinned by a test, not by prose.** `tests/Config.Tests.ps1` has a
+  Describe asserting every default the README config table claims, so the table cannot drift
+  from the resolvers again. It had drifted twice: `sandboxSubtrees` was documented as a value
+  the code never had, and `coveredLinesOnly` was documented `true` while the code had no
+  resolver at all and `[bool]$null` gave `$false`.
+
+  This is the enforceable half of "check the docs against the code". The rest still is not
+  enforced -- when you change a threshold, an operator set or a message, grep `README.md`,
+  `CLAUDE.md` and `examples/psmutant.config.json` in the same commit. (#25)
+
+- **A default of FALSE needs no absent-key guard, and writing one is a survivor waiting to happen.**
+  `Get-PSMutationCoveredLinesOnly` defaults TRUE, so it must branch to tell an absent key from an
+  explicit `false`. `Get-PSMutationRecordEveryKiller` defaults false, and `[bool]$null` is already
+  false -- so the same guard there is a branch whose two arms return the same value. Self-mutation
+  reported it as a survivor on the first run.
+
+- **A config is a declaration of intent; a baseline is recorded state.** The baseline lives in its
+  own file, named by a config KEY rather than fixed, so a monorepo can keep one per package. A tool
+  that rewrites its own config makes the user's hand-authored file something the machine edits, and
+  then nobody can tell which lines a person meant.
+
+- **A preview must not answer a different question than the run.** `-ListOnly` skips the baseline
+  only when `coveredLinesOnly` is off, because that filter is part of what a run would actually
+  mutate -- and it defaults to TRUE, so the ordinary preview does pay for one suite run. Two
+  consequences worth keeping: the result carries `BaselineMeasured` rather than letting a caller
+  infer it from the numbers, and a fixture that OMITS `coveredLinesOnly` is exercising the covered
+  case, not the cheap one. The first version of that test proved the no-baseline path against a
+  config that does not take it.
+
+- **`-ChangedFile`, never `-ChangedSince <ref>`.** A diff is not a fact this module can compute:
+  it needs a base, and every failure -- shallow clone, detached HEAD, wrong merge base -- happens
+  in the CALLER's environment, several layers from where it can be fixed. The sibling module
+  refused the same parameter for the same reason, and the two must not disagree.
+
+  What earns its place is refusing an **empty list**: a `git diff` that fails prints nothing and
+  exits 0, which taken at face value is a confident pass over zero mutants. A list holding files
+  that are simply not in `mutate` is a docs-only pull request and passes, saying so. Conflating the
+  two either fails every documentation change or passes every broken diff.
+
+  Such a run scores 0 over 0, so `Get-PSMutationFailureReason` needs an explicit empty-scope arm
+  before the threshold check, or a break threshold fails a pull request for having nothing to say.
+
+- **Argument refusals are ONE ordered decision, not a run of guards** (`Get-PSMutationInputFault`).
+  Three separate `if`s put the body over the complexity ceiling, and worse, left the order between
+  them wherever somebody happened to write them. `-SourceRoot` is judged first because every other
+  answer is relative to it: reporting a mode conflict first sends the reader to argue about
+  switches while the root is the actual fault. Same shape as the sibling's `Get-PSCxScanFault`.
+
+- **Probe a proposed parameter shape before adopting it.** The issue's suggested binding looked
+  right and has a trap: piping FILES binds `-ConfigFile` by value AND `-SourceRoot` from the same
+  object's `FullName`, so `Get-ChildItem *.json | Invoke-PSMutation` points the root at the config
+  file. Ten lines in a throwaway function found it; reading the parameter attributes did not.
+
+  A file as `-SourceRoot` was already refused -- by the sandbox check several steps later, naming
+  a temp directory the reader has never seen. `Get-PSMutationSourceRootFault` names it at the
+  source, which is the same misdiagnosis this module exists to end.
+
+  `PSPath` is not aliased, for the reason the sibling records: it is provider-qualified, and every
+  config path resolves against `-SourceRoot`.
