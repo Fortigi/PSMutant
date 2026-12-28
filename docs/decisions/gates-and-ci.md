@@ -258,6 +258,13 @@ be withdrawn — and runs, in order:
     upkeep, and a gap in it would pass unseen. A mutant over several lines may run twice, never zero times.
   - **A missing part fails.** Each part compares how many the workflow runs with how many there are, a
     test compares the names, and `needs.mutation` is `success` only when the whole matrix is.
+  - **What one part cannot see is asked of its files whole,** by `Get-PSMutantWholeFileFact`, with
+    PSMutant's own functions. Two gaps passed unseen without it. A declaration matching one mutant in each
+    of two slices is ambiguous in a whole run and looked right in both slices. And code that only another
+    file's tests run is covered in a whole run, where its mutants survive, while a part does not load
+    those tests and dropped the mutants as uncovered. A part now fails on every uncovered mutant except
+    the ones that stay uncovered when every command has run, such as a `param()` default. There is no list of
+    them to keep. `tests/MutationPartsRun.Tests.ps1` compares the parts with a whole run and holds both.
   - **Slices reuse nothing on a pull request.** `-ChangedLine` refuses `-Incremental`. They run in
     parallel with `gates`, so that costs machine time and hardly any waiting. The two parts of whole
     files do reuse main's report, each its own.

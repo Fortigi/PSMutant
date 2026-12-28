@@ -1231,3 +1231,35 @@ function Get-PSMutantSelfMutationFault {
     if ($Result.Total -le 0) { return 'The run evaluated no mutants, so it proved nothing.' }
     return $null
 }
+
+function Get-PSMutantPartDeclarationFault {
+    # Why a part's equivalence declarations fail the gate, or $null. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Fault)
+    if ($Fault.Count -eq 0) { return $null }
+    return "Equivalence declarations do not each describe one mutant of the whole file: $($Fault -join '; '). Fix or delete them; one part alone would not have noticed."
+}
+
+function Get-PSMutantUncoveredMutantFault {
+    <#
+    .SYNOPSIS
+        The mutants a part left out although a test could reach them, or $null. Pure.
+    .DESCRIPTION
+        A part measures coverage with the covering tests of its own files. Code that only another
+        file's tests run is covered in a whole run, where its mutants survive and fail the gate. In
+        a part it is uncovered, and its mutants would disappear from a score that still says 100%.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        # The report's uncoveredMutants.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Uncovered,
+        # The ones no test could reach, from Get-PSMutantWholeFileFact.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Unreachable
+    )
+    $allowed = [string[]]@(foreach ($u in $Unreachable) { "$($u.File):$($u.Id)" })
+    $lost = @(foreach ($u in $Uncovered) { if ("$($u.File):$($u.Id)" -notin $allowed) { "$($u.File):$($u.Line) $($u.Description)" } })
+    if ($lost.Count -eq 0) { return $null }
+    return "$($lost.Count) mutant(s) were left out because the covering tests of their own file never run them: $($lost -join '; '). Test them in a suite that psmutant.self.config.json maps to the file."
+}

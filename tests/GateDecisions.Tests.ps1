@@ -991,3 +991,32 @@ Describe 'the README tells a contributor to run the gates CI runs' {
         $script:development | Should-NotBeLikeString '*Invoke-ScriptAnalyzer*'
     }
 }
+
+Describe 'Get-PSMutantPartDeclarationFault' {
+    It 'says nothing when every declaration matches one mutant' {
+        $null -eq (Get-PSMutantPartDeclarationFault -Fault @()) | Should-BeTrue
+    }
+
+    It 'names every declaration that does not' {
+        Get-PSMutantPartDeclarationFault -Fault 'a.ps1:F:x -- one', 'a.ps1:G:y -- two' |
+            Should-MatchString '^Equivalence declarations do not.*a\.ps1:F:x -- one; a\.ps1:G:y -- two'
+    }
+}
+
+Describe 'Get-PSMutantUncoveredMutantFault' {
+    BeforeAll {
+        function Get-UncoveredRow { param($File, $Id) [pscustomobject]@{ File = $File; Id = $Id; Line = 10 + $Id; Description = "d$Id" } }
+    }
+
+    It 'allows only the mutants no test could reach' {
+        # The same id in another file is another mutant: ids start again in every file.
+        $fault = Get-PSMutantUncoveredMutantFault -Unreachable @(Get-UncoveredRow 'a.ps1' 1) `
+            -Uncovered @((Get-UncoveredRow 'a.ps1' 1), (Get-UncoveredRow 'a.ps1' 2), (Get-UncoveredRow 'b.ps1' 1))
+        $fault | Should-MatchString '^2 mutant\(s\) were left out.*: a\.ps1:12 d2; b\.ps1:11 d1\.'
+    }
+
+    It 'says nothing when the run left out only those' {
+        $null -eq (Get-PSMutantUncoveredMutantFault -Unreachable @(Get-UncoveredRow 'a.ps1' 1) -Uncovered @(Get-UncoveredRow 'a.ps1' 1)) | Should-BeTrue
+        $null -eq (Get-PSMutantUncoveredMutantFault -Unreachable @() -Uncovered @()) | Should-BeTrue
+    }
+}
