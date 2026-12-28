@@ -389,10 +389,11 @@ terms `-MergeIntoBaseline` uses:
   positions and an edit renumbers them;
 - **no mapped test file may have shrunk or disappeared.** Adding a test cannot revive a mutant the
   earlier run killed; editing or deleting one can, and a resume never looks at it again;
-- **its kills must not come from `killersFirst`**, unless this run has that setting on too. It
-  [can count a surviving mutant as killed](#tests-that-killed-a-neighbour-run-first), and a resume would
-  keep that kill. The report records the setting since 0.10.1. An older report does not say, and
-  before 0.10.0 the setting was on by default, so run the full set once.
+- **its kills must not come from `selectedTests`**, unless this run has that setting on too. It
+  [can count a surviving mutant as killed](#tests-that-reach-the-mutant-run-first), and a resume would
+  keep that kill. A report by an older version is refused when it was made with `killersFirst`, or does
+  not say. Reports say since 0.10.1, and before 0.10.0 that setting was on by default, so run the full
+  set once.
 
 Up to one worker-count's worth of mutants may be re-evaluated, because a mutant can finish without
 being recorded. That is harmless — they simply run again.
@@ -436,8 +437,8 @@ that re-evaluates a file measures its suite again.
 
 The previous report is the one at `reportPath`, and it must be a **full** run's report that recorded
 incremental data, written by the same PSMutant, Pester and PowerShell minor version, under the same
-`timeoutFactor`, `timeoutFloorSeconds`, `recordAllKillers` and `killersFirst`. Anything else is not reused, and the
-run says why. A file whose candidates no longer match its recorded rows -- you changed `operators`,
+`timeoutFactor`, `timeoutFloorSeconds`, `recordAllKillers` and `selectedTests`. Anything else is not reused, and
+the run says why. A file whose candidates no longer match its recorded rows -- you changed `operators`,
 say -- is evaluated in full. The result is a **complete** run with a real score; before it starts it
 says how many verdicts it reused, under `-Quiet` too, and the report marks each reused row with
 `"Reused": true` and counts them in `reused`.
@@ -569,17 +570,16 @@ it fails that test and the mutant is killed; reached while tests are being disco
 `[Environment]::Exit()` is different: it ends the whole PowerShell process, run and all, and nothing
 running inside the process can stop it. Leave code that calls it out of `mutate`.
 
-### Tests that killed a neighbour run first
+### Tests that reach the mutant run first
 
-Most of a run's time goes to killed mutants, and a killed mutant runs its covering files until the
-first test fails -- the whole of a slow file, when that test is near the end. But the mutants in one
-function are mostly killed by the same few tests. Set `killersFirst` to `true`, and once a mutant is
-killed, its killing tests are remembered: each later mutant in the same function, then the same file,
-first runs up to three of them alone. If one fails, the mutant is killed and nothing else runs. If
-none does, the whole files run, so a survivor pays one short extra run.
+Every mutant normally runs its covering test files until the first test fails, which is most of a slow
+file when that test is near the end. With `selectedTests` set to `true`, PSMutant first measures which
+tests reach which line. Each mutant then starts with only the tests that reach its line, in the order
+they have in the file. If one of them fails, the mutant can be killed there and then. In every other
+case the whole files run and decide.
 
-**It is off by default, because it can count a kill the whole files would not give.** The score is
-then too high. It happens when a test depends on what an earlier test in its file left behind:
+**It is off by default, because one kind of wrong kill is still possible.** A test can depend on what an
+earlier test left behind:
 
 ```powershell
 # source: if ($null -eq $script:cache) { $script:cache = 5 + 1 }
@@ -587,29 +587,39 @@ It 'seeds' { $script:cache = 6 }
 It 'reads' { Get-V | Should -Be 6 }
 ```
 
-In the whole file the cache is filled, so `5 + 1` never runs and `5 - 1` survives. `reads` alone runs
-that line and fails. Which mutants this reaches also depends on which finished first, so with several
-workers the score can differ between two runs. Turn it on only when no test depends on what another
-one leaves behind, and run without it when the exact score matters.
+In the whole file the cache is filled, so `5 + 1` never runs there and `5 - 1` survives. `reads` on its
+own runs that line and fails. PSMutant therefore compares each test alone with the same test in its
+file, on unmutated source, and lets it decide a kill only when both are the same: it passes, it runs the same
+lines equally often, and it finds the same variables, environment, files and location. A failure of any
+other test only means that the whole files run.
 
-**A test is only tried first once it has passed alone, against unmutated source.** Otherwise a test
-that always fails alone would kill every mutant it was tried on. Each learned test is run once on its
-own, on an idle worker between mutants. That does not catch the example above, where `reads` passes
-alone as well.
+- **What it does not see:** state that no variable, environment variable or file of the sandbox shows, left
+  by a test that never reaches the mutated line. A value in a static property of a .NET class is one, and
+  so is a server or a file outside the sandbox. A mutant can then be counted as killed while the whole
+  files let it survive, and the score is too high.
+- **What it does about that:** one in twenty of these quick kills also runs the whole files. When they
+  do not kill the mutant, PSMutant says so, stops trying tests first for those test files, and runs the
+  whole files for every mutant it had already killed that way with them.
 
-The report records the setting in `killersFirst`. `-ResumeFrom` and `-MergeIntoBaseline` refuse a report
-that was made with it on, or that does not say, unless the run has it on itself. Don't merge into the same
-report with an older PSMutant: it leaves the field as it was, so the report no longer tells the truth.
+Use it where a fast answer matters most, such as a pull request, and keep an exact run, without it, for
+the score you publish or gate on.
 
-The first pass has its own deadline, by the same rule as each file's -- `max(floor, seconds × factor)`
--- with `seconds` the slowest of its tests run alone, and never longer than the whole files' deadline.
-When it runs out, the whole files run; a mutant that hangs the first pass is still judged by them.
-The report can also name **another test in `KilledBy`** than a run without it.
+**Measuring the tests costs time first.** The files run once more, slower because every line is counted,
+and tests run once on their own. Test files with fewer than ten mutants are left out, and so are the runs
+of single tests when they would cost more than half of what the mutants can take. So a small run, such as
+one on a few changed lines, gains nothing and usually skips it. The run prints how many mutants try the
+tests that reach their line first.
 
-Measured on this repo's own run with three workers, over the same 2502 mutants: with it on they took
-3426 seconds of worker time, without it 6575. The gain is largest where a covering file is slow and
-its killing tests come late. All but one mutant got the same verdict both ways, and that one was
-killed by a test with it on and by its deadline without.
+`recordAllKillers` turns it off, and so does `-RecheckFrom`. The report records the setting in
+`selectedTests`. `-ResumeFrom` and `-MergeIntoBaseline` refuse a report that was made with it on, unless
+the run has it on itself. The report can name **another test in `KilledBy`** than a run without it.
+
+@@MEASURE@@
+
+**It replaces `killersFirst`**, which first tried the tests that had killed a mutant nearby. That could
+count more kinds of wrong kills. A config that still has it stops with an error that names
+`selectedTests`; remove the key or use the new one. Resume and merge refuse a report made with it on, or
+that does not say: run the full set once.
 
 ### Running mutants in parallel
 
@@ -787,7 +797,7 @@ schema cannot give.
 | `testsByConvention` | Pair a mutate file that has no `tests` entry with `tests/<Name>.Tests.ps1`, when that file exists (default `false`). An explicit entry always wins, every pair made this way is printed at start-up, and `tests` may then be `{}`. A file with neither still runs the whole suite, as before. |
 | `operators` | Operator classes to inject. Default is the four expression operators; `StringLiteral`, `ConditionalBoundary`, `ConditionForcing`, `ReturnValue`, `ComparisonOperator`, `CaseSensitivity`, `BitwiseOperator`, `StringOperatorRemoval`, `NumberBoundary` and `ArithmeticOperator` are opt-in. |
 | `coveredLinesOnly` | Restrict mutants to lines the baseline executed (default `true`). |
-| `killersFirst` | Before running a mutant's whole covering files, run only the tests that already killed a mutant in the same function or file (default `false`). Faster, but it can count a kill the whole files would not give. See [Tests that killed a neighbour run first](#tests-that-killed-a-neighbour-run-first). `recordAllKillers` turns it off. |
+| `selectedTests` | Before running a mutant's whole covering files, run only the tests that reach the mutant's line (default `false`). A failure there kills the mutant when that test is known to behave the same on its own. Faster for a suite with many tests and mutants, but it can still count a kill the whole files would not give. See [Tests that reach the mutant run first](#tests-that-reach-the-mutant-run-first). `recordAllKillers` turns it off. |
 | `ignoreCalls` | Commands whose arguments are never mutated. Default: the logging commands `Write-Verbose`, `Write-Debug`, `Write-Information`, `Write-Host` and `Write-Progress`, whose text rarely says anything about your tests. `[]` mutates inside every call. Every mutant inside such a call is skipped, from any operator, and the number is printed beside the score and written to the report as `skippedAsIgnoredCall`, with the list as `ignoreCalls`. Matched by name, ignoring case and a module qualifier. `Write-Warning`, `Write-Error` and `throw` are not in the default, because tests often assert those messages. |
 | `sandboxSubtrees` | Directories copied into the sandbox (default `["src","tests"]`; set to your layout). |
 | `workers` | How many mutants to evaluate at once, each in its own sandbox copy and its own Pester runspace -- in a `pwsh` process of its own when there is more than one. Default `1`; `0` means this machine (`ProcessorCount - 1`). See [Running mutants in parallel](#running-mutants-in-parallel) — it is opt-in for a reason. |

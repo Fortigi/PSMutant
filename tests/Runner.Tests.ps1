@@ -19,7 +19,7 @@ BeforeAll {
     . (Join-Path $src 'PSMutation.Output.ps1')
     . (Join-Path $src 'PSMutation.Coverage.ps1')
     . (Join-Path $src 'PSMutation.Verdict.ps1')
-    . (Join-Path $src 'PSMutation.Killers.ps1')
+    . (Join-Path $src 'PSMutation.TestSelection.ps1')
     . (Join-Path $src 'PSMutation.Runner.ps1')
 
     $script:fixture = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-runner-$PID-$($script:tag).ps1"
@@ -490,16 +490,7 @@ Describe 'one mutant, started and completed' {
     }
 }
 
-Describe 'a proof or a first pass whose worker died (#256)' {
-    It 'proves nothing from a crashed proof, and ends its worker' {
-        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = $Outcome; Killers = @() } }
-        Mock Receive-PSMutationJob { throw 'must not be asked' }
-        $ctx = [pscustomobject]@{ Killers = (New-PSMutationKillerMemory) }
-        Complete-PSMutationProofJob -Job ([pscustomobject]@{ WorkerId = 0; Proof = @('D.a') }) -State 'Crashed' -Context $ctx
-        $ctx.Killers.Proven.Count | Should-Be 0
-        Should-Invoke Stop-PSMutationJob -Exactly 1
-    }
-
+Describe 'a mutant whose worker died (#256)' {
     It 'collects a finished mutant as crashed only when it crashed' {
         Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = 'Killed'; Killers = @() } }
         $cand = [pscustomobject]@{ Id = 1; Function = 'F'; Line = 1; Operator = 'BinaryOperator'; Description = 'x'
@@ -1134,7 +1125,7 @@ Describe 'each mutant runs under its own file''s deadline (#253)' {
         function script:New-DeadlineContext { param([hashtable]$ByFile)
             [pscustomobject]@{ Candidates = @($script:dlCand); Originals = @{}; Roots = @($TestDrive); SandboxRoot = $TestDrive
                 TestsByFile = @{}; AllTests = @('t.ps1'); TimeoutSeconds = 3600; TimeoutByFile = $ByFile; RecordAllKillers = $false
-                Killers = New-PSMutationKillerMemory }
+                FirstPass = @{} }
         }
     }
 
@@ -1144,7 +1135,7 @@ Describe 'each mutant runs under its own file''s deadline (#253)' {
     ) {
         Mock Start-PSMutantEvaluation { StubJob -Source $Source -Index $Index -WorkerId $WorkerId }
         $map = ($ByFile -eq 'own') ? @{ $script:dlFile = 7 } : @{}
-        $job = Start-PSMutationWorkerJob -Schedule ([pscustomobject]@{ Next = 0 }) -Context (New-DeadlineContext -ByFile $map) -WorkerId 0
+        $job = Start-PSMutationWorkerJob -Schedule ([pscustomobject]@{ Next = 0 }) -Context (New-DeadlineContext -ByFile $map) -WorkerId 0 -Index 0
         $job.TimeoutSeconds | Should-Be $Expected
     }
 
@@ -1153,7 +1144,7 @@ Describe 'each mutant runs under its own file''s deadline (#253)' {
         $broken.Mutated = '-ne ('
         $ctx = New-DeadlineContext -ByFile @{ $script:dlFile = 7 }
         $ctx.Candidates = @($broken)
-        (Start-PSMutationWorkerJob -Schedule ([pscustomobject]@{ Next = 0 }) -Context $ctx -WorkerId 0).TimeoutSeconds | Should-Be 7
+        (Start-PSMutationWorkerJob -Schedule ([pscustomobject]@{ Next = 0 }) -Context $ctx -WorkerId 0 -Index 0).TimeoutSeconds | Should-Be 7
     }
 
     It 'expires a mutant on ITS deadline, not the run-wide one' {
@@ -1277,8 +1268,8 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         Mock Start-PSMutantEvaluation { $script:seenTest = [System.IO.File]::ReadAllText($CoveringTests[0]); StubJob -Source $Source -Index $Index -WorkerId $WorkerId }
         $ctx = [pscustomobject]@{ Candidates = @($cand); Originals = @{}; Roots = @($script:mk); SandboxRoot = $script:mk
             TestsByFile = @{ $f = @($t) }; AllTests = @($t); TimeoutSeconds = 30; TimeoutByFile = @{}; RecordAllKillers = $false; MarkTests = $Mark
-            Killers = New-PSMutationKillerMemory }
-        $job = Start-PSMutationWorkerJob -Schedule ([pscustomobject]@{ Next = 0 }) -Context $ctx -WorkerId 0
+            FirstPass = @{} }
+        $job = Start-PSMutationWorkerJob -Schedule ([pscustomobject]@{ Next = 0 }) -Context $ctx -WorkerId 0 -Index 0
         if ($Mark) {
             $script:seenTest | Should-BeLikeString '*# psmutant mutant 3 *'
             @($job.TestOriginals).Count | Should-Be 1
@@ -1301,105 +1292,100 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
     }
 }
 
-Describe 'the tests that killed a neighbour run first (#254)' {
-    # Real worker runspaces running a stub child. The stub logs whether every killer was asked for
-    # ('all' -- a proof, here), the names it was told to run, and the source it saw; and answers by
-    # name: 'D.alone' passes alone, 'D.needs' fails alone (it depends on another test), a mutant
-    # spelled with a K is killed by both in a whole run and by any name tried first, one with an H
-    # hangs a first pass, and one with a Q is killed by 'D.alone' alone.
+Describe 'the tests that reach a mutant run first' {
+    # Real worker runspaces running a stub child. The stub logs the names it was told to run and the
+    # source it saw. By a letter in the mutated text: a K is killed by 'D.good' in a first pass and in
+    # the whole files, an L only in a first pass, a U by 'D.unsure' in a first pass, and an H hangs one.
     BeforeEach {
-        $script:kfSrc = Join-Path $TestDrive "kf-$([System.Guid]::NewGuid().ToString('N')).ps1"
-        $script:kfLog = "$script:kfSrc.log"
-        Set-Content -LiteralPath $script:kfSrc -Value 'x' -NoNewline
-        $script:kfStub = @"
+        $script:fpSrc = Join-Path $TestDrive "fp-$([System.Guid]::NewGuid().ToString('N')).ps1"
+        $script:fpLog = "$script:fpSrc.log"
+        Set-Content -LiteralPath $script:fpSrc -Value 'x' -NoNewline
+        $script:fpStub = @"
 param(`$tests, `$recordAllKillers, `$sandboxRoot, `$filter)
-`$src = [System.IO.File]::ReadAllText('$script:kfSrc')
-`$named = @(`$filter).Count -gt 0
-Add-Content -LiteralPath '$script:kfLog' -Value ('{0}|{1}|{2}' -f (`$recordAllKillers ? 'all' : 'one'), (@(`$filter) -join ','), `$src)
-if (`$named -and `$recordAllKillers) {
-    if (`$src -eq 'slow') { Start-Sleep -Seconds 30 }
-    return [pscustomobject]@{ Result = 'Failed'; Ran = 2; Killers = @(); FailedPath = @('D.needs'); PassedPath = @('D.alone') }
+`$src = [System.IO.File]::ReadAllText('$script:fpSrc')
+Add-Content -LiteralPath '$script:fpLog' -Value ('{0}|{1}|{2}' -f (Split-Path -Leaf @(`$tests)[0]), (@(`$filter) -join ','), `$src)
+`$fails = ''
+if (@(`$filter).Count -gt 0) {
+    if (`$src -like '*H*') { Start-Sleep -Seconds 30 }
+    if (`$src -match '[KL]') { `$fails = 'D.good' }
+    if (`$src -like '*U*') { `$fails = 'D.unsure' }
 }
-if (`$named -and `$src -like '*H*') { Start-Sleep -Seconds 30 }
-if (`$named -and `$src -like '*K*') {
-    return [pscustomobject]@{ Result = 'Failed'; Ran = 1; Killers = @('alone'); FailedPath = @(`$filter)[0]; PassedPath = @() }
-}
-if (`$named) { return [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @(); FailedPath = @(); PassedPath = @(`$filter) } }
-if (`$src -like '*Q*') {
-    return [pscustomobject]@{ Result = 'Failed'; Ran = 1; Killers = @('alone'); FailedPath = @('D.alone'); PassedPath = @() }
-}
-if (`$src -like '*K*') {
-    return [pscustomobject]@{ Result = 'Failed'; Ran = 2; Killers = @('alone', 'needs'); FailedPath = @('D.alone', 'D.needs'); PassedPath = @() }
-}
-[pscustomobject]@{ Result = 'Passed'; Ran = 2; Killers = @(); FailedPath = @(); PassedPath = @('D.alone', 'D.needs') }
+elseif (`$src -like '*K*') { `$fails = 'D.good' }
+if (`$fails) { return [pscustomobject]@{ Result = 'Failed'; Ran = 1; Killers = @(`$fails); FailedPath = @(`$fails) } }
+[pscustomobject]@{ Result = 'Passed'; Ran = 2; Killers = @(); FailedPath = @() }
 "@
-        Mock Get-PSMutationWarmPesterScript { $script:kfStub }
-        function script:KfCand { param([int]$Id, [string]$Text, [string]$Function = 'F')
-            [pscustomobject]@{ Id = $Id; Function = $Function; File = $script:kfSrc; Line = 1; Operator = 'BinaryOperator'
-                Description = "x -> $Text"; StartOffset = 0; EndOffset = 1; Mutated = $Text }
+        Mock Get-PSMutationWarmPesterScript { $script:fpStub }
+        # One mutant for each text. Every one has a first pass, unless -Without names its place.
+        function script:FpLoop { param([string[]]$Text, [int[]]$Without = @(), $Rule = [pscustomobject]@{ Factor = 4; Floor = 15 }, [switch]$Quiet)
+            $script:fpSink = [System.Collections.Generic.List[object]]::new()
+            $cands = @(foreach ($t in $Text) {
+                    [pscustomobject]@{ Id = 1; Function = 'F'; File = $script:fpSrc; Line = 1; Operator = 'BinaryOperator'
+                        Description = "x -> $t"; StartOffset = 0; EndOffset = 1; Mutated = $t }
+                })
+            $pass = @{}
+            for ($i = 0; $i -lt $cands.Count; $i++) {
+                if ($i -notin $Without) {
+                    $pass[$i] = [pscustomobject]@{ Name = [string[]]@('D.good', 'D.unsure'); File = [string[]]@('some.Tests.ps1'); Seconds = 0.1; Suite = 's'
+                        Trusted = [System.Collections.Generic.HashSet[string]]::new([string[]]@('D.good')) }
+                }
+            }
+            $r = Invoke-PSMutationLoop -Sink $script:fpSink -Candidates $cands -FirstPass $pass `
+                -TestsByFile @{} -AllTests @((Join-Path $TestDrive 'all.Tests.ps1')) -TimeoutSeconds 30 -SandboxRoot $TestDrive -Quiet:$Quiet -TimeoutRule $Rule
+            return @($r | ForEach-Object Status) -join ' '
         }
-        function script:KfLoop { param([object[]]$Cands, [int]$Timeout = 30, [switch]$All, [bool]$On = $true, $Rule = [pscustomobject]@{ Factor = 4; Floor = 15 })
-            Invoke-PSMutationLoop -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $Cands `
-                -TestsByFile @{} -AllTests @((Join-Path $TestDrive 'all.Tests.ps1')) -TimeoutSeconds $Timeout `
-                -SandboxRoot $TestDrive -Quiet -RecordAllKillers:$All -KillersFirst $On -TimeoutRule $Rule
-        }
-        function script:KfLog { @(Get-Content -LiteralPath $script:kfLog) }
+        function script:FpLog { @(Get-Content -LiteralPath $script:fpLog) -join ' ' }
     }
     AfterEach { Close-PSMutationWarmRunspacePool }
 
-    It 'proves what a kill taught on unmutated source, then tries only the proven test first' {
-        $r = KfLoop @((KfCand 1 'K1'), (KfCand 2 'K2'), (KfCand 3 'S'))
-        @($r | ForEach-Object Status) | Should-BeCollection @('Killed', 'Killed', 'Survived')
-        # The second kill came from the first test alone, and is named by it.
-        @($r[1].KilledBy) | Should-BeCollection @('alone')
-        # Proved between mutants, against the source as it was before any of them; 'D.needs' failed
-        # alone and is never tried; the survivor's first test passed, so its whole files ran after.
-        KfLog | Should-BeCollection @('one||K1', 'all|D.alone,D.needs|x', 'one|D.alone|K2', 'one|D.alone|S', 'one||S')
-    }
-
-    It 'proves a single learned name too' {
-        # One killer is one name waiting, and a proof starts for it.
-        $null = KfLoop @((KfCand 1 'Q1'), (KfCand 2 'K2'))
-        KfLog | Should-BeCollection @('one||Q1', 'all|D.alone|x', 'one|D.alone|K2')
-    }
-
-    It 'proves a name once, however many mutants it kills' {
-        $null = KfLoop @((KfCand 1 'K1'), (KfCand 2 'K2'), (KfCand 3 'K3'))
-        @(KfLog | Where-Object { $_ -like 'all*' }).Count | Should-Be 1
-    }
-
-    It 'does none of it when <Why>' -ForEach @(
-        @{ Why = 'every killer is recorded'; All = $true; On = $true; Kind = 'all' }
-        @{ Why = 'the config turns it off'; All = $false; On = $false; Kind = 'one' }
-    ) {
-        $r = KfLoop @((KfCand 1 'K1'), (KfCand 2 'K2')) -All:$All -On $On
-        @($r | ForEach-Object Status) | Should-BeCollection @('Killed', 'Killed')
-        KfLog | Should-BeCollection @("$Kind||K1", "$Kind||K2")
-    }
-
-    It 'trusts nothing from a proof that ran out of time, and still finishes the run' {
-        # The source reads 'slow' between mutants here, so the proof hangs and is cut off.
-        Set-Content -LiteralPath $script:kfSrc -Value 'slow' -NoNewline
-        $c1 = KfCand 1 'K1'; $c1.EndOffset = 4
-        $c2 = KfCand 2 'K2'; $c2.EndOffset = 4
-        $r = KfLoop @($c1, $c2) -Timeout 2
-        @($r | ForEach-Object Status) | Should-BeCollection @('Killed', 'Killed')
-        KfLog | Should-BeCollection @('one||K1', 'all|D.alone,D.needs|slow', 'one||K2')
+    It 'takes a trusted kill at once, and lets the whole files decide everything else' {
+        # The first mutant is the one in twenty that runs both, and the fourth has no first pass.
+        FpLoop @('K0', 'K1', 'S2', 'K3', 'U4') -Without 3 -Quiet | Should-Be 'Killed Killed Survived Killed Survived'
+        $some = 'some.Tests.ps1|D.good,D.unsure'
+        FpLog | Should-Be "$some|K0 all.Tests.ps1||K0 $some|K1 $some|S2 all.Tests.ps1||S2 all.Tests.ps1||K3 $some|U4 all.Tests.ps1||U4"
+        @($script:fpSink[1].KilledBy) -join ',' | Should-Be 'D.good'
+        [System.IO.File]::ReadAllText($script:fpSrc) | Should-Be 'x'
     }
 
     It 'cuts off a first pass that hangs, on its own short deadline, and lets the whole files decide' {
-        # The first pass is sized from the proof -- here the floor, one second -- not from the
-        # mutant's own deadline, and its expiry is not a TimedOut verdict: the whole run kills it.
+        # Its expiry is not a TimedOut verdict: the whole run kills the mutant.
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $r = KfLoop @((KfCand 1 'K1'), (KfCand 2 'KH2')) -Rule ([pscustomobject]@{ Factor = 1; Floor = 1 })
+        FpLoop @('KH') -Rule ([pscustomobject]@{ Factor = 1; Floor = 1 }) -Quiet | Should-Be 'Killed'
         $sw.Elapsed.TotalSeconds | Should-BeLessThan 20
-        @($r | ForEach-Object Status) | Should-BeCollection @('Killed', 'Killed')
-        KfLog | Should-BeCollection @('one||K1', 'all|D.alone,D.needs|x', 'one|D.alone|KH2', 'one||KH2')
+        FpLog | Should-Be 'some.Tests.ps1|D.good,D.unsure|KH all.Tests.ps1||KH'
     }
 
-    It 'stops proving once every mutant has been dispatched' {
-        # The last mutant's kill teaches something nobody is left to use.
-        $null = KfLoop @((KfCand 1 'K1'))
-        KfLog | Should-BeCollection @('one||K1')
+    It 'decides every quick kill again once the whole files disagree with one, and tries no more' {
+        # The twenty-first is checked, and survives the whole files. Two before it were quick kills.
+        $text = @('S') * 23
+        $text[4] = 'L4'; $text[5] = 'K5'; $text[20] = 'L20'; $text[21] = 'L21'
+        $script:fpSaid = @()
+        Mock Write-PSMutationOutput { if (-not $Quiet) { $script:fpSaid += $Lines } }
+        FpLoop $text -Without (@(0..3) + @(6..19)) -Quiet | Should-Be ((@('Survived') * 5 + 'Killed' + @('Survived') * 17) -join ' ')
+        FpLog | Should-BeLikeString '*|D.good,D.unsure|L20 all.Tests.ps1||L20 all.Tests.ps1||L4 all.Tests.ps1||K5 all.Tests.ps1||L21 all.Tests.ps1||S'
+        $script:fpSink.Count | Should-Be 23
+        # Said once, also with -Quiet: verdicts that were printed have changed.
+        @($script:fpSaid).Count | Should-Be 1
+        $script:fpSaid[0].Role | Should-Be 'Bad'
+        $script:fpSaid[0].Text | Should-MatchString '^  A selected test killed .*fp-.*\.ps1:1, and the whole test files do not\. 2 earlier kill\(s\) of the same test files are decided again'
+    }
+
+    It 'finishes the mutants it decides again when the check was of the last one' {
+        $text = @('S') * 21
+        $text[19] = 'L19'; $text[20] = 'L20'
+        FpLoop $text -Without (0..18) -Quiet | Should-Be ((@('Survived') * 21) -join ' ')
+    }
+
+    It 'takes no quick kill of a suite that is no longer believed, from a pass that was running' {
+        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = 'Failed'; FailedPath = @('D.good'); Killers = @('D.good') } }
+        $job = StubJob -Source ([pscustomobject]@{ File = $script:fpSrc }) -Index 1
+        $job.Clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $job = Add-PSMutationJobPlan -Job $job -TimeoutSeconds 1 -Whole @{ Tests = @('all.Tests.ps1'); Root = "$TestDrive"; TimeoutSeconds = 9 } `
+            -FirstPass ([pscustomobject]@{ Suite = 's'; Trusted = [System.Collections.Generic.HashSet[string]]::new([string[]]@('D.good')) })
+        $schedule = [pscustomobject]@{ Distrusted = [System.Collections.Generic.HashSet[string]]::new([string[]]@('s')) }
+        Step-PSMutationFirstPass -Schedule $schedule -Job $job -State 'Complete' -Context ([pscustomobject]@{ Process = $false })
+        $job.Quick | Should-BeFalse
+        $job.Audit | Should-BeFalse
+        Should-BeNull -Actual $job.Whole
+        $job.TimeoutSeconds | Should-Be 9
     }
 }

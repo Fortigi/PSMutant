@@ -242,16 +242,52 @@ because nothing ever reads it back and a gate script has no sandbox to put it in
 The lesson is the general one: a cleanup that matches by NAME is a cleanup that a new name silently
 escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
 
-- **`killersFirst` is off by default and stays off in the self config, because only the whole
-  covering files give the exact verdict.** A test that passed alone on unmutated source can still fail
-  alone on a mutant the whole file lets survive: an earlier test filled a cache, so the mutated line
-  never ran there. `EndToEnd.Tests.ps1` pins that example both ways.
+- **`selectedTests` is off by default and stays off in the self config, because only the whole
+  covering files give the exact verdict.** It replaced `killersFirst`, which first tried the tests that had
+  killed a mutant nearby. That called any test a killer that failed alone, so it counted kills the whole
+  files would not give, and which ones depended on which mutant finished first.
 
-  Three ways to keep it on were weighed. Confirming each kill with the whole file costs more than not
-  trying first at all. Calling a test that fails alone a kill makes the score depend on which mutant
-  finished first. Finding the tests that share state, by comparing each test alone and in its file, was
-  built and tried: it runs unmutated source, so it misses state that only the mutant leaves behind and
-  state in a .NET static. A way back needs to run, in file order, every test that reaches the line.
+  What makes the new first pass safer, and why each part is there:
+
+  - **All tests that reach the line run, in file order**, not a guess at the best three. What an earlier
+    reaching test leaves behind, also when only the mutant leaves it, is then there as in the whole file.
+  - **A kill counts only by a trusted test.** Each is run alone and compared with its place in the whole
+    file, on unmutated source: the same commands and functions equally often, the same setup, and the same
+    text for every name it can read. `PSMutation.StateUse.ps1` finds those names in the source. It takes
+    too many rather than too few: a name read by code that no test owns counts for every test.
+  - **Counts, not only lines.** A test that finds a filled cache may run the same lines in another order or
+    number.
+  - **The setup is compared as well.** Pester runs a `BeforeAll` just before the first test of its block, so alone a test's
+    setup does more. That is fine when it already ran earlier in the file, and distrusted when it did not.
+  - **What an earlier test leaves in a name this test reads makes it distrusted**, even if both runs agree on
+    unmutated source. The mutant could change what is left.
+  - **One in twenty quick kills is checked** with the whole files. A disagreement ends the first pass for
+    those files, and every earlier quick kill by them runs again.
+
+  **The known gap** is state that no code names: a .NET static, a server, a file outside the sandbox, set by a
+  test that never reaches the line. The check of one in twenty can miss it. `EndToEnd.Tests.ps1` pins the
+  cases it does get right.
+
+- **The map is made after every worker's green check, in processes of its own.** That check runs each suite
+  in one more worker after all others, to find what a file leaves behind. Breakpoints and
+  hooked copies of the test files must not be part of it, and the check must not count on a map. So
+  the two passes are independent, and the first mutant still meets workers that ran only what they ran
+  without the setting. One Pester run cannot do both: counting makes a suite several times slower, and the
+  check needs its real time.
+
+  - **Hooks are text in the copy of the test file, on the line of the `It`.** Pester has no event for "this
+    test starts" that sees the test's own variables. The first statement of the body does, and staying on
+    the same line keeps every line number.
+  - **The recorder's own variables have a prefix.** It looks names up from inside a test, so a `$m` of its own
+    hid a test's `$m`. That was found because its `$m` was a module, which costs 0.7 seconds to write out: one
+    test file took 443 seconds to record. A module now counts as its path.
+  - **A breakpoint at the column of an `if` keyword never fires.** The commands come from Pester's own
+    coverage, so a line is reached here exactly when the baseline calls it covered. Function calls are
+    counted by command breakpoints.
+  - **The limits on when to measure are about cost, not about safety.** Under ten mutants a file is not
+    recorded. Tests run alone only when that costs at most half of what the mutants can take on whole
+    files. The first pass is dropped when it would take more than half of the files' time, or when
+    more than half of the tests in it are not trusted, because its failures would then mostly be repeated.
 
 - **MORE WORKERS IS NOT MONOTONICALLY BETTER, and the `x workers` budget is well calibrated. Both
   were measured, and the second retired an issue rather than closing one** (#217). Interleaved in

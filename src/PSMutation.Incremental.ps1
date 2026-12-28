@@ -41,12 +41,12 @@ function New-PSMutationIncrementalBasis {
         [Parameter(Mandatory)] [bool]$RecordAllKillers,
         # A run with it on can hold kills the whole files would not give, so a run without it must
         # not take them over.
-        [Parameter(Mandatory)] [bool]$KillersFirst
+        [Parameter(Mandatory)] [bool]$SelectedTests
     )
     return [ordered]@{
         psmutant = $ModuleVersion; pester = $PesterVersion; powershell = $PowerShellVersion
         timeoutFactor = [double]$TimeoutRule.Factor; timeoutFloorSeconds = [double]$TimeoutRule.Floor
-        recordAllKillers = $RecordAllKillers; killersFirst = $KillersFirst
+        recordAllKillers = $RecordAllKillers; selectedTests = $SelectedTests
     }
 }
 

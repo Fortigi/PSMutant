@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PSMutant.psm1'
-    ModuleVersion     = '0.10.2'
+    ModuleVersion = '0.11.0'
     GUID              = '9c19f399-e58d-4087-829a-22e5a7ec3282'
     Author            = 'Fortigi'
     CompanyName       = 'Fortigi'
@@ -40,11 +40,13 @@
             Tags         = @('mutation-testing', 'testing', 'pester', 'ast', 'quality', 'test-quality', 'coverage')
             LicenseUri   = 'https://github.com/Fortigi/PSMutant/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
-            ReleaseNotes = 'PSMutant 0.10.2
+            ReleaseNotes = 'PSMutant 0.11.0
 
-- Nothing changes in how PSMutant runs or scores.
+- selectedTests replaces killersFirst, and a config that still has killersFirst stops.
+- A mutant can start with only the tests that reach its line.
+- The report holds selectedTests in place of killersFirst.
 
-Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.2'
+Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.0'
         }
     }
 }

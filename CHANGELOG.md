@@ -1,16 +1,32 @@
-## [0.10.2] - 2026-12-28
+## [0.11.0] - 2026-12-28
 
 ### For consumers
 
-**Nothing changes in how PSMutant runs or scores.** Its largest source file is divided into four, which
-makes the next changes smaller and easier to check. Every mutant keeps the verdict it had, and existing
-configurations and baselines keep working.
+**`selectedTests` replaces `killersFirst`, and a config that still has `killersFirst` stops.** The
+error names the new setting. Remove the line `"killersFirst": ...` from the config for the exact score, or
+write `"selectedTests": true` instead for a faster run. `killersFirst` first tried the tests that had
+killed a mutant nearby, and could count a surviving mutant as killed. Both settings are off when left out,
+so a config without `killersFirst` runs as before.
+
+**A mutant can start with only the tests that reach its line.** With `selectedTests` on, PSMutant first
+measures which tests reach which line, and which behave the same alone as in their file. Only a failure
+of such a test kills a mutant at once; otherwise the whole test files run, as they do without it. One in
+twenty of these quick kills is checked with the whole files. One gap remains: state that no code names,
+such as a static property of a .NET class, set by a test that never reaches the line. The score can then
+be too high, so keep a run without it for the score you gate on. The README has the details and times.
+
+**The report holds `selectedTests` in place of `killersFirst`.** `-ResumeFrom` and `-MergeIntoBaseline`
+refuse a report made with it on, unless the run has it on as well. They still refuse a report made with
+`killersFirst`, or one that does not say.
 
 ### Internal
 
+- `PSMutation.Killers.ps1` is gone. `PSMutation.TestSelection.ps1`, `PSMutation.TestMap.ps1` and
+  `PSMutation.StateUse.ps1` hold the choice of tests, the measurement, and the state a test can read.
 - `PSMutation.Runner.ps1` keeps the workers and the mutant loop. What comes before the first mutant is in
   `PSMutation.Preparation.ps1`, the covered lines and the choice of mutants in `PSMutation.Coverage.ps1`,
-  and what an outcome means in `PSMutation.Verdict.ps1`. Each has its own covering suite.
+  and what an outcome means in `PSMutation.Verdict.ps1`. Each has its own covering suite, and every
+  mutant kept its verdict.
 - The self-mutation run on GitHub is divided by whole files and no longer cuts a file by line number.
 
 ## [0.10.1] - 2026-12-28

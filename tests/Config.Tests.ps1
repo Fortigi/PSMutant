@@ -442,20 +442,28 @@ Describe 'Get-PSMutationTimeoutRule' {
     }
 }
 
-Describe 'Get-PSMutationKillersFirst' {
+Describe 'Get-PSMutationSelectedTest' {
     It 'is <Expected> for <Why>' -ForEach @(
         @{ Why = 'a config that omits it'; Json = '{ "mutate": ["a"] }'; Expected = $false }
-        @{ Why = 'an explicit false'; Json = '{ "killersFirst": false }'; Expected = $false }
-        @{ Why = 'an explicit true'; Json = '{ "killersFirst": true }'; Expected = $true }
+        @{ Why = 'an explicit false'; Json = '{ "selectedTests": false }'; Expected = $false }
+        @{ Why = 'an explicit true'; Json = '{ "selectedTests": true }'; Expected = $true }
+        # Which has to run every test anyway.
+        @{ Why = 'a config that records all killers'; Json = '{ "selectedTests": true, "recordAllKillers": true }'; Expected = $false }
     ) {
-        (Get-PSMutationKillersFirst -Cfg ($Json | ConvertFrom-Json)) | Should-Be $Expected
+        (Get-PSMutationSelectedTest -Cfg ($Json | ConvertFrom-Json)) | Should-Be $Expected
     }
 
     It 'is a key the config accepts, and refuses a string for it' {
         # A string is truthy whatever it says, so "no" would mean yes.
-        Should-BeNull -Actual (Get-PSMutationConfigTypeFault -Cfg ('{ "mutate": ["a.ps1"], "tests": {}, "killersFirst": false }' | ConvertFrom-Json))
-        Get-PSMutationConfigTypeFault -Cfg ('{ "mutate": ["a.ps1"], "tests": {}, "killersFirst": "no" }' | ConvertFrom-Json) |
-            Should-BeLikeString '*killersFirst*'
+        Should-BeNull -Actual (Get-PSMutationConfigTypeFault -Cfg ('{ "mutate": ["a.ps1"], "tests": {}, "selectedTests": false }' | ConvertFrom-Json))
+        Get-PSMutationConfigTypeFault -Cfg ('{ "mutate": ["a.ps1"], "tests": {}, "selectedTests": "no" }' | ConvertFrom-Json) |
+            Should-BeLikeString '*selectedTests*'
+    }
+
+    It 'is named by the error for the killersFirst it replaced, whatever that was set to' {
+        # Among the valid keys alone, nothing says which one took its place.
+        Get-PSMutationNameFault -Cfg ('{ "mutate": ["a.ps1"], "tests": {}, "killersFirst": false }' | ConvertFrom-Json) |
+            Should-BeLikeString "The config key 'killersFirst' no longer exists. Use 'selectedTests' instead*"
     }
 }
 
@@ -476,10 +484,10 @@ Describe 'the defaults the README documents' {
         Should-BeTrue -Actual (Get-PSMutationCoveredLinesOnly -Cfg ('{}' | ConvertFrom-Json))
     }
 
-    It 'defaults killersFirst to false, in the schema too' {
+    It 'defaults selectedTests to false, in the schema too' {
         # On, it can count a kill the whole files would not give, so nobody gets it unasked.
-        Should-BeFalse -Actual (Get-PSMutationKillersFirst -Cfg ('{}' | ConvertFrom-Json))
-        Should-BeFalse -Actual (Get-PSMutationConfigSchema | ConvertFrom-Json).properties.killersFirst.default
+        Should-BeFalse -Actual (Get-PSMutationSelectedTest -Cfg ('{}' | ConvertFrom-Json))
+        Should-BeFalse -Actual (Get-PSMutationConfigSchema | ConvertFrom-Json).properties.selectedTests.default
     }
 
     It 'defaults sandboxSubtrees to src and tests' {

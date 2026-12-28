@@ -5,7 +5,7 @@
   hazard `-MergeIntoBaseline` guards: adding a test cannot revive a mutant the earlier run killed,
   but editing or deleting one can, and a resume never re-looks. `Get-PSMutationResumeFault` asks
   four questions in order -- is it a Partial report, was it numbered against this source
-  (`Test-PSMutationRecheckCompatible`), can `killersFirst` have decided its kills
+  (`Test-PSMutationRecheckCompatible`), can a first pass have decided its kills
   (`Get-PSMutationShortcutFault`), could the verdicts have gone stale (`Get-PSMutationMergeFault`) --
   and only the first is its own.
 
@@ -22,6 +22,13 @@
   What DID have to land first was `testFiles` on the partial report. Without it
   `Get-PSMutationMergeFault` refuses outright -- correctly, since it cannot tell -- and every
   resume there could ever be would be refused.
+
+- **`selectedTests` took the place of `killersFirst` in this guard.** It can still count a survivor as
+  killed, by state that no code names, so a report made with it on is refused in the same way. A new
+  report no longer writes `killersFirst`; the schema keeps it as optional, because older reports have it. A
+  report with neither field is refused. A run with `selectedTests` on does not accept a report made with
+  `killersFirst`: that made more kinds of wrong kills than its own. The rest of this entry is about
+  `killersFirst`, and its reasons hold for both.
 
 - **A merge or a resume asks the report whether `killersFirst` was on, not which version wrote it.**
   That setting can count a survivor as killed, and a carried-over kill is never run again. 0.10.0 turned

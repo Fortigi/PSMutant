@@ -160,6 +160,11 @@ function Get-PSMutationUnknownKeyMessage {
     # cannot name the very schema it is written against.
     if ($Name.StartsWith('_') -or $Name -eq '$schema') { return $null }
     if ($Known -contains $Name) { return $null }
+    # Named, because the nearest valid name is no help: the setting that replaced it is spelled
+    # differently, and works differently.
+    if ($Name -eq 'killersFirst') {
+        return "The $Where key 'killersFirst' no longer exists. Use 'selectedTests' instead: it also tries a few tests before the whole test files, but chooses the tests that reach the mutant's line."
+    }
     $near = Get-PSMutationNearestName -Name $Name -Candidates $Known
     $hint = $near ? " Did you mean '$near'?" : ''
     return "Unknown $Where key '$Name'.$hint Valid keys: $(($Known | Sort-Object) -join ', ')."
@@ -413,19 +418,20 @@ function Get-PSMutationCoveredLinesOnly {
     return [bool]$Cfg.coveredLinesOnly
 }
 
-function Get-PSMutationKillersFirst {
+function Get-PSMutationSelectedTest {
     <#
     .SYNOPSIS
-        Whether a mutant tries the tests that killed its neighbours before its whole covering files.
+        Whether a mutant tries the tests that reach its line before its whole covering files.
     #>
-    # Default FALSE, because it can turn a survivor into a kill, and only the whole files give the
-    # exact verdict. Passing alone on unmutated source is no proof that a test's failure alone is one
-    # the whole files would show: an earlier test can leave state, such as a cached value, that hides
-    # the mutated line from it. Absent needs no branch: [bool]$null is already false.
+    # Default FALSE, because only the whole files give the exact verdict. A kill counts early only from
+    # a test that behaves the same alone as in its place in the file, but state that no code names, such
+    # as a value in a .NET static, does not show in that comparison. Absent needs no branch:
+    # [bool]$null is already false.
     [OutputType([bool])]
     [CmdletBinding()]
     param($Cfg)
-    return [bool]$Cfg.killersFirst
+    # Off under recordAllKillers, which has to run every test anyway.
+    return [bool]$Cfg.selectedTests -and -not (Get-PSMutationRecordEveryKiller -Cfg $Cfg)
 }
 
 # The commands whose arguments are not mutated when a config says nothing (#263): logging only.

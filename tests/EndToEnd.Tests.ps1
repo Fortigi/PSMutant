@@ -2417,48 +2417,90 @@ Describe 'V' {
             Should-Be '2 + -> - Killed|3 -eq -> -ne Survived|3 + -> - Survived|4 + -> - Killed'
     }
 
-    It 'is counted as killed when the config asks for killersFirst, as the README warns' {
-        Invoke-Hidden -Name 'first' -Extra @{ killersFirst = $true } |
-            Should-Be '2 + -> - Killed|3 -eq -> -ne Killed|3 + -> - Killed|4 + -> - Killed'
-    }
-
-    It 'is evaluated again by -Incremental after a recheck with killersFirst was merged in' {
-        $null = Invoke-Hidden -Name 'inc' -Extra @{}
-        $null = Invoke-Hidden -Name 'incfirst' -Extra @{ killersFirst = $true }
-        $report = Join-Path $script:hd 'reports/inc.json'
-        $plain = @{ ConfigFile = Join-Path $script:hd 'inc.json'; SourceRoot = $script:hd; Quiet = $true }
-        $null = Invoke-PSMutation @plain -Incremental
-        # Unchanged, the report is reused whole, so it is the merge that stops it below.
-        $null = Invoke-PSMutation @plain -Incremental
-        (Get-Content $report -Raw | ConvertFrom-Json).reused | Should-Be 4
-        $null = Invoke-PSMutation -ConfigFile (Join-Path $script:hd 'incfirst.json') -SourceRoot $script:hd -Quiet `
-            -RecheckFrom $report -MergeIntoBaseline
-        Should-BeTrue -Actual (Get-Content $report -Raw | ConvertFrom-Json).killersFirst
-        $null = Invoke-PSMutation @plain -Incremental
-        $after = Get-Content $report -Raw | ConvertFrom-Json
-        $after.reused | Should-Be 0
-        $after.killed | Should-Be 2
-        Should-BeFalse -Actual $after.killersFirst
-    }
-
-    It 'does not carry those kills into a run without killersFirst, by merging or by resuming' {
+    It 'does not carry the kills of a run with selectedTests into a run without it, by merging or by resuming' {
         $null = Invoke-Hidden -Name 'plain' -Extra @{}
-        $null = Invoke-Hidden -Name 'shortcut' -Extra @{ killersFirst = $true }
+        $null = Invoke-Hidden -Name 'selected' -Extra @{ selectedTests = $true }
         $plain = Join-Path $script:hd 'reports/plain.json'
-        $shortcut = Join-Path $script:hd 'reports/shortcut.json'
-        $before = Get-Content $shortcut -Raw
+        $selected = Join-Path $script:hd 'reports/selected.json'
+        $before = Get-Content $selected -Raw
         $run = @{ ConfigFile = Join-Path $script:hd 'plain.json'; SourceRoot = $script:hd; Quiet = $true }
         # The report of the plain run merges, so it is the setting that refuses the other one.
         (Invoke-PSMutation @run -RecheckFrom $plain -MergeIntoBaseline).Rechecked | Should-Be 2
-        { Invoke-PSMutation @run -RecheckFrom $shortcut -MergeIntoBaseline } |
-            Should-Throw -ExceptionMessage 'Cannot merge into*made with killersFirst on*'
-        Get-Content $shortcut -Raw | Should-Be $before
+        { Invoke-PSMutation @run -RecheckFrom $selected -MergeIntoBaseline } |
+            Should-Throw -ExceptionMessage 'Cannot merge into*made with selectedTests on*'
+        Get-Content $selected -Raw | Should-Be $before
         # The same verdicts as an interrupted run would have left them.
         $doc = $before | ConvertFrom-Json
         $doc | Add-Member -NotePropertyName mode -NotePropertyValue 'Partial'
         $partial = Join-Path $script:hd 'reports/partial.json'
         $doc | ConvertTo-Json -Depth 8 | Set-Content $partial -Encoding utf8
-        { Invoke-PSMutation @run -ResumeFrom $partial } | Should-Throw -ExceptionMessage 'Cannot resume from*made with killersFirst on*'
+        { Invoke-PSMutation @run -ResumeFrom $partial } | Should-Throw -ExceptionMessage 'Cannot resume from*made with selectedTests on*'
+    }
+}
+
+Describe 'a run with selectedTests' {
+    # Twelve tests that reach nothing below them stand between the ones of each case, so that a first
+    # pass is a small part of the file. Every case is a way in which a test alone gives a kill that the
+    # whole file does not, or in which it is right.
+    BeforeAll {
+        $script:se = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-selected-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $script:se 'src'), (Join-Path $script:se 'tests') -Force | Out-Null
+        @'
+function Get-Plain($n) { return $n + 1 }
+function Get-Cached {
+    if ($null -eq $script:cache) { $script:cache = 5 + 1 }
+    return $script:cache
+}
+function Get-Setting { if (-not $env:PSMUT_SELECTED_FIXTURE) { return 2 + 2 }; return 4 }
+function Get-Other($n) { return $n - 1 }
+function Get-Unseen { return 3 * 1 }
+function Get-Sum($a, $b, $c, $d) { return $a + $b + $c + $d }
+'@ | Set-Content (Join-Path $script:se 'src/v.ps1') -Encoding utf8
+        @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'v.ps1') }
+Describe 'V' {
+    It 'plain' { Get-Plain 1 | Should -Be 2 }
+    It 'seeds the cache' { $script:cache = 6; $script:cache | Should -Be 6 }
+    It 'reads the cache' { Get-Cached | Should -Be 6 }
+    It 'sets the variable' { $env:PSMUT_SELECTED_FIXTURE = 'on'; $env:PSMUT_SELECTED_FIXTURE | Should -Be 'on' }
+    It 'reads the setting' { Get-Setting | Should -Be 4 }
+    It 'slow <n>' -ForEach @(foreach ($n in 1..12) { @{ n = $n } }) { Start-Sleep -Milliseconds 60; $n | Should -BeGreaterThan 0 }
+    It 'other' { Get-Other 2 | Should -Be 1 }
+    It 'unseen' { Get-Unseen | Should -Be 3 }
+    It 'sum' { Get-Sum 1 2 3 4 | Should -Be 10 }
+    AfterAll { $env:PSMUT_SELECTED_FIXTURE = $null }
+}
+'@ | Set-Content (Join-Path $script:se 'tests/v.Tests.ps1') -Encoding utf8
+        function script:Invoke-Selected { param([string]$Name, [bool]$On, [int]$Workers)
+            $config = Join-Path $script:se "$Name.json"
+            @{ mutate = @('src/v.ps1'); tests = @{ 'src/v.ps1' = @('tests/v.Tests.ps1') }; operators = @('BinaryOperator', 'NumberLiteral')
+                reportPath = "reports/$Name.json"; selectedTests = $On; workers = $Workers } | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+            $said = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:se 6>&1 | Out-String
+            $doc = Get-Content (Join-Path $script:se "reports/$Name.json") -Raw | ConvertFrom-Json
+            return [pscustomobject]@{ Said = $said; Doc = $doc; Verdict = @($doc.mutants | ForEach-Object { "$($_.Line) $($_.Description) $($_.Status)" }) -join "`n" }
+        }
+    }
+
+    AfterAll { Remove-Item $script:se -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'gives every mutant the verdict of the whole files, with one worker and with two, and changes no file' {
+        $before = Get-ChildItem $script:se -Recurse -File -Include '*.ps1' | Get-FileHash | ForEach-Object Hash
+        $whole = Invoke-Selected -Name 'whole' -On $false -Workers 1
+        # Both kinds, or the comparison would hold for any run that calls everything the same.
+        $whole.Verdict | Should-MatchString '3 5 -> 6 Survived'
+        $whole.Verdict | Should-MatchString '1 \+ -> - Killed'
+        foreach ($workers in 1, 2) {
+            $got = Invoke-Selected -Name "on$workers" -On $true -Workers $workers
+            $got.Verdict | Should-Be $whole.Verdict
+            $got.Doc.selectedTests | Should-BeTrue
+            # It did try some first, or the line above says nothing.
+            $got.Said | Should-MatchString 'Selected tests: ([5-9]|\d\d) of \d+ mutant'
+        }
+        $whole.Doc.selectedTests | Should-BeFalse
+        (Get-ChildItem $script:se -Recurse -File -Include '*.ps1' | Get-FileHash | ForEach-Object Hash) -join ',' | Should-Be ($before -join ',')
+        # Nor does it leave a sandbox of the recording behind.
+        @(Get-ChildItem ([System.IO.Path]::GetTempPath()) -Directory -Filter "psmut-sandbox-$PID-*" |
+                Where-Object { Test-Path (Join-Path $_.FullName 'tests/v.Tests.ps1') }).Count | Should-Be 0
     }
 }
 

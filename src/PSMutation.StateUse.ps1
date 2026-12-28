@@ -1,0 +1,233 @@
+# Which state each piece of code READS: the variables and environment variables that something else
+# can have set. A test that fails alone is only believed when nothing it reads differs from its place
+# in the whole file (PSMutation.TestSelection.ps1), and this file says what it reads.
+#
+# From the syntax tree alone, so nothing runs. State read without naming it is not seen: a variable
+# reached through Get-Variable, a value in a .NET static, a service.
+#
+# Pure, apart from parsing the files.
+
+# Never the state of a test: names PowerShell fills in itself, and Pester's own.
+$script:PSMutationAutomaticVariable = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@('_', 'args', 'psitem', 'input', 'this', 'matches', 'null', 'true', 'false', 'pid', 'host', 'pwd',
+        'executioncontext', 'psscriptroot', 'pscommandpath', 'psboundparameters', 'pscmdlet', 'myinvocation', 'testdrive'),
+    [System.StringComparer]::Ordinal)
+
+function Get-PSMutationStateName {
+    # The one spelling of a variable's name as state: lower case and without its scope, because
+    # $script:Cache and $cache can be the same variable. An environment variable keeps its case,
+    # which matters outside Windows, and its prefix.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.VariablePath]$Path)
+    $name = $Path.UserPath.Substring($Path.UserPath.IndexOf(':') + 1)
+    if ($Path.DriveName -eq 'env') { return "env:$name" }
+    return $name.ToLowerInvariant()
+}
+
+function Get-PSMutationAssignedVariable {
+    # The variables that an assignment to this target replaces whole. An assignment to a member or an
+    # element changes a value that was there, so it replaces none.
+    [OutputType([System.Management.Automation.Language.Ast])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Target)
+    if ($Target -is [System.Management.Automation.Language.VariableExpressionAst]) { return $Target }
+    if ($Target -is [System.Management.Automation.Language.AttributedExpressionAst]) { return Get-PSMutationAssignedVariable -Target $Target.Child }
+    if ($Target -is [System.Management.Automation.Language.ArrayLiteralAst]) {
+        foreach ($e in $Target.Elements) { Get-PSMutationAssignedVariable -Target $e }
+    }
+}
+
+function Get-PSMutationVariableWrite {
+    <#
+    .SYNOPSIS
+        Where in one body a variable certainly holds what that body itself put there. Pure.
+    .DESCRIPTION
+        One { Name; Start; End } for each write: between those offsets, a read of the name finds this
+        body's own value. After an assignment that is the rest of the block the assignment stands in,
+        and no further: an assignment inside an `if` says nothing about the code after it. A foreach
+        variable holds in its loop, and a parameter in its whole function.
+    #>
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Body)
+    foreach ($a in $Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)) {
+        $block = $a.Parent
+        # Only a plain `=`: `+=` reads the value first. An assignment inside an expression or a
+        # condition has another parent, and is left out.
+        if ($a.Operator -ne 'Equals' -or ($block -isnot [System.Management.Automation.Language.StatementBlockAst] -and
+                $block -isnot [System.Management.Automation.Language.NamedBlockAst])) { continue }
+        foreach ($v in (Get-PSMutationAssignedVariable -Target $a.Left)) {
+            [pscustomobject]@{ Name = $v.VariablePath.UserPath; Start = $a.Extent.EndOffset; End = $block.Extent.EndOffset }
+            # The target itself, which is no read.
+            [pscustomobject]@{ Name = $v.VariablePath.UserPath; Start = $v.Extent.StartOffset; End = $v.Extent.EndOffset }
+        }
+    }
+    foreach ($f in $Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.ForEachStatementAst] }, $true)) {
+        [pscustomobject]@{ Name = $f.Variable.VariablePath.UserPath; Start = $f.Body.Extent.StartOffset; End = $f.Body.Extent.EndOffset }
+        [pscustomobject]@{ Name = $f.Variable.VariablePath.UserPath; Start = $f.Variable.Extent.StartOffset; End = $f.Variable.Extent.EndOffset }
+    }
+    foreach ($p in $Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.ParameterAst] }, $true)) {
+        # The parent is the param() block, or the function itself for `function F($a)`.
+        $owner = $p.Parent -is [System.Management.Automation.Language.ParamBlockAst] ? $p.Parent.Parent : $p.Parent
+        [pscustomobject]@{ Name = $p.Name.VariablePath.UserPath; Start = $owner.Extent.StartOffset; End = $owner.Extent.EndOffset }
+    }
+}
+
+function Test-PSMutationOutsideRead {
+    # True when this use of a variable can find a value its own body did not put there. Pure.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [System.Management.Automation.Language.VariableExpressionAst]$Variable,
+        # From Get-PSMutationVariableWrite, for the body the variable stands in.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Write
+    )
+    if ($script:PSMutationAutomaticVariable.Contains((Get-PSMutationStateName -Path $Variable.VariablePath))) { return $false }
+    foreach ($w in $Write) {
+        if ($w.Name -eq $Variable.VariablePath.UserPath -and
+            $Variable.Extent.StartOffset -ge $w.Start -and $Variable.Extent.EndOffset -le $w.End) { return $false }
+    }
+    return $true
+}
+
+function Test-PSMutationItCommand {
+    # True for a call of Pester's It. Pure.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param($Ast)
+    return $Ast -is [System.Management.Automation.Language.CommandAst] -and $Ast.GetCommandName() -eq 'It'
+}
+
+# The Pester blocks whose script block runs as setup, before a test starts. What setup reads shows in
+# what the test finds when it starts, so it is compared there.
+$script:PSMutationSetupCommand = @('Describe', 'Context', 'InModuleScope', 'BeforeDiscovery', 'BeforeAll', 'BeforeEach', 'AfterAll', 'AfterEach')
+
+function Get-PSMutationReadOwner {
+    <#
+    .SYNOPSIS
+        What has to run for this piece of code to run: { Kind; Name; Body }. Pure.
+    .DESCRIPTION
+        'Function' and its name; 'Test' and the line of its It; 'Setup' for a test file's code outside
+        any test. Everything else is 'Always', read as code that any test can run, because nothing
+        says which test does: the methods of a class, the loose code of a source file, and a script
+        block that setup hands to another command, such as the body of a mock.
+
+        The outermost It, because an It inside a test belongs to a Pester run of the test's own.
+    #>
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Ast, [Parameter(Mandatory)] [bool]$IsTest)
+    $kind = $IsTest ? 'Setup' : 'Always'
+    $it = $null
+    for ($a = $Ast; $a.Parent; $a = $a.Parent) {
+        if ($a -is [System.Management.Automation.Language.TypeDefinitionAst]) { return [pscustomobject]@{ Kind = 'Always'; Name = ''; Body = $a } }
+        if ($a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $a.Parent -isnot [System.Management.Automation.Language.FunctionMemberAst]) {
+            return [pscustomobject]@{ Kind = 'Function'; Name = $a.Name; Body = $a }
+        }
+        if ($IsTest -and (Test-PSMutationItCommand -Ast $a)) { $it = $a }
+        if ($a -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and
+            ($a.Parent -isnot [System.Management.Automation.Language.CommandAst] -or
+            $a.Parent.GetCommandName() -notin $script:PSMutationSetupCommand)) { $kind = 'Always' }
+    }
+    if ($it) { return [pscustomobject]@{ Kind = 'Test'; Name = "$($it.Extent.StartLineNumber)"; Body = $it } }
+    # $a is the file's own script block.
+    return [pscustomobject]@{ Kind = $kind; Name = ''; Body = $a }
+}
+
+function Get-PSMutationFileRead {
+    <#
+    .SYNOPSIS
+        Every outside read in one file: { Kind; Name; State } each once, and the file's $global: names.
+    #>
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path, [switch]$Test)
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+    $writes = @{}
+    $global = [System.Collections.Generic.HashSet[string]]::new()
+    $read = foreach ($v in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)) {
+        $name = Get-PSMutationStateName -Path $v.VariablePath
+        if ($v.VariablePath.IsGlobal) { [void]$global.Add($name) }
+        $owner = Get-PSMutationReadOwner -Ast $v -IsTest $Test.IsPresent
+        # Nothing asks what setup reads.
+        if ($owner.Kind -eq 'Setup') { continue }
+        # Once per body, because it is asked about for every variable in it. The kind too: a file and
+        # its first function can start at the same offset.
+        $key = "$($owner.Kind):$($owner.Body.Extent.StartOffset)"
+        if (-not $writes.ContainsKey($key)) { $writes[$key] = @(Get-PSMutationVariableWrite -Body $owner.Body) }
+        if (Test-PSMutationOutsideRead -Variable $v -Write $writes[$key]) {
+            [pscustomobject]@{ Kind = $owner.Kind; Name = $owner.Name; State = $name }
+        }
+    }
+    return [pscustomobject]@{ Read = @($read | Sort-Object Kind, Name, State -Unique); Global = [string[]]@($global) }
+}
+
+function Get-PSMutationStateUse {
+    <#
+    .SYNOPSIS
+        What the tests of one covering suite can read, by who reads it.
+    .OUTPUTS
+        @{ Function = @{ name = state[] }; Test = @{ 'file:line' = state[] }; Always = state[];
+           Watch = state[]; Global = state[] }. Watch is every name in the other three.
+    #>
+    [OutputType([hashtable])]
+    [CmdletBinding()]
+    param(
+        # Results of Get-PSMutationFileRead for the files that are no test file.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Source,
+        # Test file, as a record names it -> its result.
+        [Parameter(Mandatory)] [hashtable]$Test
+    )
+    $use = @{ Function = @{}; Test = @{} }
+    $always = [System.Collections.Generic.HashSet[string]]::new()
+    $watch = [System.Collections.Generic.HashSet[string]]::new()
+    $global = [System.Collections.Generic.HashSet[string]]::new()
+    $files = @(foreach ($s in $Source) { @{ Label = ''; File = $s } }) + @(foreach ($t in $Test.Keys) { @{ Label = $t; File = $Test[$t] } })
+    foreach ($f in $files) {
+        foreach ($g in $f.File.Global) { [void]$global.Add($g) }
+        foreach ($r in $f.File.Read) {
+            [void]$watch.Add($r.State)
+            if ($r.Kind -eq 'Always') { [void]$always.Add($r.State); continue }
+            $key = $r.Kind -eq 'Test' ? "$($f.Label):$($r.Name)" : $r.Name
+            $use[$r.Kind][$key] = [string[]]@($use[$r.Kind][$key] | Where-Object { $_ }) + $r.State
+        }
+    }
+    $use.Always = [string[]]@($always)
+    $use.Watch = [string[]]@($watch)
+    $use.Global = [string[]]@($global)
+    return $use
+}
+
+function Get-PSMutationRecordHook {
+    <#
+    .SYNOPSIS
+        A test file's text with a call to the recorder at the start and the end of every test. Pure.
+    .DESCRIPTION
+        On the line the test's body starts and ends on, so no line number moves. After a param()
+        block, which has to stay first. In a `finally`, because a test ends by throwing as often as
+        not. An It with no script block of its own, or one inside another test, is left as it is.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string]$Text,
+        # The file as the records name it.
+        [Parameter(Mandatory)] [string]$Label
+    )
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$null, [ref]$null)
+    $edits = foreach ($it in $ast.FindAll({ param($n) Test-PSMutationItCommand -Ast $n }, $true)) {
+        # An It inside another test has that test as its owner.
+        if ((Get-PSMutationReadOwner -Ast $it -IsTest $true).Body -ne $it) { continue }
+        foreach ($block in @($it.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.ScriptBlockExpressionAst] } | Select-Object -Last 1)) {
+            $param = $block.ScriptBlock.ParamBlock
+            $key = "$($Label):$($it.Extent.StartLineNumber)".Replace("'", "''")
+            [pscustomobject]@{ Offset = $param ? $param.Extent.EndOffset : $block.Extent.StartOffset + 1
+                Text = " & `$global:PSMutantRecorder.Enter '$key'; try {" }
+            [pscustomobject]@{ Offset = $block.Extent.EndOffset - 1; Text = '} finally { & $global:PSMutantRecorder.Leave } ' }
+        }
+    }
+    foreach ($e in @($edits | Sort-Object Offset -Descending)) { $Text = $Text.Insert($e.Offset, $e.Text) }
+    return $Text
+}

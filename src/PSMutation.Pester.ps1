@@ -745,7 +745,7 @@ function Get-PSMutationWarmPesterScript {
 }
 
 function Invoke-PSMutationChild {
-    # The body a mutant -- or a proof (#254) -- runs in a worker runspace. Its TEXT is what runs there:
+    # The body a mutant runs in a worker runspace. Its TEXT is what runs there:
     # Get-PSMutationWarmPesterScript hands this function's own scriptblock to the runner, which
     # stringifies it at the boundary. A function rather than a block inside one, so it is measured,
     # linted and tested as the unit it is.
@@ -753,8 +753,8 @@ function Invoke-PSMutationChild {
     [CmdletBinding()]
     param(
         $tests, $recordAllKillers, [string]$sandboxRoot,
-        # Run only the tests by these names (#254) -- the ones that killed a mutant's neighbours,
-        # or the ones a proof asks about -- rather than the whole files. Empty runs everything.
+        # Run only the tests by these names -- the ones that reach the mutant's line -- rather than the
+        # whole files. Empty runs everything.
         [string[]]$filter = @()
     )
     # Every module loaded from THIS worker's sandbox is removed first (#249). The runspace is
@@ -825,9 +825,8 @@ function Invoke-PSMutationChild {
     # `exit`, `break` or `return` reached at the top of it, or in a Describe body -- loses its
     # tests silently, and Pester calls a run of none 'Passed'.
     #
-    # Named twice more by the UNEXPANDED path a filter matches (#254): the tests that failed,
-    # which the runner tries first on later mutants, and the tests that passed -- a proof trusts
-    # a name that passed and did not fail.
+    # The tests that failed are named again by the UNEXPANDED path a filter matches, which is the name
+    # the records of the unmutated tests know a test by.
     #
     # foreach STATEMENTS, which iterate zero times over a list that is not there. Measured on 6.1.0, a
     # green run's Failed is an empty collection rather than $null -- but a pipeline over $null would
@@ -837,7 +836,6 @@ function Invoke-PSMutationChild {
         Killers = @(foreach ($t in $r.Failed) { $t.ExpandedName })
         KillerError = @(Get-KillerError -Failed $r.Failed)
         FailedPath = @(@(foreach ($t in $r.Failed) { $t.Path -join '.' }) | Select-Object -Unique)
-        PassedPath = @(@(foreach ($t in $r.Passed) { $t.Path -join '.' }) | Select-Object -Unique)
         FailedFile = @(Get-FailedFile -Containers $r.Containers -Root $sandboxRoot)
         # What failed outside the tests (#329). An AfterAll, or Pester's own removal of TestDrive at
         # the end of a file, fails no test, so the run is 'Failed' with no killer. Pester keeps that

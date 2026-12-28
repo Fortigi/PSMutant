@@ -26,9 +26,11 @@ foreach ($file in @(
         # The run: which mutants, what an outcome means, the worker pool, and what comes before it.
         'PSMutation.Coverage.ps1'
         'PSMutation.Verdict.ps1'
-        'PSMutation.Killers.ps1'
+        'PSMutation.TestSelection.ps1'
         'PSMutation.Runner.ps1'
         'PSMutation.Preparation.ps1'
+        'PSMutation.StateUse.ps1'
+        'PSMutation.TestMap.ps1'
         # The modes over a previous report, and the entry point.
         'PSMutation.Recheck.ps1'
         'PSMutation.Incremental.ps1'

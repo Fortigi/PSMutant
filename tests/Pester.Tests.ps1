@@ -716,11 +716,10 @@ Describe 'd' {
         $out.Ran | Should-Be 2
     }
 
-    It 'names each test that passed or failed by the unexpanded path a filter matches' {
+    It 'names each test that failed by the unexpanded path a filter matches' {
         $out = Child -Filter 'd.a passes', 'd.case <n>', 'd.b fails' -All $true
         $out.Result | Should-Be 'Failed'
         $out.Ran | Should-Be 4
-        @($out.PassedPath | Sort-Object) | Should-BeCollection @('d.a passes', 'd.case <n>')
         @($out.FailedPath) | Should-BeCollection @('d.b fails')
     }
 
@@ -728,7 +727,6 @@ Describe 'd' {
         $out = Child -Filter 'd.gone'
         $out.Result | Should-Be 'Passed'
         $out.Ran | Should-Be 0
-        @($out.PassedPath).Count | Should-Be 0
     }
 }
 
