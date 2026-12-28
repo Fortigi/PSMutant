@@ -910,6 +910,18 @@ Describe 'Get-PSMutationMergedMutant' {
         @($merged).Count | Should-Be 2
     }
 
+    It 'takes the test files that killed it from the recheck, and adds none where it names none' {
+        # Without them the merged report shows a kill that no file made. A bare survivor beside it
+        # keeps the field from being written on every row.
+        $fresh = script:Mu -Desc 'd1' -Status 'Killed'
+        $fresh | Add-Member -NotePropertyName KilledByFile -NotePropertyValue @('tests/a.Tests.ps1')
+        $merged = Get-PSMutationMergedMutant -Baseline @((script:Mu -Desc 'd1' -Status 'Survived'), (script:Mu -Desc 'd2' -Status 'Survived')) `
+            -Rechecked @($fresh, (script:Mu -Desc 'd2' -Status 'Survived'))
+        Should-BeTrue -Actual ($merged[0].KilledByFile -is [array])
+        $merged[0].KilledByFile -join '|' | Should-Be 'tests/a.Tests.ps1'
+        Should-BeNull -Actual $merged[1].PSObject.Properties['KilledByFile']
+    }
+
     It 'keeps what Pester reported on a rechecked kill that no test made (#329)' {
         # A survivor that a recheck finds killed by a failed AfterAll: without the field, the merged
         # report would show a kill by nothing.
@@ -1297,6 +1309,22 @@ Describe 'Get-PSMutationResumeState' {
         @($s.Candidates).Count | Should-Be 2
         @($s.PriorRows).Count | Should-Be 0
         @($s.Lines).Count | Should-Be 0
+        # Nothing is carried, so nothing carried is incomplete.
+        $s.KillersComplete | Should-BeTrue
+    }
+
+    It 'says whether the rows it carries name every killing test: <Recorded>' -ForEach @(
+        @{ Recorded = 'true'; Expected = $true }
+        @{ Recorded = 'false'; Expected = $false }
+        @{ Recorded = 'not recorded'; Expected = $false }
+    ) {
+        # An earlier version wrote no such field, and an unknown is not a promise.
+        $doc = [pscustomobject]@{
+            mode = 'Partial'; operators = @('BinaryOperator'); sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}
+            mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
+        }
+        if ($Recorded -ne 'not recorded') { $doc | Add-Member -NotePropertyName killersComplete -NotePropertyValue $Expected }
+        (script:StateFor (script:WriteResumeReport $doc)).KillersComplete | Should-Be $Expected
     }
 
     It 'narrows the candidates and carries the recorded rows' {

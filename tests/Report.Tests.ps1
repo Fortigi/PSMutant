@@ -1302,7 +1302,7 @@ Describe 'Write-PSMutationPartialReport' {
             $path = Join-Path $script:pRoot "p-$([System.Guid]::NewGuid().ToString('N')).json"
             $null = Write-PSMutationPartialReport -Results $Results -Planned $Planned -ReportPath $path `
                 -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -Provenance $script:pProv
+                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
             return (Get-Content $path -Raw | ConvertFrom-Json)
         }
     }
@@ -1368,6 +1368,8 @@ Describe 'Write-PSMutationPartialReport' {
         $doc = script:WritePartial
         $doc.sourceHashes.'a.ps1' | Should-Be 'h'
         @($doc.operators)         | Should-ContainCollection 'BinaryOperator'
+        # And whether its rows name every killing test, which a resume cannot work out.
+        $doc.killersComplete      | Should-BeTrue
     }
 
     It 'returns the path it wrote, so the caller can name it' {
@@ -1377,7 +1379,7 @@ Describe 'Write-PSMutationPartialReport' {
         $path = Join-Path $script:pRoot "ret-$([System.Guid]::NewGuid().ToString('N')).json"
         $returned = Write-PSMutationPartialReport -Results @() -Planned 3 -ReportPath $path `
             -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -Provenance $script:pProv
+            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
         $returned | Should-Be $path
     }
 
@@ -1399,16 +1401,16 @@ Describe 'the report discloses whether its killer lists are complete' {
         $script:kbProv = New-PSMutationProvenance -ModuleVersion '1.2.3' `
             -BaselineSeconds 1 -TotalSeconds 2 -PerMutantTimeoutSeconds 30
         function script:WriteKb {
-            param([bool]$Complete, $Rows, [string[]]$Mapped = @('a.Tests.ps1', 'b.Tests.ps1'))
+            param([bool]$Complete, $Rows, [string[]]$Without = @('tests/b.Tests.ps1'), [string[]]$Changed = $null)
             $path = Join-Path $script:kbRoot "r-$([System.Guid]::NewGuid().ToString('N')).json"
             $null = Write-PSMutationReport -Results $Rows -Thresholds @{ high = 85; low = 70 } `
                 -Provenance $script:kbProv -SourceHashes @{ 'a.ps1' = 'h' } -Operators @('BinaryOperator') `
-                -ReportPath $path -KillersComplete $Complete -MappedTests $Mapped
+                -ReportPath $path -KillersComplete $Complete -TestsWithoutKills $Without -ChangedFiles $Changed
             return (Get-Content $path -Raw | ConvertFrom-Json)
         }
         $script:kbRows = @(
             [pscustomobject]@{ Id = 1; Function = 'f'; File = 'a.ps1'; Line = 1; Operator = 'BinaryOperator'
-                Description = 'd'; Status = 'Killed'; KilledBy = @('a.Tests.ps1') }
+                Description = 'd'; Status = 'Killed'; KilledBy = @('a test') }
             [pscustomobject]@{ Id = 2; Function = 'f'; File = 'a.ps1'; Line = 2; Operator = 'BinaryOperator'
                 Description = 'd'; Status = 'Survived'; KilledBy = @() }
         )
@@ -1431,18 +1433,25 @@ Describe 'the report discloses whether its killer lists are complete' {
         # what a reader does with this list is delete things.
         $complete = script:WriteKb -Complete $true -Rows $script:kbRows
         $complete.PSObject.Properties.Name | Should-ContainCollection 'testsWithoutKills'
-        @($complete.testsWithoutKills) | Should-BeCollection @('b.Tests.ps1')
+        @($complete.testsWithoutKills) | Should-BeCollection @('tests/b.Tests.ps1')
 
         $partial = script:WriteKb -Complete $false -Rows $script:kbRows
         $partial.PSObject.Properties.Name | Should-NotContainCollection 'testsWithoutKills'
     }
 
-    It 'counts a mapped test as killing nothing rather than omitting it' {
-        # a.Tests.ps1 killed; b.Tests.ps1 did not. The list is derived from the MAPPED set, so a
-        # test that ran and killed nothing is named -- deriving it from the killers instead would
-        # produce an empty list and read as "every test pulls its weight".
-        $doc = script:WriteKb -Complete $true -Rows $script:kbRows -Mapped @('a.Tests.ps1', 'b.Tests.ps1', 'c.Tests.ps1')
-        @($doc.testsWithoutKills) | Should-BeCollection @('b.Tests.ps1', 'c.Tests.ps1')
+    It 'names no test on a -ChangedFile run, and still says that the lists are complete' {
+        # The tests of every file outside the run had no mutant to kill.
+        $doc = script:WriteKb -Complete $true -Rows $script:kbRows -Changed @('a.ps1')
+        $doc.mode | Should-Be 'Changed'
+        $doc.killersComplete | Should-BeTrue
+        $doc.PSObject.Properties.Name | Should-NotContainCollection 'testsWithoutKills'
+    }
+
+    It 'writes an empty list, and not null, when every test file killed something' {
+        # Absent, null and empty are different answers, and the schema takes only an array.
+        $doc = script:WriteKb -Complete $true -Rows $script:kbRows -Without @()
+        Should-BeTrue -Actual ($doc.testsWithoutKills -is [array])
+        $doc.testsWithoutKills.Count | Should-Be 0
     }
 }
 

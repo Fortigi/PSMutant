@@ -45,6 +45,8 @@
 - A worker process that ends, does not answer, or starts without a debugger no longer stops the run.
 - On Linux, a damaged PowerShell startup cache no longer stops a run with workers.
 - The report says where each uncovered mutant is.
+- testsWithoutKills no longer lists test files that killed mutants.
+- A killed mutant names the test files that killed it.
 - A report that a recheck was merged into now matches the report schema.
 - A report that a recheck was merged into no longer keeps old numbers.
 - A merged verdict no longer reaches another mutant with the same description.

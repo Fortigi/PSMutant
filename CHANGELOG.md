@@ -35,6 +35,22 @@ them. It now also lists them in `uncoveredMutants`, one row each with the `Id`, 
 lines no covering test executes. The field is optional in the report schema, so `schemaVersion`
 stays 3.
 
+**`testsWithoutKills` no longer lists test files that killed mutants.** With `recordAllKillers`, the
+report compared the paths of the test files with the names of the tests in `KilledBy`. The two never
+match, so every mapped test file was listed, also one that killed every mutant, by its path in a
+temporary directory. Do not delete a test because an earlier report listed it. The list now holds
+the paths your config names, and only files that killed nothing. When a kill has no known file, such
+as a timeout or a worker process that ended, no test file that covers that mutant is listed. A
+`-ChangedFile` run no longer writes the list, because the tests of every other file had no mutant to
+kill. Nor does a run resumed from one that ran without `recordAllKillers`: its `killersComplete` is
+now `false`.
+
+**A killed mutant names the test files that killed it.** Its row now has `KilledByFile` beside
+`KilledBy`, because the name of a test does not say which file it is in. It also names a file that
+failed without a failed test, such as one that did not load. It is truncated as `KilledBy` is unless
+`killersComplete` is true, and absent when no file is known. The field is optional in the report
+schema, so `schemaVersion` stays 3.
+
 **A report that a recheck was merged into now matches the report schema.** With `-RecheckFrom` and
 `-MergeIntoBaseline`, PSMutant records `mergedFrom` and `carriedOverUnverified` in the full report.
 The schema knew the second only beside `resumed`, which a merge does not write, so it refused every
