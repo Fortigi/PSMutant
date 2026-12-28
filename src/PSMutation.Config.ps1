@@ -1520,6 +1520,20 @@ function Get-PSMutationWorkerSandboxCount {
     return [int][math]::Max(0, [math]::Min($Workers, $CandidateCount) - 1)
 }
 
+function Get-PSMutationUnmeasuredLoad {
+    # What the run-wide deadline is still multiplied by: the workers, less the load the baseline's
+    # seconds already hold because that many of its processes ran side by side. Scaled by all the
+    # workers, a parallel baseline would count the load twice. Rounded up, toward patience.
+    [OutputType([int])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [int]$Workers,
+        # $null, read as 0, from a preview that measured nothing.
+        [Parameter(Mandatory)] [AllowNull()] $Processes
+    )
+    return [int][math]::Ceiling($Workers / [math]::Max(1, [int]$Processes))
+}
+
 function Get-PSMutationTimeoutByFile {
     # Each mutate file's own per-mutant deadline (#253): the same rule as the run-wide one --
     # factor, floor, and the refusal below it -- applied to the time its covering suite took in

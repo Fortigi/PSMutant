@@ -56,7 +56,7 @@
       "properties": {
         "baselineSeconds": {
           "type": "number",
-          "description": "How long the unmutated suite took."
+          "description": "How long the unmutated suite took: the wall clock, or the sum of the test files' times when they ran side by side and that is larger."
         },
         "totalSeconds": {
           "type": "number",

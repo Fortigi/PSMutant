@@ -925,7 +925,7 @@ Describe 'Invoke-PSMutationBaseline' {
             }
         }
 
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
 
         $r.Passed | Should-BeTrue
         $key = [System.IO.Path]::GetFullPath($script:fixture)
@@ -942,7 +942,7 @@ Describe 'Invoke-PSMutationBaseline' {
         # `Mock -ModuleName $null` captures nothing and a parameter filter can read our variables.
         Mock Invoke-Pester { throw 'the baseline called Invoke-Pester from inside the module' }
         Mock Invoke-PSMutationIsolatedPester { [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
-        (Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir).Passed |
+        (Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir).Passed |
             Should-BeTrue
         Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1
         Should-Invoke Invoke-Pester -Exactly 0
@@ -952,14 +952,14 @@ Describe 'Invoke-PSMutationBaseline' {
         Mock Invoke-PSMutationIsolatedPester {
             [pscustomobject]@{ Result = 'Passed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
         }
-        Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) `
+        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) `
             -SandboxRoot $script:coverageDir -Coverage | Out-Null
         Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.CodeCoverage.UseBreakpoints.Value -eq $true }
     }
 
     It 'asks Pester for no CI output of its own' {
         Mock Invoke-PSMutationIsolatedPester { [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
-        Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
+        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
         Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.Output.CIFormat.Value -eq 'None' }
     }
 
@@ -995,7 +995,7 @@ Describe 'Invoke-PSMutationBaseline' {
             [pscustomobject]@{ Result = 'Passed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
         }
 
-        Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) `
+        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) `
             -SandboxRoot $script:coverageDir -Coverage | Out-Null
 
         Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
@@ -1008,7 +1008,7 @@ Describe 'Invoke-PSMutationBaseline' {
         # a covered line -- a config with coveredLinesOnly off, and any recheck. Off by default
         # so paying for it is a decision rather than the absence of one.
         Mock Invoke-PSMutationIsolatedPester { [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
         Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.CodeCoverage.Enabled.Value -eq $false }
         # An EMPTY map, which is the true answer -- nothing was measured. Reaching this line at
         # all is half the test: Pester reports no CommandsExecuted with the tracer off, and
@@ -1030,7 +1030,7 @@ Describe 'Invoke-PSMutationBaseline' {
                     CodeCoverage = [pscustomobject]@{ CommandsExecuted = @([pscustomobject]@{ File = $leaf; Line = 1; StartLine = 1; StartColumn = 1; EndLine = 1 }) }
                 }
             }
-            $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+            $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
             @($r.CoveredLines.Keys)[0] | Should-Be ([System.IO.Path]::GetFullPath($leaf))
         }
         finally { Pop-Location }
@@ -1043,7 +1043,7 @@ Describe 'Invoke-PSMutationBaseline' {
             [pscustomobject]@{ Result = 'Failed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
         }
 
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
 
         $r.Passed | Should-BeFalse
         $r.CoveredLines.Count | Should-Be 0
@@ -1093,21 +1093,31 @@ Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
         @($r.CoveredLines[$script:key] | Sort-Object) -join ',' | Should-Be '3,7'
     }
 
-    It 'is green only when every run is green' {
-        Mock Invoke-PSMutationIsolatedPester { Run 'Failed' } -ParameterFilter { $Configuration.Run.Path.Value -eq 'a.Tests.ps1' }
-        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' } -ParameterFilter { $Configuration.Run.Path.Value -eq 'b.Tests.ps1' }
-        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1' -MutateFiles @($script:fixture) `
-            -SandboxRoot $script:coverageDir
-        $r.Passed | Should-BeFalse
-    }
-
-    It 'names the failures of every run, with their reasons, and counts those without one' {
+    It 'is green only when every run is green, and runs no file a second time' {
         Mock Invoke-PSMutationIsolatedPester { Run 'Failed' -Failed (Failure 'A.one' 'bad a') } -ParameterFilter { $Configuration.Run.Path.Value -eq 'a.Tests.ps1' }
         Mock Invoke-PSMutationIsolatedPester { Run 'Failed' -Failed (Failure 'B.two' '') } -ParameterFilter { $Configuration.Run.Path.Value -eq 'b.Tests.ps1' }
-        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1' -MutateFiles @($script:fixture) `
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' } -ParameterFilter { $Configuration.Run.Path.Value -eq 'c.Tests.ps1' }
+        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1', 'c.Tests.ps1' -MutateFiles @($script:fixture) `
             -SandboxRoot $script:coverageDir
+        $r.Passed | Should-BeFalse
         $r.FailedTest -join ' | ' | Should-Be 'A.one -- bad a | B.two'
         $r.Unexplained | Should-Be 1
+        $r.TestFiles | Should-Be 3
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 3
+    }
+
+    It 'splits a folder into its test files, and runs a file that is named beside it once' {
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $dir 'sub'), (Join-Path $dir 'none') | Out-Null
+        foreach ($n in 'one.Tests.ps1', 'helper.ps1', 'sub/two.Tests.ps1') { Set-Content -LiteralPath (Join-Path $dir $n) -Value '#' }
+        $one = Join-Path $dir 'one.Tests.ps1'
+        $none = Join-Path $dir 'none'
+        # The error stream too: a path that is not there is Pester's to report, and is not looked into here.
+        $got = @(Get-PSMutationBaselineTestFile -Path $dir, $one, $none, 'gone.Tests.ps1', 'gone.Tests.ps1' 2>&1)
+        $got -join '|' | Should-Be (@($one, (Join-Path (Join-Path $dir 'sub') 'two.Tests.ps1'), $none, 'gone.Tests.ps1') -join '|')
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
+        Invoke-PSMutationBaseline -TestPath $dir -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 2
     }
 
     It 'runs them here, one after another, when it has no worker sandbox' {
@@ -1126,9 +1136,7 @@ Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
         Mock Invoke-PSMutationParallelBaseline {
             , @(
                 [pscustomobject]@{ Result = 'Passed'; Seconds = 1.0; Covered = @{ $script:key = @(3) }; Failed = @() }
-                [pscustomobject]@{ Result = 'Failed'; Seconds = 2.0; Covered = @{ $script:key = @(7) }
-                    Failed = @([pscustomobject]@{ Name = 'B.two'; Why = 'bad b' })
-                }
+                [pscustomobject]@{ Result = 'Passed'; Seconds = 2.0; Covered = @{ $script:key = @(7) }; Failed = @() }
             )
         }
         # One copy is enough: worker 0 runs over the primary sandbox.
@@ -1139,8 +1147,7 @@ Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
             $SandboxRoot -eq $script:coverageDir -and ($MutateFiles -join ',') -eq $script:fixture -and $Coverage
         }
         @($r.CoveredLines[$script:key] | Sort-Object) -join ',' | Should-Be '3,7'
-        $r.Passed | Should-BeFalse
-        $r.FailedTest -join ' | ' | Should-Be 'B.two -- bad b'
+        $r.Passed | Should-BeTrue
         $r.Processes | Should-Be 2
     }
 }
@@ -1921,7 +1928,7 @@ Describe 'the baseline coverage XML' {
             [pscustomobject]@{ Result = 'Passed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
         }
 
-        Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
+        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
 
         Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
             $Configuration.CodeCoverage.OutputPath.Value -eq (Join-Path $script:coverageDir 'coverage.xml')
@@ -1935,7 +1942,7 @@ Describe 'the baseline coverage XML' {
             [pscustomobject]@{ Result = 'Passed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
         }
 
-        Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
+        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
 
         Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
             $Configuration.CodeCoverage.OutputPath.Value -notlike '*psmut-coverage-*'
@@ -1969,7 +1976,7 @@ Describe 'Invoke-PSMutationBaseline, on a red suite' {
             }
         }
 
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
 
         $r.Passed | Should-BeFalse
         @($r.FailedTest).Count | Should-Be 1
@@ -2001,7 +2008,7 @@ Describe 'Invoke-PSMutationBaseline, on a red suite' {
             }
         }
 
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
 
         $r.FailedTest[0] | Should-Be "Get-Sign.is pos -- The term 'Get-Sign' is not recognized."
     }
@@ -2025,7 +2032,7 @@ Describe 'Invoke-PSMutationBaseline, on a red suite' {
             }
         }
 
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
 
         $r.FailedTest[0] | Should-Be 'Solo.Test -- only this line'
     }
@@ -2052,7 +2059,7 @@ Describe 'Invoke-PSMutationBaseline, on a red suite' {
             }
         }
 
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
 
         $r.FailedTest[0] | Should-Be 'Some.Test'
     }
@@ -2072,7 +2079,7 @@ Describe 'Invoke-PSMutationBaseline, on a red suite' {
             }
         }
 
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
 
         $r.FailedTest[0] | Should-Be 'Blocked.Test'
         $r.Unexplained | Should-Be 1
@@ -2094,7 +2101,7 @@ Describe 'Invoke-PSMutationBaseline, on a red suite' {
                 )
             }
         }
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
         $r.Unexplained | Should-Be 2
     }
 
@@ -2105,7 +2112,7 @@ Describe 'Invoke-PSMutationBaseline, on a red suite' {
         Mock Invoke-PSMutationIsolatedPester {
             [pscustomobject]@{ Result = 'Passed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() }; Failed = $null }
         }
-        $r = Invoke-PSMutationBaseline -TestPath @('tests') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
         $r.Unexplained | Should-Be 0
     }
 }
@@ -2214,6 +2221,20 @@ Describe 'Assert-PSMutationBaselineGreen' {
         catch { $message = $_.Exception.Message }
         $message | Should-BeLikeString '*Failed: Blocked.One; Said.Two -- Expected 1.'
         $message | Should-NotBeLikeString '*None of them*'
+    }
+
+    It 'says that each test file runs on its own when there were several' {
+        # Two, the fewest that can depend on each other. Such a suite is green in the consumer's CI,
+        # so without this the refusal reads as wrong.
+        { Assert-PSMutationBaselineGreen -Baseline ([pscustomobject]@{
+                    Passed = $false; FailedTest = @('B.two -- Expected 1'); TestFiles = 2
+                }) } | Should-Throw -ExceptionMessage 'Baseline suite is not green*Failed: B.two -- Expected 1. Each test file runs on its own here, so one that passes only after another file has run fails. Run the file alone to check.'
+    }
+
+    It 'does not say so for a single test file' {
+        { Assert-PSMutationBaselineGreen -Baseline ([pscustomobject]@{
+                    Passed = $false; FailedTest = @('B.two -- Expected 1'); TestFiles = 1
+                }) } | Should-Throw -ExceptionMessage 'Baseline suite is not green*Failed: B.two -- Expected 1.'
     }
 
     It 'gives no hint when it has no names at all' {

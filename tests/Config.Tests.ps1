@@ -2007,6 +2007,21 @@ Describe 'ConvertTo-PSMutationChangedPath' {
     }
 }
 
+Describe 'Get-PSMutationUnmeasuredLoad' {
+    It 'is <Expected> for <Workers> workers after a baseline in <Processes> processes' -ForEach @(
+        @{ Workers = 4; Processes = 1; Expected = 4 }
+        @{ Workers = 4; Processes = 4; Expected = 1 }
+        @{ Workers = 5; Processes = 2; Expected = 3 }
+        @{ Workers = 3; Processes = 0; Expected = 3 }
+    ) {
+        Get-PSMutationUnmeasuredLoad -Workers $Workers -Processes $Processes | Should-Be $Expected
+    }
+
+    It 'is every worker when a preview measured nothing' {
+        Get-PSMutationUnmeasuredLoad -Workers 3 -Processes $null | Should-Be 3
+    }
+}
+
 Describe 'per-file deadlines (#253)' {
     It 'sizes each file by the same rule as the run-wide deadline, from its own suite''s time' {
         # Factor 4, floor 15: 10s -> 40, 0.2s -> the floor. The rule is not restated here; these

@@ -115,10 +115,14 @@ function Invoke-PSMutationBaseline {
         for that reason is not one the consumer's own CI ever shows. Without them, the runs go one
         after another in this process.
 
-        The covered lines are the union of all runs, and the suite is green when every run is.
+        A folder is split into its test files first. Kept whole it would be the one long run again.
+
+        The covered lines are the union of all runs, and the suite is green when every run is. So a test
+        file must pass on its own; Assert-PSMutationBaselineGreen says so when one does not.
     .OUTPUTS
         @{ Passed = <bool>; DurationSeconds = <double>; WallSeconds = <double>; Processes = <int>;
-           CoveredLines = @{ file = HashSet[int] }; FailedTest = <string[]>; Unexplained = <int> }
+           CoveredLines = @{ file = HashSet[int] }; FailedTest = <string[]>; Unexplained = <int>;
+           TestFiles = <int> }
     #>
     [OutputType([hashtable])]
     [CmdletBinding()]
@@ -141,8 +145,7 @@ function Invoke-PSMutationBaseline {
         # measured. It must not then be handed to a filter, and one decision drives both.
         [switch]$Coverage
     )
-    # Unique: one test file can cover several source files, and the config then names it for each.
-    $paths = [string[]]@($TestPath | Select-Object -Unique)
+    $paths = [string[]]@(Get-PSMutationBaselineTestFile -Path $TestPath)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     if ($WorkerRoot.Count -gt 0) {
         $runs = Invoke-PSMutationParallelBaseline -TestPath $paths -MutateFiles $MutateFiles `
@@ -154,6 +157,23 @@ function Invoke-PSMutationBaseline {
             })
     }
     return Join-PSMutationBaselineRun -Run $runs -WallSeconds $sw.Elapsed.TotalSeconds -Processes ($WorkerRoot.Count + 1)
+}
+
+function Get-PSMutationBaselineTestFile {
+    # The test files the baseline runs, each once, in the config's order: a folder gives the files
+    # Pester would find in it, and a file named twice, or also found in a folder, counts once. A path
+    # that gives nothing is kept as it is, so that Pester says what is wrong with it.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path)
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($p in $Path) {
+        $found = @(if (Test-Path -LiteralPath $p -PathType Container) {
+                foreach ($f in Get-ChildItem -LiteralPath $p -Recurse -File -Force -Filter '*.Tests.ps1') { $f.FullName }
+            })
+        if ($found.Count -eq 0) { $found = @($p) }
+        foreach ($f in $found) { if ($seen.Add([System.IO.Path]::GetFullPath($f))) { $f } }
+    }
 }
 
 function Invoke-PSMutationBaselineFile {
@@ -243,6 +263,8 @@ function Join-PSMutationBaselineRun {
         DurationSeconds = [math]::Max($WallSeconds, $seconds)
         WallSeconds     = $WallSeconds
         Processes       = $Processes
+        # Read by the guard: with more than one, a red baseline can come from a file that needs another.
+        TestFiles       = $Run.Count
         CoveredLines    = $covered
         # Carried so the guard can NAME what broke, and say why. A red baseline is reported by
         # a gate that runs -Quiet, where the whole run prints one line -- so "not green", or
@@ -556,6 +578,11 @@ function Assert-PSMutationBaselineGreen {
     # Pester install, which fails even a test with no assertion in it. Both have been seen.
     if ($named.Count -gt 0 -and $Baseline.Unexplained -eq $named.Count) {
         $detail += ' None of them carried an error. A BeforeAll that failed attaches its error to the test file rather than to the tests, so run that file alone to see it. If even a test with no assertions fails this way, the Pester installation itself may be damaged: reinstall it with Install-Module Pester -RequiredVersion <the version in use> -Force.'
+    }
+    # Green in the consumer's own CI and red here is what a file that needs another one looks like,
+    # and neither the names nor the reasons say so.
+    if ($Baseline.TestFiles -gt 1) {
+        $detail += ' Each test file runs on its own here, so one that passes only after another file has run fails. Run the file alone to check.'
     }
     throw "Baseline suite is not green - fix the tests before mutating.$detail"
 }
@@ -2277,10 +2304,10 @@ function Assert-PSMutationWorkerGreen {
         Run every covering suite the candidates will use, unmutated, in every worker, and refuse the
         run if any is not green there (#248).
     .DESCRIPTION
-        The baseline runs once, in a fresh runspace in this process, over the PRIMARY sandbox. A
-        mutant runs in a worker's warm runspace -- or a worker process -- over that worker's own
-        copy. A suite green in the first and red in the second for a reason that has nothing to do
-        with any mutant scores every mutant Killed -- a perfect score that nothing flags. Stryker's
+        The baseline runs each test file once, on its own: in a fresh runspace, and with several
+        workers in only one of them. A mutant runs its whole covering suite in a worker's warm
+        runspace -- or a worker process -- over that worker's own copy. A suite green in the first
+        and red in the second for a reason that has nothing to do with any mutant scores every mutant Killed -- a perfect score that nothing flags. Stryker's
         initial test run exists for the same reason.
 
         Through the SAME shell, script and sandbox a mutant uses, so passing here means what a

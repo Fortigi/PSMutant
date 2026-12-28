@@ -344,8 +344,11 @@ them side by side in worker PROCESSES, over copies of the sandbox that are its o
 file exists because PowerShell clears its compiled-script cache at about 1024 entries, and a line
 breakpoint does not bind to a compile made after the clear. That cache is the PROCESS's, which is why
 the parallel runs are processes and not runspaces of this one: side by side in one process they
-would fill it as fast as the serial runs do. Four things about it are easy to undo:
+would fill it as fast as the serial runs do. Five things about it are easy to undo:
 
+- **A test file must pass on its own, and the refusal says so.** One that passes only after another file
+  is green in the consumer's CI and red here. Running the files together as a second try was considered
+  and declined: refusing with a clear message was chosen over it.
 - **The copies belong to the baseline** (`Get-PSMutationRunBaseline` makes and removes them, red or
   green). Two test files running at once in one tree can meet in a file they both write, and a red
   baseline for that reason is not one the consumer's CI ever shows. A copy costs about 1.5s on a
@@ -358,9 +361,8 @@ would fill it as fast as the serial runs do. Four things about it are easy to un
 - **`DurationSeconds` is the larger of the wall clock and the SUM of the per-file times**, and the
   timeouts are sized on it. Serially that is the wall clock, as before. In parallel the wall clock is
   about the sum divided by the workers, and sizing on it would shorten the run-wide budget by about
-  that much. The sum is measured with the other workers running, so it then still gets the factor of
-  workers on top -- the load counted twice, deliberately toward patience rather than toward a
-  timeout scored as a kill.
+  that much. The sum is measured with the other workers running, so `Get-PSMutationUnmeasuredLoad`
+  scales it only by the load it does not hold: the workers divided by the baseline's processes.
 
 **Reuse is safe only for code read from disk afresh, and the child makes it so** (#249). The claim
 above -- "the covering suite dot-sources the file under test" -- was an assumption about the
@@ -1122,11 +1124,8 @@ lose in a hurry and expensive to rebuild, and because each one has already earne
   with its square: a consumer's run with 32 workers waited 5.6 hours on a hung mutant whose suite
   took 2.6 minutes. The argument above is about a solo measurement, and holds only for one.
 
-  The run-wide budget from a PARALLEL baseline is the one exception, and it is harmless. Its
-  seconds are the sum of per-file times measured side by side, so the load is in them, and they
-  are scaled anyway: the wall clock would shrink the budget by about the worker count, and no solo
-  time exists. No verdict reads it -- every candidate's file has its own deadline from the green
-  check -- so the double count only makes the green check and the run deadline more patient.
+  A PARALLEL baseline follows the same rule: its seconds were measured beside its other processes, so
+  only the workers beyond those are multiplied in.
 
 - **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
   `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`

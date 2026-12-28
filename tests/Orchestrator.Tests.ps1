@@ -1334,8 +1334,9 @@ Describe 'Get-PSMutationRunContext' {
             $Copies -eq 1 -and ($Subtrees -join ',') -eq 'src,tests' -and $SandboxRoot -eq (Join-Path $script:root 'sandbox')
         }
         Should-Invoke New-PSMutationWorkerSandbox -Exactly 1 -ParameterFilter { $Count -eq 2 }
-        # The 2s the test files took, times the factor of 4 and the 3 workers, is over the 15s floor.
-        $script:said | Should-ContainCollection '  Baseline green in 1.0s, 2 test files at a time (2.0s of test time; per-mutant timeout 24s)'
+        # The 2s the test files took side by side in two processes, times the factor of 4 and the two
+        # that 3 workers over 2 processes leave, is over the 15s floor.
+        $script:said | Should-ContainCollection '  Baseline green in 1.0s, 2 test files at a time (2.0s of test time; per-mutant timeout 16s)'
     }
 
     It 'checks the config paths reached the sandbox before running anything' {

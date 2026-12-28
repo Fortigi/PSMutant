@@ -150,13 +150,14 @@ function Get-PSMutationRunContext {
     $workers = Get-PSMutationWorkerCount -Cfg $Cfg
     # The baseline runs its test files side by side in as many workers, one copy of the sandbox for
     # each past the first, and no more copies than there are test files to run in them.
-    $copies = Get-PSMutationWorkerSandboxCount -Workers $workers -CandidateCount @($t.AllTests | Select-Object -Unique).Count
+    $copies = Get-PSMutationWorkerSandboxCount -Workers $workers -CandidateCount @(Get-PSMutationBaselineTestFile -Path $t.AllTests).Count
     $baseline = Get-PSMutationRunBaseline -Plan $t -SandboxRoot $SandboxRoot -Copies $copies -Subtrees $Subtrees `
         -Measure:$baselineNeeded -Coverage:$coverageNeeded -Quiet:$Quiet
     # Derived on BOTH paths from the one duration, rather than a literal in the preview arm. A
     # timeout nothing in a preview reads is unobservable, and every mutant of a hardcoded one
     # survives a test that can only assert the preview did not throw.
-    $timeout = Get-PSMutationTimeout -Cfg $Cfg -BaselineSeconds $baseline.DurationSeconds -Workers $workers
+    $timeout = Get-PSMutationTimeout -Cfg $Cfg -BaselineSeconds $baseline.DurationSeconds `
+        -Workers (Get-PSMutationUnmeasuredLoad -Workers $workers -Processes $baseline.Processes)
     if ($baselineNeeded) {
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Good' `
                 -Text (Get-PSMutationBaselineText -Baseline $baseline -TimeoutSeconds $timeout))
