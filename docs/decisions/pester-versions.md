@@ -4,7 +4,7 @@
 
 Two different things. Conflating them is what caused #16.
 
-- **The test estate** is pinned to exactly **6.2.0** — `ci.yml`, `publish.yml`, and local
+- **The test estate** is pinned to exactly **6.3.0** — `ci.yml`, `publish.yml`, and local
   development. Every CI step runs `Import-Module Pester -RequiredVersion` rather than
   letting the name resolve, so CI and your machine cannot end up on different Pesters.
   Bumping it means changing `.github/pins.env`, this file and the README together -- every

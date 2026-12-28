@@ -50,7 +50,7 @@ More: [releases](docs/decisions/releases.md).
 
 ## Pester
 
-- **The test estate** is pinned to exactly **6.2.0**. Bump `.github/pins.env`, this sentence and the
+- **The test estate** is pinned to exactly **6.3.0**. Bump `.github/pins.env`, this sentence and the
   README together; a test compares them.
 - The module runs under the consumer's Pester, 5.2.0 or later, also with several installed. Only
   `src/PSMutation.Pester.ps1` decides which Pester: accept a loaded one, and hand children the
