@@ -1802,6 +1802,40 @@ Describe 'Get-Step' {
     }
 }
 
+Describe 'a test file or folder with [ ] in its name kills what it catches' {
+    # Pester reads a path as a wildcard. A run that escapes it for the baseline and not for the mutants
+    # is green, skips the file beside the others, and reports what only that file catches as survived.
+    BeforeAll {
+        $script:oddRoot = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-odd-$([System.Guid]::NewGuid().ToString('N'))"
+        foreach ($d in 'src', 'tests', 'tests/sub [x]') {
+            [void][System.IO.Directory]::CreateDirectory((Join-Path $script:oddRoot $d))
+        }
+        function WriteOdd($Name, $Text) { [System.IO.File]::WriteAllText((Join-Path $script:oddRoot $Name), $Text) }
+        WriteOdd 'src/a.ps1' 'function Get-A { param($x) if ($x -gt 3) { return $true } return $false }'
+        WriteOdd 'tests/plain.Tests.ps1' "Describe 'plain' { It 'says nothing about the code' { 1 | Should -Be 1 } }"
+        # The file that a wildcard b[1] matches. It catches nothing, so running it instead shows too.
+        WriteOdd 'tests/b1.Tests.ps1' "Describe 'b1' { It 'says nothing about the code' { 1 | Should -Be 1 } }"
+        $real = "Describe 'real' { It 'catches all' { . '{0}'; Get-A 4 | Should -Be `$true; Get-A 3 | Should -Be `$false } }"
+        WriteOdd 'tests/b[1].Tests.ps1' $real.Replace("'{0}'", '"$PSScriptRoot/../src/a.ps1"')
+        WriteOdd 'tests/sub [x]/c.Tests.ps1' $real.Replace("'{0}'", '"$PSScriptRoot/../../src/a.ps1"')
+    }
+
+    AfterAll { Remove-Item -LiteralPath $script:oddRoot -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'as <Tests>, with <Workers> worker(s)' -ForEach @(
+        @{ Tests = @('tests/plain.Tests.ps1', 'tests/b[1].Tests.ps1'); Workers = 1 }
+        @{ Tests = @('tests/b[1].Tests.ps1'); Workers = 1 }
+        @{ Tests = @('tests/plain.Tests.ps1', 'tests/sub [x]'); Workers = 2 }
+    ) {
+        $config = Join-Path $script:oddRoot 'c.json'
+        @{ mutate = @('src/a.ps1'); tests = @{ 'src/a.ps1' = $Tests }; workers = $Workers; reportPath = 'reports/r.json' } |
+            ConvertTo-Json -Depth 5 | Set-Content $config -Encoding utf8
+        $r = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:oddRoot -Quiet
+        $r.Total | Should-BeGreaterThan 0
+        $r.Survived | Should-Be 0
+    }
+}
+
 Describe 'a resumed run answers exactly what an uninterrupted one does' {
     # The promise -ResumeFrom makes. Its own fixture, because this suite is run in both
     # directions and a block that depends on another having run first is green one way and red

@@ -292,7 +292,7 @@ function Join-PSMutationBaselineRun {
 function Get-PSMutationBaselineText {
     # The line that says the baseline is green, how long it took and the per-mutant timeout. A
     # parallel baseline also says how many test files ran at a time and how long they took
-    # together, which is the time the timeout is sized on. Pure.
+    # together. The timeout is sized on the wall clock, not on that sum. Pure.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Baseline, [Parameter(Mandatory)] [int]$TimeoutSeconds)

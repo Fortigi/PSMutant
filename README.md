@@ -487,7 +487,8 @@ above it.
    `mutate` files, recording which lines actually executed. Each test file gets a Pester run of
    its own: PowerShell clears its cache of compiled scripts at about 1024 entries, and a coverage
    breakpoint does not bind to a script compiled after the clear, so in one long run the lines of a
-   later test file could read as not run. A folder is split into its test files. Every
+   later test file could read as not run. A folder is split into its test files, unless it
+   holds a hidden one: Pester opens that only through its folder, so the folder then runs whole. Every
    test file must pass on its own: one that passes only after another file fails the baseline. A statement written over several
    lines counts on all of them: a line is covered when the innermost command spanning it ran, so
    the second line of a long condition is judged with the condition, and the body of a script

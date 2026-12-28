@@ -145,6 +145,18 @@ Describe 'Get-PSMutationSuiteDependency' {
         Get-PSMutationSuiteDependency -Suite $suite -Source $source -SandboxRoot $root | Should-BeCollection @('src/a.ps1', 'src/helper.ps1')
     }
 
+    It 'measures a test file with [ ] in its name, and not the one its wildcard would match' {
+        # Read as a wildcard, a[1] is a1: the wrong file is measured, or none.
+        $root = NewTree @{
+            'src/a.ps1'            = 'function Get-A { 1 }'
+            'src/b.ps1'            = 'function Get-B { 2 }'
+            'tests/a[1].Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
+            'tests/a1.Tests.ps1'   = 'BeforeAll { . "$PSScriptRoot/../src/b.ps1" }; Describe ''b'' { It ''runs'' { Get-B | Should-Be 2 } }'
+        }
+        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a[1].Tests.ps1')) -Source @('src/a.ps1', 'src/b.ps1') -SandboxRoot $root |
+            Should-BeCollection @('src/a.ps1')
+    }
+
     It 'asks Pester for no CI output of its own' {
         # Under a CI, Pester's Auto prints a run that fails as a whole as an error annotation the
         # pull request then shows; this measurement reports its own failure, naming the suite.

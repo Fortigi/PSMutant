@@ -153,7 +153,7 @@ function Get-PSMutationBoundedPesterScript {
 param($tests, $pester)
 Import-Module $pester -Force -ErrorAction Stop
 $c = New-PesterConfiguration
-$c.Run.Path = $tests
+$c.Run.Path = [string[]]@(foreach ($t in $tests) { [WildcardPattern]::Escape($t) })
 $c.Run.PassThru = $true
 $c.Output.Verbosity = 'None'
 if ($c.Run.PSObject.Properties['SkipRemainingOnFailure']) { $c.Run.SkipRemainingOnFailure = 'Run' }
@@ -725,7 +725,11 @@ function Invoke-PSMutationChild {
     Get-Module | Where-Object { $_.Path -and $_.Path.StartsWith($own, [System.StringComparison]::OrdinalIgnoreCase) } |
         Remove-Module -Force
     $c = New-PesterConfiguration
-    $c.Run.Path = $tests
+    # Escaped, as the baseline's paths are: Pester reads a path as a wildcard, and a test file with [ ]
+    # in its name would not run here. Beside another test file nothing says so, and its mutants survive.
+    # Defined in here, because only this function's text reaches a worker.
+    function Get-EscapedPattern($Text) { foreach ($t in $Text) { [WildcardPattern]::Escape($t) } }
+    $c.Run.Path = [string[]]@(Get-EscapedPattern $tests)
     $c.Run.PassThru = $true
     $c.Output.Verbosity = 'None'
     # Runs in the worker, where this module's functions are not loaded, so Set-PSMutationCiFormatOff
@@ -735,7 +739,7 @@ function Invoke-PSMutationChild {
     foreach ($ciFormat in $c.Output.PSObject.Properties['CIFormat']) { $ciFormat.Value = 'None' }
     # Escaped: a filter is a -like pattern, and a test named with a bracket matches nothing
     # unescaped. Matched against the UNEXPANDED name, so a -ForEach test runs every case.
-    $c.Filter.FullName = [string[]]@(foreach ($f in $filter) { [WildcardPattern]::Escape($f) })
+    $c.Filter.FullName = [string[]]@(Get-EscapedPattern $filter)
     # SkipRemainingOnFailure stops the suite at the first failing test. A mutant only ever asks one
     # question -- does ANY test notice -- and once one has, every test after it is work whose
     # outcome cannot change the verdict. Measured against a killed mutant in this repo's sibling: a

@@ -141,7 +141,9 @@ function Get-PSMutationSuiteDependency {
     )
     if ($Source.Count -eq 0) { return [string[]]@() }
     $cfg = New-PesterConfiguration
-    $cfg.Run.Path = $Suite
+    # Escaped, as every path handed to Pester is: a test file with [ ] in its name would not run, and
+    # what it runs would be missing from the key.
+    $cfg.Run.Path = [string[]]@(foreach ($s in $Suite) { [WildcardPattern]::Escape($s) })
     $cfg.Run.PassThru = $true
     $cfg.Output.Verbosity = 'None'
     Set-PSMutationCiFormatOff -Output $cfg.Output

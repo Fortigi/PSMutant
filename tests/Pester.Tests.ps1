@@ -243,6 +243,7 @@ Describe 'Get-PSMutationBoundedPesterScript' {
         $script | Should-BeLikeString '*Import-Module $pester*'
         $script | Should-BeLikeString '*-ErrorAction Stop*'
         $script | Should-NotBeLikeString '*Import-Module Pester*'
+        $script | Should-MatchString ([regex]::Escape('[WildcardPattern]::Escape($t)'))
     }
 }
 
@@ -605,6 +606,16 @@ Describe 'fixture' {
         $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
         $out.Result | Should-Be 'Passed'
         Should-Invoke Invoke-Pester -Exactly 1 -ParameterFilter { $Configuration.Output.CIFormat.Value -eq 'None' }
+    }
+
+    It 'hands Pester every test file as that path, not as a wildcard' {
+        # Unescaped, b[1] reads as b1: the file is skipped without a word beside another one, and the
+        # mutants only it catches survive.
+        Mock Invoke-Pester { [pscustomobject]@{ Result = 'Passed'; PassedCount = 1; FailedCount = 0 } }
+        $null = & (Get-PSMutationWarmPesterScript) -tests @('/t/a.Tests.ps1', '/t/b[1].Tests.ps1') -recordAllKillers $false -sandboxRoot $TestDrive
+        Should-Invoke Invoke-Pester -Exactly 1 -ParameterFilter {
+            ($Configuration.Run.Path.Value -join '|') -eq '/t/a.Tests.ps1|/t/b`[1`].Tests.ps1'
+        }
     }
 }
 

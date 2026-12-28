@@ -344,11 +344,15 @@ them side by side in worker PROCESSES, over copies of the sandbox that are its o
 file exists because PowerShell clears its compiled-script cache at about 1024 entries, and a line
 breakpoint does not bind to a compile made after the clear. That cache is the PROCESS's, which is why
 the parallel runs are processes and not runspaces of this one: side by side in one process they
-would fill it as fast as the serial runs do. Six things about it are easy to undo:
+would fill it as fast as the serial runs do. Seven things about it are easy to undo:
 
 - **A test file must pass on its own, and the refusal says so.** One that passes only after another file
   is green in the consumer's CI and red here. Running the files together as a second try was considered
   and declined: refusing with a clear message was chosen over it.
+- **Every path handed to Pester is escaped, in every run and not only here.** Pester reads `Run.Path`
+  as a wildcard. Escaped in the baseline alone, a test file with `[ ]` in its name was green there and
+  skipped for the mutants, which then survived. The three places are `New-PSMutationBaselineConfiguration`,
+  `Invoke-PSMutationChild` and `Get-PSMutationSuiteDependency`.
 - **The copies belong to the baseline** (`Get-PSMutationRunBaseline` makes and removes them, red or
   green). Two test files running at once in one tree can meet in a file they both write, and a red
   baseline for that reason is not one the consumer's CI ever shows. A copy costs about 1.5s on a
