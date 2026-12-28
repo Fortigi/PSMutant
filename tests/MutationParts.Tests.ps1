@@ -39,6 +39,17 @@ Describe 'Get-PSMutantMutationPart' {
     }
 }
 
+Describe 'The files the self config mutates' {
+    It 'are all of src, each with its own covering tests' {
+        # A new source file nobody adds is accepted by a whole run and by the parts, and never mutated.
+        $src = @(Get-ChildItem -LiteralPath (Join-Path $script:repo 'src') -Recurse -File -Include '*.ps1', '*.psm1' |
+                ForEach-Object { [System.IO.Path]::GetRelativePath($script:repo, $_.FullName).Replace('\', '/') } | Sort-Object)
+        $src.Count | Should-BeGreaterThan 0
+        (@($script:base.mutate | Sort-Object) -join "`n") | Should-Be ($src -join "`n")
+        (@($script:base.tests.PSObject.Properties.Name | Sort-Object) -join "`n") | Should-Be ($src -join "`n")
+    }
+}
+
 Describe 'Get-PSMutantMutationSliceLine' {
     It 'gives every line to exactly one slice' {
         # Eight lines over three slices, so the slices cannot all be the same length.
@@ -80,6 +91,12 @@ Describe 'Get-PSMutantMutationPartConfig' {
         $b = [pscustomobject]@{ mutate = @('a'); tests = [pscustomobject]@{}; equivalents = [pscustomobject]@{ 'gone:F:d' = 'why' } }
         { Get-PSMutantMutationPartConfig -BaseConfig $b -Part ([pscustomobject]@{ File = @('a') }) -ReportPath 'r' } |
             Should-Throw -ExceptionMessage "*'gone:F:d' names no file in mutate*"
+    }
+
+    It 'refuses tests for a file no part mutates, as a whole run does' {
+        $b = [pscustomobject]@{ mutate = @('a'); tests = [pscustomobject]@{ a = @('ta'); b = @('tb') }; equivalents = [pscustomobject]@{} }
+        { Get-PSMutantMutationPartConfig -BaseConfig $b -Part ([pscustomobject]@{ File = @('a') }) -ReportPath 'r' } |
+            Should-Throw -ExceptionMessage '*maps tests to files it does not mutate: b.*'
     }
 }
 

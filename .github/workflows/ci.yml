@@ -398,23 +398,17 @@ jobs:
   # `needs` lists every other job: one missing here can go red while `test` stays green.
   #
   # if: always() because a failed job would otherwise SKIP this one, and GitHub accepts a skipped
-  # required check as passed. tests/GateDecisions.Tests.ps1 holds both, and refuses
-  # continue-on-error wherever it would hide a failure.
+  # required check as passed. The script holds both, and refuses continue-on-error wherever it would
+  # hide a failure, a matrix leg that is left out, and a step condition it does not know.
   test:
     needs: [gates, mutation]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - *checkout
       - name: Every job passed
         shell: pwsh
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          # Anything but success is a failure: skipped and cancelled prove nothing either.
-          $jobs = @(($env:NEEDS | ConvertFrom-Json -AsHashtable).GetEnumerator())
-          foreach ($j in $jobs) { Write-Host "$($j.Key): $($j.Value.result)" }
-          $bad = @($jobs | Where-Object { $_.Value.result -ne 'success' })
-          if ($jobs.Count -eq 0 -or $bad.Count -gt 0) {
-            throw "Not every CI job succeeded: $(@($bad | ForEach-Object { "$($_.Key) was $($_.Value.result)" }) -join ', ')."
-          }
+        run: ./tools/Test-PSMutantJobResult.ps1

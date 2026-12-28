@@ -95,6 +95,9 @@ function Get-PSMutantMutationPartConfig {
         if ($owner.Count -eq 0) { throw "The equivalence declaration '$($d.Name)' names no file in mutate, so no part of the run would judge it." }
         if ($owner[0] -in $Part.File) { $equivalents[$d.Name] = $d.Value }
     }
+    # Left under `tests` and taken out of `mutate`, a file is in no part. A whole run refuses it too.
+    $stray = @($BaseConfig.tests.PSObject.Properties.Name | Where-Object { $_ -notin $mutate })
+    if ($stray) { throw "The self config maps tests to files it does not mutate: $($stray -join ', '). No part of the run would mutate them." }
     $tests = [ordered]@{}
     foreach ($f in $Part.File) {
         $entry = $BaseConfig.tests.PSObject.Properties[$f]

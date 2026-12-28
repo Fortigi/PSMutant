@@ -237,11 +237,19 @@ be withdrawn — and runs, in order:
 
   - **The branch ruleset and `publish.yml` read `test` and nothing else.** A job missing from its
     `needs` can fail while the merge and the release go through, with a valid workflow and a green
-    check. `Get-PSMutantUngatedJobFault` fails the suite for that.
-  - **Two more edits would hide a failure, and `Get-PSMutantSwallowedFailureFault` refuses both:**
-    `continue-on-error` on a job or step, and `test` without `if: always()`. Without the latter a
+    check. `Get-PSMutantUngatedJobFault` refuses that, and any line it cannot read as a job name.
+  - **Three more edits would hide a failure, and `Get-PSMutantSwallowedFailureFault` refuses them:**
+    `continue-on-error` on a job or step, `exclude` in a matrix, which drops Windows while the job still
+    succeeds, and `test` without `if: always()`. Without the last a
     failed job skips `test`, and GitHub accepts a skipped required check as passed. Only the download
     of main's report may fail, because losing it means every mutant is evaluated.
+  - **A step's condition is on a list, word for word.** A skipped step leaves its job green, so a
+    misspelled plan output would switch off self-mutation on every run. `Get-PSMutantStepConditionFault`
+    compares each with the list in `GateDecisions.ps1`.
+  - **`test` reads `ci.yml` itself,** with `Test-PSMutantJobResult.ps1`. The unit tests hold the same rules, but
+    they run inside `gates`: `continue-on-error` on `gates` would turn their own failure into success.
+  - **An unread spelling is refused, not guessed.** YAML writes one key in many ways, and a pattern that
+    missed one would pass it.
   - **Only `success` counts.** The mutation job therefore always runs and skips its STEPS by the plan.
     Skipped as a job, a planned skip would look the same as a run that never happened.
   - **The setup steps are YAML anchors in `gates` and aliases in `mutation`,** so the two jobs cannot
@@ -256,6 +264,8 @@ be withdrawn — and runs, in order:
   - **Every mutant is in a part by construction.** Files nobody named are the last part, and line n of a
     sliced file goes to slice n mod 3. Slicing at chosen lines or functions was declined: it needs
     upkeep, and a gap in it would pass unseen. A mutant over several lines may run twice, never zero times.
+  - **A source file outside `mutate` fails the suite,** and one left under `tests` stops every part. No
+    part sees another's files, so none would miss it.
   - **A missing part fails.** Each part compares how many the workflow runs with how many there are, a
     test compares the names, and `needs.mutation` is `success` only when the whole matrix is.
   - **What one part cannot see is asked of its files whole,** by `Get-PSMutantWholeFileFact`, with
