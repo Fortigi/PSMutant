@@ -104,7 +104,7 @@ Describe 'd' {
             [pscustomobject]@{ Id = 2; Function = 'Get-Unused'; File = $code; Line = 2; Operator = 'BinaryOperator'; Description = '+ -> -'
                 StartOffset = $original.IndexOf('1 + 1') + 2; EndOffset = $original.IndexOf('1 + 1') + 3; Mutated = '-' }
         )
-        $r = Invoke-PSMutationLoop -TimeoutRule ([pscustomobject]@{ Factor = 4; Floor = 15 }) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $cands `
+        $r = Invoke-PSMutationLoop -KillersFirst $true -TimeoutRule ([pscustomobject]@{ Factor = 4; Floor = 15 }) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $cands `
             -TestsByFile @{ $code = @($test) } -AllTests @($test) -TimeoutSeconds 30 -SandboxRoot $script:proj -Quiet
         @($r | ForEach-Object Status) | Should-BeCollection @('Killed', 'Survived')
         @($r[0].KilledBy) | Should-BeCollection @('needs')

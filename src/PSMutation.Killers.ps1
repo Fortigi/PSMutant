@@ -8,6 +8,12 @@
 # file, would have caught at least 61% with three names tried -- at least, because the report
 # records only the first killer of each.
 #
+# OPT-IN, because a kill here is not always one the whole files would give. When an earlier test of
+# the same file leaves state behind, such as a cached value, the whole file may never run the mutated
+# line, while the one test alone does, and fails. The mutant survives the whole file and is counted
+# as killed here. The proof below cannot see that: it runs unmutated source, on which the test passes
+# both ways.
+#
 # Learned within the run, from mutants already finished, so a first run gets it too and no
 # report has to be kept between runs.
 #

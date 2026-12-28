@@ -38,12 +38,15 @@ function New-PSMutationIncrementalBasis {
         [Parameter(Mandatory)] [string]$PowerShellVersion,
         # { Factor; Floor }: the run's timeoutFactor and timeoutFloorSeconds.
         [Parameter(Mandatory)] $TimeoutRule,
-        [Parameter(Mandatory)] [bool]$RecordAllKillers
+        [Parameter(Mandatory)] [bool]$RecordAllKillers,
+        # A run with it on can hold kills the whole files would not give, so a run without it must
+        # not take them over.
+        [Parameter(Mandatory)] [bool]$KillersFirst
     )
     return [ordered]@{
         psmutant = $ModuleVersion; pester = $PesterVersion; powershell = $PowerShellVersion
         timeoutFactor = [double]$TimeoutRule.Factor; timeoutFloorSeconds = [double]$TimeoutRule.Floor
-        recordAllKillers = $RecordAllKillers
+        recordAllKillers = $RecordAllKillers; killersFirst = $KillersFirst
     }
 }
 
@@ -139,7 +142,12 @@ function Get-PSMutationSuiteDependency {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source,
         [Parameter(Mandatory)] [string]$SandboxRoot
     )
-    if ($Source.Count -eq 0) { return [string[]]@() }
+    # A file with a wildcard character in its path is a dependency without being measured: Pester
+    # sets no breakpoint in it, and this run uses the session's own Pester, which is not ours to
+    # change. Counted when the suite never runs it, it costs a re-evaluation; missing, its change
+    # would leave an old verdict standing.
+    $odd, $measured = $Source.Where({ [WildcardPattern]::ContainsWildcardCharacters((Join-Path $SandboxRoot $_)) }, 'Split')
+    if ($measured.Count -eq 0) { return [string[]]@($odd | Sort-Object -Unique -CaseSensitive) }
     $cfg = New-PesterConfiguration
     # Escaped, as every path handed to Pester is: a test file with [ ] in its name would not run, and
     # what it runs would be missing from the key.
@@ -148,7 +156,7 @@ function Get-PSMutationSuiteDependency {
     $cfg.Output.Verbosity = 'None'
     Set-PSMutationCiFormatOff -Output $cfg.Output
     $cfg.CodeCoverage.Enabled = $true
-    $cfg.CodeCoverage.Path = [string[]]@(foreach ($s in $Source) { Join-Path $SandboxRoot $s })
+    $cfg.CodeCoverage.Path = [string[]]@(foreach ($s in $measured) { Join-Path $SandboxRoot $s })
     # In the sandbox, which the run removes, as the baseline's is.
     $cfg.CodeCoverage.OutputPath = Join-Path $SandboxRoot 'coverage-dependencies.xml'
     Set-PSMutationCoverageBreakpoint -CodeCoverage $cfg.CodeCoverage
@@ -162,7 +170,7 @@ function Get-PSMutationSuiteDependency {
     $fault = Get-PSMutationDependencyFault -Result $result -Written @($written)
     if ($fault) { throw "could not measure what $names runs: $fault" }
     $ran = foreach ($c in $result.CodeCoverage.CommandsExecuted) { ConvertFrom-PSMutationSandboxPath -Path $c.File -SandboxRoot $SandboxRoot }
-    return [string[]]@($ran | Sort-Object -Unique -CaseSensitive)
+    return [string[]]@(@($odd) + @($ran) | Sort-Object -Unique -CaseSensitive)
 }
 
 function Get-PSMutationDependencyFault {

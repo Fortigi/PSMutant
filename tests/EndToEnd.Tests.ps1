@@ -1841,7 +1841,7 @@ Describe 'a test file or folder with [ ] in its name kills what it catches' {
         foreach ($d in 'src', 'tests', 'tests/sub [x]') {
             [void][System.IO.Directory]::CreateDirectory((Join-Path $script:oddRoot $d))
         }
-        function WriteOdd($Name, $Text) { [System.IO.File]::WriteAllText((Join-Path $script:oddRoot $Name), $Text) }
+        function script:WriteOdd($Name, $Text) { [System.IO.File]::WriteAllText((Join-Path $script:oddRoot $Name), $Text) }
         WriteOdd 'src/a.ps1' 'function Get-A { param($x) if ($x -gt 3) { return $true } return $false }'
         WriteOdd 'tests/plain.Tests.ps1' "Describe 'plain' { It 'says nothing about the code' { 1 | Should -Be 1 } }"
         # The file that a wildcard b[1] matches. It catches nothing, so running it instead shows too.
@@ -1864,6 +1864,27 @@ Describe 'a test file or folder with [ ] in its name kills what it catches' {
         $r = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:oddRoot -Quiet
         $r.Total | Should-BeGreaterThan 0
         $r.Survived | Should-Be 0
+    }
+
+    It 'and a source file with [ ] in its name is mutated, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        # Read as a wildcard, a[1] is a1: every line of the file reads as not run, and its mutants are
+        # dropped. a1.ps1 is there, and never run, so coverage that lands in the wrong file shows too.
+        $code = 'function Get-A { param($x) if ($x -gt 3) { return $true } return $false }'
+        WriteOdd 'src/a[1].ps1' $code
+        WriteOdd 'src/a1.ps1' $code
+        $tests = "Describe 's' { It 'catches all' { . `"`$PSScriptRoot/../src/a[1].ps1`"; Get-A 4 | Should -Be `$true; Get-A 3 | Should -Be `$false } }"
+        WriteOdd 'tests/s.Tests.ps1' $tests
+        WriteOdd 'tests/s2.Tests.ps1' "Describe 's2' { It 'says nothing about the code' { 1 | Should -Be 1 } }"
+        $config = Join-Path $script:oddRoot 'c.json'
+        @{
+            mutate = @('src/a[1].ps1', 'src/a1.ps1'); workers = $Workers; reportPath = 'reports/r.json'
+            tests = @{ 'src/a[1].ps1' = @('tests/s.Tests.ps1'); 'src/a1.ps1' = @('tests/s2.Tests.ps1') }
+        } | ConvertTo-Json -Depth 5 | Set-Content $config -Encoding utf8
+        $r = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:oddRoot -Quiet
+        $r.Total | Should-BeGreaterThan 0
+        $r.Survived | Should-Be 0
+        $report = Get-Content -LiteralPath (Join-Path $script:oddRoot 'reports/r.json') -Raw | ConvertFrom-Json
+        @($report.filesWithNoMutants) -join ',' | Should-Be 'src/a1.ps1'
     }
 }
 
@@ -2354,5 +2375,50 @@ Describe 'Get-Size' { It 'tells big from small' { "$(Get-Size 5) $(Get-Size 6)" 
         $crash.PSObject.Properties.Name | Should-NotContainCollection 'KilledByFile'
         # Either file may have run into it, so neither is called useless.
         @($doc.testsWithoutKills).Count | Should-Be 0
+    }
+}
+
+Describe 'a mutant that an earlier test hides from the test that would catch it' {
+    # 'seeds' leaves a cached value, so in the whole file 'reads' never runs the line that fills the
+    # cache and the mutants there survive. Alone, 'reads' passes on unmutated source and fails on each
+    # of them. Only the whole file gives the right verdict.
+    BeforeAll {
+        $script:hd = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-hidden-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $script:hd 'src'), (Join-Path $script:hd 'tests') -Force | Out-Null
+        @'
+function Get-V {
+    $base = 10 + 1
+    if ($null -eq $script:cache) { $script:cache = 5 + 1 }
+    return $base + $script:cache
+}
+'@ | Set-Content (Join-Path $script:hd 'src/v.ps1') -Encoding utf8
+        @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'v.ps1') }
+Describe 'V' {
+    It 'seeds' { $script:cache = 6; $script:cache | Should -Be 6 }
+    It 'reads' { Get-V | Should -Be 17 }
+}
+'@ | Set-Content (Join-Path $script:hd 'tests/v.Tests.ps1') -Encoding utf8
+        function script:Invoke-Hidden { param([string]$Name, [hashtable]$Extra)
+            $config = Join-Path $script:hd "$Name.json"
+            (@{ mutate = @('src/v.ps1'); tests = @{ 'src/v.ps1' = @('tests/v.Tests.ps1') }; operators = @('BinaryOperator')
+                    reportPath = "reports/$Name.json" } + $Extra) | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+            $null = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:hd -Quiet
+            $doc = Get-Content (Join-Path $script:hd "reports/$Name.json") -Raw | ConvertFrom-Json
+            return @($doc.mutants | ForEach-Object { "$($_.Line) $($_.Description) $($_.Status)" }) -join '|'
+        }
+    }
+
+    AfterAll { Remove-Item $script:hd -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'survives, whatever <Workers> worker(s) finished before it' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        # Line 2 and 4 are killed, so there IS an earlier killer that could have been tried first.
+        Invoke-Hidden -Name "w$Workers" -Extra @{ workers = $Workers } |
+            Should-Be '2 + -> - Killed|3 -eq -> -ne Survived|3 + -> - Survived|4 + -> - Killed'
+    }
+
+    It 'is counted as killed when the config asks for killersFirst, as the README warns' {
+        Invoke-Hidden -Name 'first' -Extra @{ killersFirst = $true } |
+            Should-Be '2 + -> - Killed|3 -eq -> -ne Killed|3 + -> - Killed|4 + -> - Killed'
     }
 }

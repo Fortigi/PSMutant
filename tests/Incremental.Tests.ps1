@@ -26,9 +26,9 @@ BeforeAll {
         return $root
     }
     function script:Basis {
-        param([string]$Pester = '6.2.0', [double]$Factor = 4)
+        param([string]$Pester = '6.2.0', [double]$Factor = 4, [bool]$KillersFirst = $false)
         New-PSMutationIncrementalBasis -ModuleVersion '0.8.0' -PesterVersion $Pester -PowerShellVersion '7.5' `
-            -TimeoutRule ([pscustomobject]@{ Factor = $Factor; Floor = 15 }) -RecordAllKillers $false
+            -TimeoutRule ([pscustomobject]@{ Factor = $Factor; Floor = 15 }) -RecordAllKillers $false -KillersFirst $KillersFirst
     }
     function script:Cand {
         param([string]$File, [int]$Id, [string]$Description = "d$Id", [int]$Line = 1, [string]$Operator = 'BinaryOperator')
@@ -45,13 +45,15 @@ AfterAll { foreach ($t in $script:trees) { Remove-Item -LiteralPath $t -Recurse 
 Describe 'New-PSMutationIncrementalBasis' {
     It 'records the versions and the settings a verdict depends on, in a fixed order' {
         $b = Basis
-        @($b.Keys) | Should-BeCollection @('psmutant', 'pester', 'powershell', 'timeoutFactor', 'timeoutFloorSeconds', 'recordAllKillers')
+        @($b.Keys) | Should-BeCollection @('psmutant', 'pester', 'powershell', 'timeoutFactor', 'timeoutFloorSeconds', 'recordAllKillers', 'killersFirst')
         $b.psmutant | Should-Be '0.8.0'
         $b.pester | Should-Be '6.2.0'
         $b.powershell | Should-Be '7.5'
         $b.timeoutFactor | Should-Be 4.0
         $b.timeoutFloorSeconds | Should-Be 15.0
         Should-BeFalse -Actual $b.recordAllKillers
+        Should-BeFalse -Actual $b.killersFirst
+        Should-BeTrue -Actual (Basis -KillersFirst $true).killersFirst
     }
 }
 
@@ -64,6 +66,11 @@ Describe 'Get-PSMutationIncrementalBasisFault' {
     It 'names the FIRST difference, with both values' {
         $round = (Basis -Pester '6.1.0' -Factor 2) | ConvertTo-Json | ConvertFrom-Json
         Get-PSMutationIncrementalBasisFault -Prior $round -Current (Basis) | Should-Be "its pester was '6.1.0' and is '6.2.0' now"
+    }
+
+    It 'does not reuse a run that tried earlier killers first, whose kills can be wrong' {
+        $round = (Basis -KillersFirst $true) | ConvertTo-Json | ConvertFrom-Json
+        Get-PSMutationIncrementalBasisFault -Prior $round -Current (Basis) | Should-Be "its killersFirst was 'True' and is 'False' now"
     }
 
     It 'tells two values apart that differ only in case' {
@@ -155,6 +162,22 @@ Describe 'Get-PSMutationSuiteDependency' {
         }
         Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a[1].Tests.ps1')) -Source @('src/a.ps1', 'src/b.ps1') -SandboxRoot $root |
             Should-BeCollection @('src/a.ps1')
+    }
+
+    It 'always counts a source file with [ ] in its name, beside the ones it measures' {
+        # No breakpoint reaches such a file here. Left out, a change to it would reuse an old verdict.
+        $root = NewTree @{
+            'src/h[1].ps1'      = 'function Get-H { 1 }'
+            'src/a.ps1'         = 'function Get-A { Get-H }'
+            'src/never.ps1'     = 'function Get-N { 3 }'
+            'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/h[1].ps1"; . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
+        }
+        $suite = @((Join-Path $root 'tests/a.Tests.ps1'))
+        Get-PSMutationSuiteDependency -Suite $suite -Source @('src/a.ps1', 'src/h[1].ps1', 'src/never.ps1') -SandboxRoot $root |
+            Should-BeCollection @('src/a.ps1', 'src/h[1].ps1')
+        # With nothing left to measure there is no run, and the file still counts.
+        Mock Invoke-Pester { throw 'must not run' }
+        Get-PSMutationSuiteDependency -Suite $suite -Source @('src/h[1].ps1') -SandboxRoot $root | Should-BeCollection @('src/h[1].ps1')
     }
 
     It 'asks Pester for no CI output of its own' {

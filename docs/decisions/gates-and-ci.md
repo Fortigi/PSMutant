@@ -1,0 +1,273 @@
+# Gates, workflows, pins and tools
+
+## Gates
+
+CI (`.github/workflows/ci.yml`) runs, in order:
+
+| Gate | What it is |
+|---|---|
+| Import smoke | module loads, `Invoke-PSMutation` is exported |
+| Lint | `tools/Invoke-PSMutantAnalyzer.ps1` — PSScriptAnalyzer over `PSSA_PATHS`, **every severity**. The same script code scanning runs |
+| Unit tests | whole `tests/` directory, must be 0 failures. Two gates live only here: `Layering.Tests.ps1` (file-to-file edges, acyclicity, the one `Write-Host`) and the public-help and schema assertions in `EndToEnd.Tests.ps1` |
+| Order independence | `tools/Test-PSMutantOrderIndependence.ps1` — the same suite again, reversed, plus an environment comparison |
+| Coverage | `tools/Measure-PSMutantCoverage.ps1` — **100%** over `src/`, enforced |
+| Complexity | PSComplexity, 15 cyclomatic / 15 cognitive per unit |
+| Self-mutation | `Invoke-PSMutation -ConfigFile ./psmutant.self.config.json`, break = 100. Several hundred mutants and a handful of minutes -- deliberately not a figure to keep in step, because a hand-maintained count is how the numbers here became folklore before |
+| Pester compatibility | `tools/Test-PSMutantPesterCompatibility.ps1` — a real mutation run under the Pester version the suite does *not* use |
+
+`ci.yml` is not the whole story, and reading only this table is how #26 happened — publishing
+used to run about one sixth of the merge gates with the package never once loaded.
+
+**`code-scanning.yml`** runs `tools/Invoke-PSMutantAnalyzer.ps1` — the very script the lint gate
+runs — and uploads its findings as SARIF. It is a **required** check, so it can block a merge on
+its own. One script rather than two shared variables: the two used to agree about `PSSA_PATHS`
+and the settings file and still disagree about severity (#76).
+
+**`publish.yml`** gates the one irreversible action in the project — a gallery version cannot
+be withdrawn — and runs, in order:
+
+| Gate | What it is |
+|---|---|
+| Unit tests | the suite again, on the tagged commit, under the pinned Pester |
+| CI must have passed | the `ci.yml` conclusion for this exact commit is queried and required |
+| Tag vs `ModuleVersion` | refuses when the git tag and the manifest disagree |
+| Release consistency | `tools/Test-PSMutantRelease.ps1` — `ModuleVersion`, the newest CHANGELOG heading and the shipped `ReleaseNotes` must agree |
+| Already published | skips rather than fails when that version is on the gallery, and warns that it skipped |
+| Package smoke test | `tools/Test-PSMutantPackage.ps1` — loads the *staged* package in a fresh process, asserts every exported name resolves, asserts every shipped `src/*.ps1` is dot-sourced by the root module, and runs a real mutation whose fixture must leave survivors |
+
+- **Every gate is a committed script, not a snippet inside a workflow.** `tools/` exists so
+  that measuring by hand and measuring in CI cannot drift. Numbers that live only in
+  `ci.yml` become folklore -- that is exactly how the coverage figures here went wrong.
+
+- **Add a new pinned dependency to `.github/pins.env`, never inline.** Every workflow loads
+  that file into its environment after checkout and asserts each key arrived, so the gates
+  cannot analyse with different analyzers or test against different Pesters. `PSSA_PATHS`
+  lives there too, so the lint gate and the required code-scanning check cannot disagree
+  about what they look at. Before this existed the two coincided only because
+  PSScriptAnalyzer ignores non-PowerShell files -- a coincidence, not an agreement.
+
+  The one thing the file cannot hold is a `uses:` action SHA, because `uses:` does not
+  expand variables. Those stay written out per workflow, all SHA-pinned with the version in
+  a trailing comment, and have to be kept in step by hand.
+
+  **Install a pinned module only if it is not already there, then assert it is.** Both
+  workflows now do this. An unconditional `Install-Module -Force` collides with what the
+  runner image already ships: the install warns "currently in use" and carries on, and the
+  tool then fails somewhere else entirely -- `code-scanning.yml` died inside
+  `Invoke-ScriptAnalyzer` with a bare "Object reference not set to an instance of an object"
+  naming neither a file nor a rule, on a branch that was green, and a re-run with no code
+  change passed. Agreeing on the version is not enough if the workflows disagree about how
+  they get it.
+
+- **A pass/fail decision in `tools/` belongs in `tools/GateDecisions.ps1`, behind a pure
+  function with tests.** A gate that silently stops being able to fail looks exactly like a
+  green build, and these are the scripts that decide whether every other number here is true.
+  The decisions are arithmetic and string comparison -- free to test, and where an inversion
+  hides.
+
+  The orchestration around them is deliberately **not** tested or mutated, and that is a
+  decision rather than an omission. Three of the four scripts are side effects end to end
+  (run Pester, stage a package, spawn a child process), so a covering suite would have to
+  execute them and each mutant would cost a full gate run -- the same wall that makes
+  `Sandbox.ps1` impossible to self-mutate. `tools/` is also outside `sandboxSubtrees`, so it
+  is not copied into the sandbox at all. Coverage stays measured over `src/`; the gates are
+  proven by running for real in CI.
+
+  *This bullet lived under "Practices to adopt" citing #27 after #27 had been closed, which
+  made a finished mechanism read as owed work. The same thing happened to the whole section: by
+  the time it was removed, every one of the 28 issues it cited had closed. A gap worth a rule now
+  goes in an issue, and the rule comes here in the PR that closes it -- not into a list of rules
+  that are owed.*
+
+- **A workflow gets a concurrency group and a `timeout-minutes`.** All three have both. A
+  superseded run that keeps going is waste, and a wedged runner holds a **required** check
+  pending for the six-hour default, which blocks every merge behind it.
+
+  `cancel-in-progress` is the part to think about rather than copy: `ci.yml` and
+  `code-scanning.yml` cancel on pull requests, because a superseded run answers a question
+  nobody is asking any more. `publish.yml` must **never** cancel -- a half-finished publish
+  is a gallery version that cannot be withdrawn -- so its group serialises releases and a
+  second tag waits. #42 fixed only `ci.yml`; the other two each went on missing one of the
+  two guards until this was written down.
+
+- **Both analyzer gates run one committed script, `tools/Invoke-PSMutantAnalyzer.ps1`.** They
+  used to spell the invocation out inline in each workflow, sharing `PSSA_PATHS` and the settings
+  file but not the severity: `ci.yml` filtered to `-Severity Error, Warning` and
+  `code-scanning.yml` -- a **required** check -- did not. So every Information-severity rule was
+  invisible to the gate that *fails* and visible to the gate that *blocks*, and a finding in that
+  band passed lint locally and in CI before surfacing where nobody was looking. It happened twice
+  in one PR before anyone noticed the band existed (#76).
+
+  There is **no `-Severity` filter** now. Rules are excluded by name in
+  `PSScriptAnalyzerSettings.psd1`, with a reason -- a decision someone made -- where a severity
+  filter mutes a whole band nobody decided about. Run `./tools/Invoke-PSMutantAnalyzer.ps1`
+  before pushing; it reads `PSSA_PATHS` and `PSSA_VERSION` from `.github/pins.env` itself, so by
+  hand and in CI are the same run with no setup step.
+
+  **It throws on a finding, so the exit code is the answer.** It did not always: it returned
+  findings and exited 0 either way, the verdict lived in `ci.yml`, and running it was therefore
+  not the same as passing it -- a branch was reported analyzer-clean three times before CI failed
+  it on both legs. Two of the three committed gate scripts failed loudly and this one did not,
+  which is what made the trap invisible. `-PassThru` returns the findings without failing, for
+  `code-scanning.yml`, which uploads them rather than gating on them; the decision itself is
+  `Get-PSMutantLintFault` in `GateDecisions.ps1`, with tests, like every other gate decision.
+
+  It refuses to analyse nothing, which is the failure that would otherwise look identical to
+  success: an empty `PSSA_PATHS` would have both gates report clean over zero files. The pin
+  parsing behind that lives in `GateDecisions.ps1` with tests, for the same reason.
+
+- **The suite runs in two orders here, and both are checked.** `Invoke-Pester ./tests` discovers
+  files alphabetically; the mutation baseline runs the mapped covering suites in the order
+  `psmutant.self.config.json` lists them. Those orders differ, and they have already disagreed:
+  `Output.Tests.ps1` sorts first and its `AfterEach` cleared an environment variable, so
+  `Recheck.Tests.ps1` saw the ambient value in config order and the cleared one alphabetically. The
+  suite was green locally and red in the gate, and three CI rounds went into finding out why.
+
+  `tools/Test-PSMutantOrderIndependence.ps1` runs the suite **reversed** and compares the
+  environment before and after. The two halves fail on opposite ends of the same problem, which is
+  why both are there: the reversed run catches a dependency by its **symptom** and is a probe
+  rather than a proof -- one more permutation, not all of them -- while the environment comparison
+  catches the **cause** and is direction-blind, firing on the file that leaks whether or not
+  anything reads it yet. Reversal alone can miss exactly that, because it moves the reader in front
+  of the leaker as readily as behind it.
+
+  **Two other kinds of state were tried and rejected, and the measurements are in the script.** The
+  working directory cannot fire, because Pester restores it around a run -- verified both with a
+  test that wanders off via `Set-Location` and with a full run of this suite. Global variables fire
+  on a *clean* suite: this one already leaves `d`, `p`, `root` and `LASTEXITCODE` behind, so
+  keeping the check would mean an allowlist that grows with the tests it is watching. A check that
+  cannot fire and a check that always fires are the same defect wearing different clothes; neither
+  was written and left in.
+
+  The failure message names keys and **never values**. An environment variable holds tokens as
+  often as it holds flags, and this message is printed into a build log anyone can read.
+
+- **A watcher that cannot see reports no faults, which looks exactly like nothing being wrong.**
+  `tools/Test-PSMutantPinFreshness.ps1` covers the four single pins and, since #182, the two
+  per-minor compatibility lists. The lists needed a different question from the pins: a single pin
+  is stale when something newer exists, but a LIST is the compatibility claim itself, and
+  `PowerShellVersion = '7.0'` with no upper bound means **every version released from now on is
+  already promised**. A promise that grows by itself needs something watching it.
+
+  Asked as **three tiers**, because they are three different decisions and flattening them puts the
+  same weight on all three: PATCH (a leg is no longer the newest of its minor -- mechanical), MINOR
+  (a released minor no leg covers -- a small choice), MAJOR (a whole line promised and possibly
+  broken -- the one worth waking someone for). `New-PesterConfiguration` arriving in a MINOR already
+  cost this repo its Pester floor, so the middle tier is not decorative.
+
+  **An exemption is a declaration with a reason, and a stale one is a fault.** `PS_COMPAT_EXEMPT_MINORS`
+  holds 7.6 -- the runners' own PowerShell, covered by the ordinary suite and not repeated as a
+  downloaded leg. Without the declaration the job reports it every week until somebody mutes it,
+  which is the failure `pin-freshness.yml` already names in its own comments. So the watcher also
+  fails an exemption that was never released, or one a leg now covers.
+
+  **The exemption's REASON is checked too, and not by the watcher.** "The runners' own PowerShell"
+  stops being true when GitHub moves the image, on GitHub's schedule: the new minor is then reported
+  as uncovered, and the old one silently loses all coverage while its exemption keeps everything
+  quiet. `Get-PSMutantExemptHostFault` compares each exempted minor with `$PSVersionTable` of the
+  host running the suite, and the suite asserts it on every CI leg -- so the first pull request
+  after the image moves fails naming both minors, rather than a Monday issue doing so a week later.
+  Skipped off CI, because a developer's PowerShell says nothing about the runner's.
+
+  Three ways to be silently blind, each found by planting a stale leg and checking the watcher
+  noticed -- never by reading the code:
+
+  - **`@(Invoke-RestMethod ...)` NESTS rather than flattens.** That cmdlet hands back a JSON array
+    as a single object, so the wrap produces one element whose `.tag_name` is every tag at once,
+    `.Count` is 1, a paging loop breaks after one page, and a `Where-Object` filter removes the lone
+    nested entry. Assign it directly.
+  - **The GitHub releases API is paged**, and one page of 100 reaches back only to PowerShell 7.2.3
+    -- so an unpaged request cannot see 7.0 or 7.1, and the check is blind to precisely the floor it
+    exists to guard while reporting confidently on everything newer.
+  - **`Find-Module -AllVersions` returns `Version` as a `System.String`**, so `.Major`/`.Minor` are
+    empty and a bare `-ge` is a string comparison in which `5.9.0` outranks `5.10.0`. Cast both
+    sides to `[version]`.
+
+  The lower bound is the lowest leg rather than a separate pin, because the list IS the claim
+  everywhere else here and a second source for the same number is a second thing to keep in step.
+  It cannot drift silently: the suite asserts a leg exists for every supported minor and ties the
+  PowerShell floor to the manifest's own `PowerShellVersion`.
+
+- **Every tested gate decision lives in `tools/GateDecisions.ps1`, and there is no second place.**
+  Nine release and changelog decisions used to sit inside `tools/Test-PSMutantRelease.ps1`, so the
+  repo held two conventions for one idea and anyone looking for "where do the decisions live" got
+  the right answer about half the time.
+
+  That is not only untidy. The sibling repo keeps all of its in one file, grew a gallery-staleness
+  check there, and this repo did not have one for two releases -- #115, whose fix already existed
+  next door. A decision with no obvious home is a decision nobody finds when they go looking for
+  its neighbours.
+
+  The gate scripts dot-source the file at script scope and keep their entry-point guard
+  (`$MyInvocation.InvocationName -ne '.'`), so a test can dot-source the SCRIPT and reach both.
+  Measured, rather than assumed: the guard holds when dot-sourced at top level, inside a function
+  and inside a scriptblock, so the arrangement is safe in all three.
+
+- **`tests/NullPipeline.Tests.ps1` is the gate for a class no other gate can see** (#211). A
+  PROPERTY piped into `ForEach-Object` must be declared, with the reason that property cannot be
+  `$null`, or written as a `foreach` statement. `$null | ForEach-Object` runs its body once with
+  `$_ = $null`, which is how the baseline came to hand `GetFullPath` an empty string the first
+  time the coverage tracer was switched off.
+
+  Coverage watches the line execute, self-mutation finds no survivor because no operator turns a
+  pipeline into a `foreach`, and the tests never supply the one value that triggers it. Both were
+  at 100% while it was live.
+
+  **The scope is measured, not intuited.** Property-sourced `ForEach-Object` is 5 sites; variable-
+  sourced is 33 and Where-Object is 28. A variable is almost always a local assigned from `@( )` a
+  line above, so an allowlist over those would be a rubber stamp -- and a rubber stamp is how a
+  list stops being read. A property is null when its OWNER chose not to populate it, which is
+  exactly what Pester does with `.CodeCoverage`. `Where-Object { $_ }` is excluded because it IS
+  the null guard; the dangerous shape there is a DEREFERENCING predicate, which is a narrower rule
+  and its own decision. Both exclusions are asserted as counts, so if either collapses the
+  exclusion is worth revisiting.
+
+  Like the layering gate it fails in **both** directions, and it carries a third test asserting it
+  finds sites at all -- two empty lists agree, so a walker broken by a renamed Ast type would
+  satisfy both halves while checking nothing.
+
+  Writing it hit the sibling trap immediately: `Get-PropertyPipeline` comma-wraps its result, and
+  PIPING that wrapper hands the whole array through as one element. The caller assigns.
+
+- **A pull request pays only for the expensive gates its change can reach.** `Get-PSMutantGatePlan`
+  in `GateDecisions.ps1` decides, from the files a PR changed, whether self-mutation and the
+  compatibility legs run; `tools/Get-PSMutantGatePlan.ps1` gathers the inputs and prints the
+  reason for each gate, so a skip is never silent. Documentation alone used to cost a full
+  quarter-hour chain.
+
+  Four choices in it are easy to undo and each guards a specific failure:
+
+  - **An allowlist of SAFE paths, never a list of each gate's inputs.** A forgotten input would skip
+    a gate that should have run -- a green build over something unchecked -- where a forgotten safe
+    path only costs minutes. A path nobody listed runs everything.
+  - **Only a pull request is planned.** A push to main, a tag and a manual run get every gate, so
+    what main is green at stays fully proven and `publish.yml`'s "CI passed for this commit" still
+    means everything ran.
+  - **An empty change list runs everything.** A `git diff` that fails prints nothing and exits 0.
+  - **Skipped by `if:` inside the job, never by a workflow-level `paths:` filter.** A required check
+    that never starts holds the PR pending forever. The shared parity rules now refuse both a path
+    filter on `ci.yml` and a `ci.yml` whose expensive steps do not read the plan, so the sibling
+    cannot drift back.
+
+  The cheap gates are not planned at all. The unit tests read the README and the pins, coverage
+  reads every test file, and both cost about a minute -- not worth a decision that can be wrong.
+  A change to `ci.yml` or `pins.env` runs everything, because the run is the only proof a workflow
+  change still works.
+
+- **A pull request's self-mutation reuses main's verdicts; main's never does.** Every run passes
+  `-Incremental`. A push to main finds no previous report, so it evaluates every mutant and records
+  each file's key (about a fifth more), and uploads the report as it always did. A pull request the
+  plan allows downloads that report from main's last green push run first, and evaluates only files
+  whose key changed. Measured here, 2300 mutants: 28 minutes recording; 2.5 minutes with nothing
+  changed, under 5 with a test, a leaf file or `Config.ps1` touched, 22 with `Runner.ps1` touched;
+  verdicts identical to a full run every time.
+
+  `Get-PSMutantReusePlan` refuses reuse when a PR changes any non-script file inside a sandbox
+  subtree, because a key hashes what a suite RUNS and cannot see what a test reads as data -- the
+  config schema, the vendored Stryker schema. It is that one shape rather than a list of today's
+  data files. Version, timeout-rule and candidate changes need no rule here: PSMutant refuses to
+  reuse across them itself. A failed download is harmless for the same reason -- no previous
+  report means every mutant is evaluated.
+
+  Main staying un-reused is the point, not caution for its own sake: what a release tags must be a
+  full measurement, so any blind spot the keys have is caught there, at most one merge late.
