@@ -405,6 +405,174 @@ Describe 'b' { It 'runs' { { Get-Flag 2 } | Should -Not -Throw } }
         $r.StaleEquivalents | Should-BeCollection @()
         $r.FailureReason | Should-Be 'None'
     }
+
+    It 'judges an accepted survivor only in a file it mutated' {
+        # b.ps1 has a real survivor, accepted in the baseline. A pull request that changes only
+        # a.ps1 never evaluates it, and must not be told that it no longer survives.
+        $full = Get-Content (Join-Path $script:cf 'reports/r.json') -Raw | ConvertFrom-Json
+        $b = @($full.mutants | Where-Object { $_.File -eq 'src/b.ps1' -and $_.Status -eq 'Survived' })[0]
+        $a = @($full.mutants | Where-Object { $_.File -eq 'src/a.ps1' -and $_.Status -eq 'Killed' })[0]
+        # Without both, the assertions below are about mutants that do not exist.
+        Should-NotBeNull -Actual $b
+        Should-NotBeNull -Actual $a
+        $cfg = Get-Content $script:cfConfig -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'accepted.json'
+        $withBaseline = Join-Path $script:cf 'c3.json'
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $withBaseline -Encoding utf8
+        $accepted = Join-Path $script:cf 'accepted.json'
+        $survivors = [ordered]@{ "src/b.ps1:$($b.Function):$($b.Description)" = '' }
+        [ordered]@{ schemaVersion = 1; survivors = $survivors } | ConvertTo-Json | Set-Content $accepted -Encoding utf8
+
+        $r = Invoke-PSMutation -ConfigFile $withBaseline -SourceRoot $script:cf -ChangedFile @('src/a.ps1') -Quiet
+        $r.FailureReason | Should-Be 'None'
+        $r.ExitCode | Should-Be 0
+
+        # The other half: an entry for a mutant this run DID kill still fails it.
+        $survivors["src/a.ps1:$($a.Function):$($a.Description)"] = ''
+        [ordered]@{ schemaVersion = 1; survivors = $survivors } | ConvertTo-Json | Set-Content $accepted -Encoding utf8
+        $r = Invoke-PSMutation -ConfigFile $withBaseline -SourceRoot $script:cf -ChangedFile @('src/a.ps1') -Quiet
+        $r.FailureReason | Should-Be 'SurvivorBaseline'
+    }
+}
+
+Describe 'Invoke-PSMutation -ChangedLine end-to-end' {
+    BeforeAll {
+        # Three files: one limited to line 5, one with no key and so mutated whole, and one whose
+        # changed lines are an empty list. Line 5 is the SECOND line of a two-line condition, so the
+        # condition's own mutants start on line 4 and must still be kept.
+        $script:cl = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-cl-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $script:cl 'src') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $script:cl 'tests') -Force | Out-Null
+        @(
+            'function Get-Band {'
+            '    param($n)'
+            '    if ($n -gt 10) { return ''high'' }'
+            '    if ($n -gt 5 -and'
+            '        $n -lt 9) { return ''mid'' }'
+            '    return ''low'''
+            '}'
+        ) | Set-Content (Join-Path $script:cl 'src/c.ps1') -Encoding utf8
+        'function Get-Pos { param($n) return $n -gt 0 }' | Set-Content (Join-Path $script:cl 'src/d.ps1') -Encoding utf8
+        'function Get-Neg { param($n) return $n -lt 0 }' | Set-Content (Join-Path $script:cl 'src/e.ps1') -Encoding utf8
+        @'
+BeforeAll { foreach ($f in 'c.ps1', 'd.ps1', 'e.ps1') { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' $f) } }
+Describe 'all' {
+    It 'bands' { Get-Band 12 | Should -Be 'high'; Get-Band 10 | Should -Be 'low'; Get-Band 7 | Should -Be 'mid'; Get-Band 9 | Should -Be 'low'; Get-Band 5 | Should -Be 'low'; Get-Band 3 | Should -Be 'low' }
+    It 'signs' { Get-Pos 1 | Should -BeTrue; Get-Pos 0 | Should -BeFalse; Get-Neg -1 | Should -BeTrue; Get-Neg 0 | Should -BeFalse }
+}
+'@ | Set-Content (Join-Path $script:cl 'tests/all.Tests.ps1') -Encoding utf8
+        $script:clConfig = Join-Path $script:cl 'c.json'
+        [ordered]@{
+            sandboxSubtrees  = @('src', 'tests')
+            mutate           = @('src/c.ps1', 'src/d.ps1', 'src/e.ps1')
+            tests            = @{ 'src/c.ps1' = @('tests/all.Tests.ps1'); 'src/d.ps1' = @('tests/all.Tests.ps1'); 'src/e.ps1' = @('tests/all.Tests.ps1') }
+            coveredLinesOnly = $true
+            operators        = @('BinaryOperator', 'ConditionForcing')
+            thresholds       = @{ high = 85; low = 70; break = $null }
+            reportPath       = 'reports/r.json'
+        } | ConvertTo-Json -Depth 6 | Set-Content $script:clConfig -Encoding utf8
+
+        $script:clChanged = @('src/c.ps1', 'src/d.ps1', 'src/e.ps1')
+        $script:clLines = @{ 'src/c.ps1' = @(5); 'src/e.ps1' = @() }
+        $null = Invoke-PSMutation -ConfigFile $script:clConfig -SourceRoot $script:cl -Quiet
+        $script:clFull = Get-Content (Join-Path $script:cl 'reports/r.json') -Raw | ConvertFrom-Json
+        $script:clResult = Invoke-PSMutation -ConfigFile $script:clConfig -SourceRoot $script:cl -Quiet `
+            -ChangedFile $script:clChanged -ChangedLine $script:clLines
+        $script:clText = [System.IO.File]::ReadAllText((Join-Path $script:cl 'reports/r.changed.json'))
+        $script:clScoped = $script:clText | ConvertFrom-Json
+        function script:Keys { param($Rows) @($Rows | ForEach-Object { "$($_.File)#$($_.Id)" }) -join ',' }
+    }
+
+    AfterAll { Remove-Item $script:cl -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'mutates only the mutants that touch a named line, under the ids a full run gives them' {
+        $fullC = @($script:clFull.mutants | Where-Object File -EQ 'src/c.ps1')
+        # The condition's mutants start on line 4 and end on line 5; the -lt on line 5 is the other.
+        $expected = @($fullC | Where-Object { $_.Line -eq 5 -or ($_.Operator -eq 'ConditionForcing' -and $_.Line -eq 4) })
+        $expected.Count | Should-BeGreaterThan 0
+        $expected.Count | Should-BeLessThan $fullC.Count
+        @($expected | Where-Object Line -EQ 4).Count | Should-BeGreaterThan 0
+        Keys @($script:clScoped.mutants | Where-Object File -EQ 'src/c.ps1') | Should-Be (Keys $expected)
+    }
+
+    It 'mutates a changed file with no key whole, and one with an empty list not at all' {
+        $fullD = @($script:clFull.mutants | Where-Object File -EQ 'src/d.ps1')
+        $fullD.Count | Should-BeGreaterThan 0
+        Keys @($script:clScoped.mutants | Where-Object File -EQ 'src/d.ps1') | Should-Be (Keys $fullD)
+        @($script:clFull.mutants | Where-Object File -EQ 'src/e.ps1').Count | Should-BeGreaterThan 0
+        @($script:clScoped.mutants | Where-Object File -EQ 'src/e.ps1').Count | Should-Be 0
+    }
+
+    It 'records the lines and how many mutants they left out' {
+        @($script:clScoped.changedLines.PSObject.Properties.Name) | Should-BeCollection @('src/c.ps1', 'src/e.ps1')
+        @($script:clScoped.changedLines.'src/c.ps1') | Should-BeCollection @(5)
+        $script:clText | Should-MatchString '"src/e.ps1": \[\]'
+        $script:clScoped.skippedAsUnchanged | Should-Be ($script:clFull.total - $script:clScoped.total)
+        $script:clResult.Total | Should-Be $script:clScoped.total
+        $script:clResult.Mode | Should-Be 'Changed'
+    }
+
+    It 'writes a report the published schema accepts, and refuses a line number below 1' {
+        $schema = Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) 'schemas/v3/report.schema.json') -Raw
+        function Test-LineSchema { param([string]$Json) return (Test-Json -Json $Json -Schema $schema -ErrorAction SilentlyContinue) }
+        Should-BeTrue -Actual (Test-LineSchema -Json $script:clText)
+        $bad = $script:clText -replace '(?m)^([ \t]*"src/c\.ps1": \[)[^\]]*\]', '${1}0]'
+        $bad | Should-NotBe $script:clText -Because 'the fixture must actually differ, or this asserts nothing'
+        Should-BeFalse -Actual (Test-LineSchema -Json $bad)
+    }
+
+    It 'previews the same set with -ListOnly' {
+        $p = Invoke-PSMutation -ConfigFile $script:clConfig -SourceRoot $script:cl -Quiet -ListOnly `
+            -ChangedFile $script:clChanged -ChangedLine $script:clLines
+        $p.Total | Should-Be $script:clScoped.total
+        $p.Unchanged | Should-Be $script:clScoped.skippedAsUnchanged
+    }
+
+    It 'does not call a declared equivalent stale when its mutant is on a line it was not given' {
+        # Line 3 is not a changed line, so its mutants are not evaluated, and a declaration about
+        # one of them matched nothing because nothing looked.
+        $m = @($script:clFull.mutants | Where-Object { $_.File -eq 'src/c.ps1' -and $_.Line -eq 3 })[0]
+        $null -eq $m | Should-BeFalse -Because 'the declaration must name a mutant that exists'
+        $cfg = Get-Content $script:clConfig -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName equivalents -NotePropertyValue ([pscustomobject]@{
+                "src/c.ps1:3:$($m.Description)" = 'argued about a mutant on an unchanged line'
+            })
+        $withDecl = Join-Path $script:cl 'c-eq.json'
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $withDecl -Encoding utf8
+        $r = Invoke-PSMutation -ConfigFile $withDecl -SourceRoot $script:cl -Quiet `
+            -ChangedFile $script:clChanged -ChangedLine $script:clLines
+        $r.StaleEquivalents | Should-BeCollection @()
+        $r.FailureReason | Should-NotBe 'StaleEquivalents'
+        $r.Total | Should-Be $script:clScoped.total
+    }
+
+    It 'passes a break threshold when no mutant is on a named line, and keeps an accepted survivor' {
+        # Line 2 of c.ps1 is the param block and e.ps1 lost lines only. The baseline records a mutant
+        # on line 3, which this run does not evaluate and so must not call fixed.
+        $m = @($script:clFull.mutants | Where-Object { $_.File -eq 'src/c.ps1' -and $_.Line -eq 3 })[0]
+        $null -eq $m | Should-BeFalse -Because 'the baseline must name a mutant that exists'
+        [ordered]@{ schemaVersion = 1; survivors = @{ "src/c.ps1:$($m.Function):$($m.Description)" = '' } } |
+            ConvertTo-Json | Set-Content (Join-Path $script:cl 'accepted.json') -Encoding utf8
+        $cfg = Get-Content $script:clConfig -Raw | ConvertFrom-Json
+        $cfg.thresholds.break = 100
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'accepted.json'
+        $strict = Join-Path $script:cl 'c-strict.json'
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $strict -Encoding utf8
+        $r = Invoke-PSMutation -ConfigFile $strict -SourceRoot $script:cl -Quiet `
+            -ChangedFile 'src/c.ps1', 'src/e.ps1' -ChangedLine @{ 'src/c.ps1' = 2; 'src/e.ps1' = @() }
+        $r.Total | Should-Be 0
+        $r.FailureReason | Should-Be 'None'
+        $r.ExitCode | Should-Be 0
+        $doc = Get-Content (Join-Path $script:cl 'reports/r.changed.json') -Raw | ConvertFrom-Json
+        @($doc.filesWithNoCandidate).Count | Should-Be 0
+        $doc.skippedAsUnchanged | Should-BeGreaterThan 0
+    }
+
+    It 'refuses -ChangedLine with -RecheckFrom, as -ChangedFile is refused' {
+        { Invoke-PSMutation -ConfigFile $script:clConfig -SourceRoot $script:cl -Quiet -ChangedFile $script:clChanged `
+                -ChangedLine $script:clLines -RecheckFrom (Join-Path $script:cl 'reports/r.json') } |
+            Should-Throw -ExceptionMessage '-ChangedFile scopes the run*-RecheckFrom*'
+    }
 }
 
 Describe 'Invoke-PSMutation -RecheckFrom end-to-end' {
@@ -1025,9 +1193,9 @@ Describe 'Get-Sign' {
         Should-BeTrue -Actual (Test-AgainstSchema -Json $script:partialText)
     }
 
-    It 'refuses a count of carried-over mutants with nothing saying the run was resumed' {
+    It 'refuses a count of carried-over mutants with nothing saying where they came from' {
         # A document nobody can read: carriedOverUnverified says how much of the score this run
-        # did not measure, and without `resumed` a reader cannot tell that from an ordinary
+        # did not measure, and without `resumed` or `mergedFrom` a reader cannot tell that from an ordinary
         # report with a stray field. Costs no previously-valid report, because neither field
         # existed before -- which is why it is a widening rather than a schemaVersion move.
         #
@@ -1049,6 +1217,59 @@ Describe 'Get-Sign' {
         # report the module writes.
         $good = $script:fullText -replace '"generatedFrom"', '"resumed": true, "carriedOverUnverified": 3, "generatedFrom"'
         Should-BeTrue -Actual (Test-AgainstSchema -Json $good)
+    }
+
+    It 'accepts a full report a real recheck was merged into' {
+        # The merge is the one writer that starts from a document already on disk, so a field it adds
+        # reaches a consumer without passing the writers the tests above cover. Its own project: a
+        # merge rewrites its baseline, and the shared one is read by other blocks.
+        $proj = Join-Path $TestDrive 'merge'
+        New-Item -ItemType Directory -Path (Join-Path $proj 'src'), (Join-Path $proj 'tests') -Force | Out-Null
+        'function Test-Flag { param($x) if ($x) { return $true } else { return $false } }' |
+            Set-Content (Join-Path $proj 'src/m.ps1') -Encoding utf8
+        $testFile = Join-Path $proj 'tests/m.Tests.ps1'
+        @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'm.ps1') }
+Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Should -Not -Throw } }
+'@ | Set-Content $testFile -Encoding utf8
+        $config = Join-Path $proj 'm.config.json'
+        [ordered]@{
+            mutate     = @('src/m.ps1')
+            tests      = @{ 'src/m.ps1' = @('tests/m.Tests.ps1') }
+            operators  = @('BooleanLiteral')
+            recordAllKillers = $true
+            reportPath = 'reports/m.json'
+        } | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+        $report = Join-Path $proj 'reports/m.json'
+        # Incremental, with every killer recorded, so the merge has each optional field to correct.
+        Invoke-PSMutation -ConfigFile $config -SourceRoot $proj -Incremental -Quiet | Out-Null
+        $before = (Get-Content $report -Raw | ConvertFrom-Json).testFiles.'tests/m.Tests.ps1'
+        Add-Content -Path $testFile -Value "Describe 'added' { It 'is true' { Test-Flag `$true | Should -Be `$true } }"
+
+        Invoke-PSMutation -ConfigFile $config -SourceRoot $proj -RecheckFrom $report -MergeIntoBaseline -Quiet | Out-Null
+
+        $text = [System.IO.File]::ReadAllText($report)
+        # That the merge HAPPENED, or this validates the full report a second time.
+        $merged = $text | ConvertFrom-Json
+        $merged.mergedFrom | Should-Be 2
+        $merged.mutationScore | Should-Be 50
+        # Every number beside it is about the same rows.
+        $merged.totalMutationScore | Should-Be 50
+        $merged.perFile[0].score | Should-Be 50
+        Should-BeFalse -Actual $merged.killersComplete
+        Should-BeTrue -Actual ($merged.testFiles.'tests/m.Tests.ps1' -gt $before)
+        @($merged.incremental.files.PSObject.Properties).Count | Should-Be 0
+        Should-BeTrue -Actual (Test-AgainstSchema -Json $text)
+    }
+
+    It 'refuses to merge a recheck into the partial report, and leaves it as it was' {
+        # A partial report never carries a score and a merge writes one, so the result would be a
+        # document this schema refuses.
+        $path = Join-Path $script:pProj 'reports/partial.json'
+        { Invoke-PSMutation -ConfigFile (Join-Path $script:pProj 'p.config.json') -SourceRoot $script:pProj `
+                -RecheckFrom $path -MergeIntoBaseline -Quiet } |
+            Should-Throw -ExceptionMessage "Cannot merge into*'Partial'*"
+        [System.IO.File]::ReadAllText($path) | Should-Be $script:partialText
     }
 
     It 'refuses a scored report that omits filesWithNoCandidate' {
@@ -1768,6 +1989,63 @@ Describe 'Get-Msg' { It 'joins' { Get-Msg | Should -Be 'abc' } }
     }
 }
 
+Describe 'uncovered mutants and parameter attributes, end to end' {
+    BeforeAll {
+        $script:att = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-att-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $script:att 'src'), (Join-Path $script:att 'tests') -Force | Out-Null
+        # Line numbers are the assertions below, so this text is positional: do not reflow it.
+        # Get-Name is called by the test, Get-Unused never is.
+        Set-Content -LiteralPath (Join-Path $script:att 'src/n.ps1') -Encoding utf8 -Value @'
+function Get-Name {
+    param([Parameter(Mandatory = $true)] [string]$Name, [ValidateRange(1, 10)] [int]$Size = 5)
+    "hi $Name"
+}
+function Get-Unused {
+    return $false
+}
+'@
+        # Calls Get-Name WITH its parameter and never without it, so the Mandatory mutant is reached
+        # and nothing checks it: a survivor, which is the honest answer for that test. -Size is never
+        # passed, so its ValidateRange never runs although the body does.
+        Set-Content -LiteralPath (Join-Path $script:att 'tests/n.Tests.ps1') -Encoding utf8 -Value @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'n.ps1') }
+Describe 'n' { It 'greets' { Get-Name -Name 'x' | Should -Be 'hi x' } }
+'@
+        $config = Join-Path $script:att 'c.json'
+        [ordered]@{
+            sandboxSubtrees  = @('src', 'tests')
+            mutate           = @('src/n.ps1')
+            tests            = @{ 'src/n.ps1' = @('tests/n.Tests.ps1') }
+            coveredLinesOnly = $true
+            operators        = @('BooleanLiteral', 'NumberLiteral')
+            reportPath       = 'reports/r.json'
+        } | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+        $null = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:att -Quiet
+        $script:attReport = Join-Path $script:att 'reports/r.json'
+        $script:attDoc = Get-Content -LiteralPath $script:attReport -Raw | ConvertFrom-Json
+    }
+
+    AfterAll { Remove-Item $script:att -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'evaluates the Mandatory mutant of a function the suite called' {
+        @($script:attDoc.mutants | ForEach-Object { "$($_.Line):$($_.Description):$($_.Status)" }) |
+            Should-Be '2:$true -> $false:Survived'
+    }
+
+    It 'lists the rest as uncovered: the unbound parameter''s range and default, and the function nothing called' {
+        # The range bounds are the case that matters: evaluated, they would be reported as survivors
+        # of a check no test ran.
+        $script:attDoc.skippedAsUncovered | Should-Be 4
+        (@($script:attDoc.uncoveredMutants | ForEach-Object { "$($_.File):$($_.Line):$($_.Function):$($_.Description)" } | Sort-Object) -join '|') |
+            Should-Be 'src/n.ps1:2:Get-Name:1 -> 2|src/n.ps1:2:Get-Name:10 -> 11|src/n.ps1:2:Get-Name:5 -> 6|src/n.ps1:6:Get-Unused:$false -> $true'
+    }
+
+    It 'writes a report the shipped schema accepts' {
+        $schema = Join-Path (Split-Path -Parent $PSScriptRoot) 'schemas/v3/report.schema.json'
+        Test-Json -Json ([System.IO.File]::ReadAllText($script:attReport)) -SchemaFile $schema | Should-BeTrue
+    }
+}
+
 Describe 'covered lines of a test file that runs after PowerShell cleared its script cache' {
     # PowerShell keeps one cache of compiled script files for the whole process, and clears it when
     # it holds about 1024 of them. A line breakpoint binds to the first compile of its file. When a
@@ -1947,5 +2225,69 @@ Describe 'warn' {
         $m = @($script:isoReport.mutants)[0]
         $m.Description | Should-BeLikeString '*-gt -> -le*'
         @($m.KilledBy) | Should-BeCollection @('prints each warning')
+    }
+}
+
+Describe 'testsWithoutKills names the test files that killed nothing, and no other' {
+    # The whole path, because each half was right on its own while the run named every mapped file:
+    # the list compared sandbox paths with the names of tests.
+    BeforeAll {
+        $script:wk = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-e2e-wk-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $script:wk 'src'), (Join-Path $script:wk 'tests') -Force | Out-Null
+        'function Get-Size($n) { if ($n -gt 5) { ''big'' } else { ''small'' } }' |
+            Set-Content (Join-Path $script:wk 'src/size.ps1') -Encoding utf8
+        @'
+BeforeAll { . (Join-Path $PSScriptRoot '../src/size.ps1') }
+Describe 'Get-Size' { It 'tells big from small' { "$(Get-Size 5) $(Get-Size 6)" | Should -Be 'small big' } }
+'@ | Set-Content (Join-Path $script:wk 'tests/size.Tests.ps1') -Encoding utf8
+        "Describe 'idle' { It 'asserts nothing about the code' { 1 | Should -Be 1 } }" |
+            Set-Content (Join-Path $script:wk 'tests/idle.Tests.ps1') -Encoding utf8
+        $config = Join-Path $script:wk 'c.json'
+        [ordered]@{
+            mutate           = @('src/size.ps1')
+            tests            = @{ 'src/size.ps1' = @('tests/size.Tests.ps1', 'tests/idle.Tests.ps1') }
+            operators        = @('BinaryOperator', 'NumberLiteral')
+            recordAllKillers = $true
+            # Two, so one mutant runs in a sandbox that is not the one the plan's paths are in.
+            workers          = 2
+            reportPath       = 'reports/r.json'
+        } | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+        $script:wkRun = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:wk -Quiet
+        $script:wkText = Get-Content (Join-Path $script:wk 'reports/r.json') -Raw
+        $script:wkReport = $script:wkText | ConvertFrom-Json
+    }
+
+    AfterAll { Remove-Item $script:wk -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'leaves out the file that killed every mutant and names the idle one' {
+        "$($script:wkRun.Killed)/$($script:wkRun.Total)" | Should-Be '2/2'
+        $script:wkReport.testsWithoutKills -join '|' | Should-Be 'tests/idle.Tests.ps1'
+        @($script:wkReport.mutants | ForEach-Object { $_.KilledByFile -join '|' }) -join ',' |
+            Should-Be 'tests/size.Tests.ps1,tests/size.Tests.ps1'
+    }
+
+    It 'writes a report its schema accepts' {
+        $schema = Get-Content (Join-Path $PSScriptRoot '../schemas/v3/report.schema.json') -Raw
+        Test-Json -Json $script:wkText -Schema $schema | Should-BeTrue
+    }
+
+    It 'writes a report its schema accepts when a mutant ends its worker process' {
+        # Such a kill has no test file to name.
+        'function Get-Size($n) { if ($false) { [Environment]::Exit(3) }; if ($n -gt 5) { ''big'' } else { ''small'' } }' |
+            Set-Content (Join-Path $script:wk 'src/size.ps1') -Encoding utf8
+        $cfg = Get-Content (Join-Path $script:wk 'c.json') -Raw | ConvertFrom-Json
+        $cfg.operators = @('BooleanLiteral', 'BinaryOperator'); $cfg.reportPath = 'reports/crash.json'
+        $config = Join-Path $script:wk 'crash.json'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding utf8
+        $null = Invoke-PSMutation -ConfigFile $config -SourceRoot $script:wk -Quiet
+        $text = Get-Content (Join-Path $script:wk 'reports/crash.json') -Raw
+        $schema = Get-Content (Join-Path $PSScriptRoot '../schemas/v3/report.schema.json') -Raw
+        Test-Json -Json $text -Schema $schema | Should-BeTrue
+        $doc = $text | ConvertFrom-Json
+        $crash = @($doc.mutants | Where-Object Operator -eq 'BooleanLiteral')[0]
+        $crash.Status | Should-Be 'Killed'
+        $crash.PSObject.Properties.Name | Should-NotContainCollection 'KilledByFile'
+        # Either file may have run into it, so neither is called useless.
+        @($doc.testsWithoutKills).Count | Should-Be 0
     }
 }

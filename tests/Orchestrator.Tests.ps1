@@ -100,6 +100,7 @@ Describe 'Invoke-PSMutation' {
         Mock Select-PSMutationCandidate {
             [pscustomobject]@{
                 Candidates = @('cand-1', 'cand-2')
+                Unchanged  = @()
                 # ByOperator too: the real function attaches it on every row, and a preview
                 # rendering a $null map would pass here and print nothing there.
                 PerFile    = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 2; Kept = 2
@@ -383,6 +384,25 @@ Describe 'Invoke-PSMutation' {
         $doc = Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json
         Should-BeNull -Actual $doc.mode -Because 'a completed run is a full report however few mutants it had'
         $doc.PSObject.Properties.Name | Should-ContainCollection 'mutationScore'
+    }
+
+    It 'calls its killer lists complete only when its own rows and the carried ones are: <Record>, <Carried>' -ForEach @(
+        @{ Record = $true; Carried = $true; Expected = $true }
+        @{ Record = $true; Carried = $false; Expected = $false }
+        @{ Record = $false; Carried = $true; Expected = $false }
+    ) {
+        # A run resumed with recordAllKillers on, from one that ran with it off, holds truncated rows.
+        $script:carriedComplete = $Carried
+        Mock Get-PSMutationResumeState {
+            [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $script:carriedComplete; Lines = @() }
+        }
+        Mock Invoke-PSMutationLoop { , @() }
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName recordAllKillers -NotePropertyValue $Record -Force
+        $config = Join-Path $script:root "killers-$([System.Guid]::NewGuid().ToString('N')).json"
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $config -Encoding utf8
+        Invoke-PSMutation -ConfigFile $config -SourceRoot $script:root -Quiet | Out-Null
+        (Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json).killersComplete | Should-Be $Expected
     }
 
     It 'does not even REACH the partial writer when the run completes' {
@@ -700,6 +720,7 @@ Describe 'Invoke-PSMutation -ListOnly' {
         Mock Select-PSMutationCandidate {
             [pscustomobject]@{
                 Candidates = @('cand-1', 'cand-2')
+                Unchanged  = @()
                 PerFile    = @(
                     [pscustomobject]@{ File = (Join-Path $script:root 'sandbox/src/a.ps1'); Produced = 2; Kept = 2
                         ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 2; Kept = 2 } }
@@ -834,6 +855,7 @@ Describe 'Invoke-PSMutation pipeline binding' {
         Mock Select-PSMutationCandidate {
             [pscustomobject]@{
                 Candidates = @('cand-1')
+                Unchanged  = @()
                 PerFile    = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 1; Kept = 1
                         ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 1; Kept = 1 } }
                     })
@@ -926,6 +948,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
             }
             [pscustomobject]@{
                 Candidates = @($MutateFiles | ForEach-Object { "cand-$_" })
+                Unchanged  = @()
                 PerFile    = @($rows)
             }
         }
@@ -1042,6 +1065,34 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         Should-Invoke Write-PSMutationOutput -Exactly 0 -ParameterFilter { $Lines.Text -match 'nothing to mutate' }
     }
 
+    It 'does not call an accepted survivor fixed in a file the run left out, and does on a whole run' {
+        # The scope has to reach the survivor baseline, and it must not on a whole-tree run: there
+        # b.ps1 WAS mutated and its entry matches no survivor, which is the ratchet's own finding.
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'baseline.json'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        '{ "schemaVersion": 1, "survivors": { "src/b.ps1:G:d": "" } }' |
+            Set-Content (Join-Path $script:root 'baseline.json') -Encoding utf8
+        (Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
+                -ChangedFile @('src/a.ps1') -Quiet).FailureReason | Should-Be 'None'
+        (Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet).FailureReason |
+            Should-Be 'SurvivorBaseline'
+    }
+
+    It 'prints no fixed survivor on a run that touched no mutable file' {
+        # Such a run passes whatever the baseline says, so only the console shows the difference: a
+        # red line per accepted survivor above a pass.
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'baseline.json'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        '{ "schemaVersion": 1, "survivors": { "src/b.ps1:G:d": "" } }' |
+            Set-Content (Join-Path $script:root 'baseline.json') -Encoding utf8
+        Mock Write-PSMutationOutput { }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -ChangedFile @('README.md') | Out-Null
+        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Lines.Text -match 'nothing to mutate' }
+        Should-Invoke Write-PSMutationOutput -Exactly 0 -ParameterFilter { $Lines.Text -match 'no longer survives' }
+    }
+
     It 'does not instrument coverage when the scope matched nothing' {
         # Nothing to instrument, and Pester would be handed an empty coverage target.
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
@@ -1055,6 +1106,95 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         Mock Assert-PSMutationBaselineGreen { throw 'baseline red' }
         { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
                 -ChangedFile @('README.md') -Quiet } | Should-Throw
+    }
+
+    It 'hands the selection the changed lines of each mutated file, by its sandbox path' {
+        # src/b.ps1 has no key and tests/a.Tests.ps1 is not in mutate: neither gets a filter.
+        $script:sawLines = $null
+        Mock Select-PSMutationCandidate {
+            $script:sawLines = $ChangedLines
+            [pscustomobject]@{
+                Candidates = @($MutateFiles | ForEach-Object { "cand-$_" })
+                Unchanged  = @()
+                PerFile    = @($MutateFiles | ForEach-Object { [pscustomobject]@{ File = $_; Produced = 1; Kept = 1; Unchanged = 3; ByOperator = [ordered]@{} } })
+            }
+        }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet `
+            -ChangedFile @('src/a.ps1', 'src/b.ps1', 'tests/a.Tests.ps1') `
+            -ChangedLine @{ 'src/a.ps1' = @(4, 2); 'tests/a.Tests.ps1' = @(1) } | Out-Null
+        $a = [System.IO.Path]::GetFullPath((Join-Path $script:root 'sandbox/src/a.ps1'))
+        @($script:sawLines.Keys) | Should-BeCollection @($a)
+        @($script:sawLines[$a] | Sort-Object) | Should-BeCollection @(2, 4)
+        $doc = Get-Content (Join-Path $script:root 'reports/run.changed.json') -Raw | ConvertFrom-Json
+        @($doc.changedLines.PSObject.Properties.Name) | Should-BeCollection @('src/a.ps1')
+        ($doc.changedLines.'src/a.ps1' -join ',') | Should-Be '2,4'
+        $doc.skippedAsUnchanged | Should-Be 6
+    }
+
+    It 'hands the stale check the mutants the line filter took out, named as the report names files' {
+        $script:sawUnexamined = 'not called'
+        Mock Select-PSMutationCandidate {
+            $out = [pscustomobject]@{ File = (Join-Path $script:root 'sandbox/src/a.ps1'); Function = 'Get-A'; Line = 9; Description = 'x -> y' }
+            [pscustomobject]@{
+                Candidates = @('cand-1')
+                Unchanged  = @($out)
+                PerFile    = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 1; Kept = 1; Unchanged = 1; ByOperator = [ordered]@{} })
+            }
+        }
+        Mock Get-PSMutationDeclarationCoverageFault { $script:sawUnexamined = $Unexamined; @() }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet `
+            -ChangedFile @('src/a.ps1') -ChangedLine @{ 'src/a.ps1' = @(2) } | Out-Null
+        @($script:sawUnexamined).Count | Should-Be 1
+        "$($script:sawUnexamined[0].File)|$($script:sawUnexamined[0].Function)|$($script:sawUnexamined[0].Line)|$($script:sawUnexamined[0].Description)" |
+            Should-Be 'src/a.ps1|Get-A|9|x -> y'
+    }
+
+    It 'hands the selection no line filter, and records none, without -ChangedLine' {
+        $script:sawLines = 'not called'
+        Mock Select-PSMutationCandidate {
+            $script:sawLines = $ChangedLines
+            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); PerFile = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 1; Kept = 1; ByOperator = [ordered]@{} }) }
+        }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet -ChangedFile @('src/a.ps1') | Out-Null
+        $null -eq $script:sawLines | Should-BeTrue
+        $names = (Get-Content (Join-Path $script:root 'reports/run.changed.json') -Raw | ConvertFrom-Json).PSObject.Properties.Name
+        $names | Should-NotContainCollection 'changedLines'
+        $names | Should-NotContainCollection 'skippedAsUnchanged'
+    }
+
+    It 'says on the console how many files were limited to their changed lines' {
+        Mock Write-PSMutationOutput { }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
+            -ChangedFile @('src/a.ps1', 'src/b.ps1') -ChangedLine @{ 'src/b.ps1' = @(1) } | Out-Null
+        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter {
+            $Lines.Text -match ([regex]::Escape('2 of them in mutate, 1 of those limited to their changed lines.'))
+        }
+    }
+
+    It 'refuses -ChangedLine without -ChangedFile before building anything' {
+        { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet -ChangedLine @{ 'src/a.ps1' = @(1) } } |
+            Should-Throw -ExceptionMessage '-ChangedLine was given without -ChangedFile*'
+        Should-Invoke New-PSMutationSandbox -Exactly 0
+    }
+
+    It 'refuses a -ChangedLine key that -ChangedFile does not name, before building anything' {
+        { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet -ChangedFile @('src/a.ps1') `
+                -ChangedLine @{ 'src/b.ps1' = @(1) } } |
+            Should-Throw -ExceptionMessage "*names 'src/b.ps1', which is not in -ChangedFile*"
+        Should-Invoke New-PSMutationSandbox -Exactly 0
+    }
+
+    It 'previews the line-limited set with -ListOnly' {
+        $script:sawLines = $null
+        Mock Select-PSMutationCandidate {
+            $script:sawLines = $ChangedLines
+            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); PerFile = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 1; Kept = 1; Unchanged = 2; ByOperator = [ordered]@{} }) }
+        }
+        $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet -ListOnly `
+            -ChangedFile @('src/a.ps1') -ChangedLine @{ 'src/a.ps1' = @(3) }
+        $r.Mode | Should-Be 'List'
+        $r.Unchanged | Should-Be 2
+        @($script:sawLines.Keys).Count | Should-Be 1
     }
 }
 
@@ -1092,6 +1232,7 @@ Describe 'Get-PSMutationRunContext' {
         Mock Select-PSMutationCandidate {
             [pscustomobject]@{
                 Candidates = @('cand-1', 'cand-2')
+                Unchanged  = @()
                 PerFile    = @([pscustomobject]@{ File = (Join-Path $script:root 'sandbox/src/a.ps1'); Produced = 2; Kept = 2
                         ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 2; Kept = 2 } }
                     })

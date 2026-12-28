@@ -149,6 +149,23 @@ function Get-PSMutationMergeFault {
     return , $faults.ToArray()
 }
 
+function Get-PSMutationMergeTargetFault {
+    <#
+    .SYNOPSIS
+        Why a recheck can never be merged into this kind of report, or an empty string.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Report)
+    # A merge writes a score. A partial report holds the mutants that ran first and a recheck report
+    # holds an earlier run's survivors, so a score over either is a percentage of a subset nobody
+    # chose -- and the report schema refuses one there.
+    if ($Report.mode -notin 'Partial', 'Recheck') { return '' }
+    # Only a partial report can be resumed, so a recheck report must not be sent there.
+    $next = $Report.mode -eq 'Partial' ? 'Continue that run with -ResumeFrom, or run the full set.' : 'Merge into the full report instead.'
+    return "that report is '$($Report.mode)', and a merge writes a score, which only a report of a finished run can carry. $next"
+}
+
 function Get-PSMutationMergedMutant {
     <#
     .SYNOPSIS
@@ -160,25 +177,32 @@ function Get-PSMutationMergedMutant {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Baseline,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Rechecked
     )
-    # Keyed on the mutant's stable identity rather than on Id. Ids are assigned by walk order, so
-    # they mean the same thing only for identical source and operators -- which the compatibility
-    # gate already required to get this far -- but keying on the same string the equivalence
-    # declarations use means a merge cannot quietly pair the wrong two rows if that ever changes.
+    # Keyed on (File, Id), the key the recheck chose its candidates by. Not on the key equivalence
+    # declarations use: two mutants of one function can share a description, and the verdict on one
+    # would then be written over the other, which this recheck may never have run. An Id names the
+    # same mutant only for identical source and operators, and the compatibility gate has already
+    # refused a report for which that does not hold.
     $byKey = @{}
-    foreach ($r in $Rechecked) { $byKey[@(Get-PSMutationEquivalentKey -Result $r)[0]] = $r }
+    foreach ($r in $Rechecked) { $byKey["$($r.File)|$($r.Id)"] = $r }
     $out = [System.Collections.Generic.List[object]]::new()
     foreach ($b in $Baseline) {
-        $key = @(Get-PSMutationEquivalentKey -Result $b)[0]
+        $key = "$($b.File)|$($b.Id)"
         if ($byKey.ContainsKey($key)) {
             # The recheck looked at this one, so its verdict is current. Everything else about the
             # row -- file, line, operator, description -- comes from the baseline, because that is
             # where it was measured and the recheck row is a projection of the same mutant.
             $fresh = $byKey[$key]
-            $out.Add([pscustomobject]@{
-                    Id = $b.Id; Function = $b.Function; File = $b.File; Line = $b.Line
-                    Operator = $b.Operator; Description = $b.Description
-                    Status = $fresh.Status; KilledBy = @($fresh.KilledBy)
-                })
+            $row = [pscustomobject]@{
+                Id = $b.Id; Function = $b.Function; File = $b.File; Line = $b.Line
+                Operator = $b.Operator; Description = $b.Description
+                Status = $fresh.Status; KilledBy = @($fresh.KilledBy)
+            }
+            # Each only where the recheck row has it: a kill no test file could be named for has no
+            # KilledByFile, and only a kill that no test made (#329) has KilledByError.
+            foreach ($p in $fresh.PSObject.Properties.Where({ $_.Name -in 'KilledByFile', 'KilledByError' })) {
+                $row | Add-Member -NotePropertyName $p.Name -NotePropertyValue @($p.Value)
+            }
+            $out.Add($row)
         }
         else { $out.Add($b) }
     }
@@ -195,6 +219,9 @@ function Get-PSMutationMergedBaseline {
     param(
         [Parameter(Mandatory)] $Baseline,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Rechecked,
+        # What each mapped test file measures NOW, which is what the rechecked verdicts were
+        # decided against.
+        [Parameter(Mandatory)] [hashtable]$TestFileLength,
         $Equivalents
     )
     $merged = Get-PSMutationMergedMutant -Baseline @($Baseline.mutants) -Rechecked $Rechecked
@@ -205,15 +232,27 @@ function Get-PSMutationMergedBaseline {
     # document self-contradictory -- new verdicts under the old number -- which is worse than not
     # merging at all, because the number is what everything downstream reads.
     $score = Get-PSMutationScore -Results $merged -Equivalents $Equivalents
+    # The declarations are the config's as it is now, and the score above already excuses by them,
+    # so the list of wrong ones has to be about the same declarations.
+    $stale = @($score.StaleEquivalents) + @(Get-PSMutationDeclarationCoverageFault -Results $merged -Equivalents $Equivalents)
     # Add-Member -Force rather than assignment: setting a property a document does not already
     # carry THROWS on a PSCustomObject, so a report missing any one of these -- an older one, or a
     # hand-edited one -- would crash the merge instead of being merged. Every field is set the
     # same way so no one of them is a special case.
     foreach ($f in @{ mutationScore = $score.Score; total = $score.Total; killed = $score.Killed
+            # A recheck measures no coverage, so what the baseline skipped is still what was skipped.
+            totalMutationScore = Get-PSMutationTotalScore -Summary $score -Skipped ([int]$Baseline.skippedAsUncovered)
             survived = $score.Survived; timedOut = $score.TimedOut
-            declaredEquivalent = $score.DeclaredEquivalent }.GetEnumerator()) {
+            compileErrors = $score.CompileErrors; runtimeErrors = $score.RuntimeErrors
+            declaredEquivalent = $score.DeclaredEquivalent
+            staleEquivalents = ConvertTo-PSMutationList -Value $stale
+            perFile = Get-PSMutationPerFileScore -Results $merged -Equivalents $Equivalents
+            # The next merge refuses when a test file is shorter than this. Left at the old length, a
+            # test added for this merge could be deleted again and its kills still carried over.
+            testFiles = [pscustomobject]$TestFileLength }.GetEnumerator()) {
         $doc | Add-Member -NotePropertyName $f.Key -NotePropertyValue $f.Value -Force
     }
+    Update-PSMutationMergedRunRecord -Document $doc -Rechecked $Rechecked
     # THE CAVEAT LIVES IN THE ARTIFACT, not only in the console. Everything downstream reads this
     # file as a measurement, and most of it was measured by an earlier run: a merged report says
     # how many of its mutants were carried over without being re-evaluated, so a reader can see
@@ -222,6 +261,45 @@ function Get-PSMutationMergedBaseline {
     $doc | Add-Member -NotePropertyName carriedOverUnverified `
         -NotePropertyValue (@($merged).Count - @($Rechecked).Count) -Force
     return $doc
+}
+
+function Update-PSMutationMergedRunRecord {
+    <#
+    .SYNOPSIS
+        Correct what the baseline's own run recorded about HOW its rows were decided, for the rows a
+        recheck replaced. Changes the document in place.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Changes an object in memory that the caller owns; writes nothing.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param(
+        # The merged document, its mutants already replaced.
+        [Parameter(Mandatory)] $Document,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Rechecked
+    )
+    # A recheck stops at the first failing test, so a mutant it killed names its killers
+    # incompletely and the report may no longer promise otherwise. A timeout names none in a full
+    # run either, so it breaks no promise.
+    if ($Rechecked.Status -contains 'Killed') {
+        $Document | Add-Member -NotePropertyName killersComplete -NotePropertyValue $false -Force
+    }
+    # The test behind a new kill may be on this list, and a reader deletes what is on it. A timeout
+    # scores as a kill, and which test ran into it is not known. With neither, the list still holds.
+    if ($Rechecked.Status -contains 'Killed' -or $Rechecked.Status -contains 'TimedOut') {
+        $Document.PSObject.Properties.Remove('testsWithoutKills')
+    }
+    # Only on a report that has the count: it marks an incremental run, and this one may not be.
+    if ($Document.PSObject.Properties['reused']) {
+        $Document.reused = @($Document.mutants | Where-Object { $_.PSObject.Properties['Reused'] }).Count
+    }
+    # An incremental key says which tests decided a file's verdicts, and a rechecked file's were
+    # decided by the tests as they are now. Left in place, the old key matches again as soon as the
+    # new test is deleted, and the next -Incremental run reuses kills that no test makes any more.
+    # A file with no key is evaluated.
+    foreach ($keys in @($Document.incremental.files | Where-Object { $_ })) {
+        foreach ($r in $Rechecked) { $keys.PSObject.Properties.Remove($r.File) }
+    }
 }
 
 function Test-PSMutationRecheckCompatible {
@@ -541,7 +619,7 @@ function Get-PSMutationResumeState {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Operators
     )
     if (-not $ResumeFrom) {
-        return [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); Lines = @() }
+        return [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $true; Lines = @() }
     }
     $prior = Get-Content $ResumeFrom -Raw | ConvertFrom-Json
     $fault = Get-PSMutationResumeFault -Report $prior -SourceHashes $SourceHashes -Operators $Operators `
@@ -553,6 +631,8 @@ function Get-PSMutationResumeState {
         IsResume   = $true
         Candidates = $remaining
         PriorRows  = $carried
+        # Whether the carried rows name every killing test. False for a report that does not say.
+        KillersComplete = [bool]$prior.killersComplete
         # Said BEFORE the loop, because that is when it can still be acted on, and because a
         # resumed run is otherwise indistinguishable from a short one that measured everything.
         Lines      = @(New-PSMutationLine -Role 'Muted' -Text (
@@ -604,6 +684,11 @@ function Invoke-PSMutationRecheckRun {
     if ($why.Count -gt 0) {
         throw ("Cannot recheck against '$RecheckFrom': " + ($why -join '; ') + '. Run the full set to regenerate the report.')
     }
+    # Before the loop: the kind of report is known now, and no verdict can change the answer.
+    $targetFault = $MergeIntoBaseline ? (Get-PSMutationMergeTargetFault -Report $prior) : ''
+    if ($targetFault) {
+        throw "Cannot merge into '$RecheckFrom': $targetFault"
+    }
     $targets = Select-PSMutationRecheckCandidate -Candidates $Candidates -Report $prior -SandboxRoot $SandboxRoot -Equivalents $Equivalents
     Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Detail' `
             -Text "  Rechecking $($targets.Count) previous survivor(s)`n")
@@ -638,8 +723,8 @@ function Invoke-PSMutationRecheckRun {
         # empty array rather than $null -- and @( ) around that yields a ONE-element array holding
         # the array, so .Count is 1 for no faults at all and the merge is refused with a blank
         # reason. Same trap as the per-file scores, in a third place.
-        $mergeFaults = Get-PSMutationMergeFault -BaselineTests $prior.testFiles `
-            -CurrentTests (Get-PSMutationTestFileLength -Path $Plan.AllTests -SandboxRoot $SandboxRoot)
+        $testLength = Get-PSMutationTestFileLength -Path $Plan.AllTests -SandboxRoot $SandboxRoot
+        $mergeFaults = Get-PSMutationMergeFault -BaselineTests $prior.testFiles -CurrentTests $testLength
         if ($mergeFaults.Count -gt 0) {
             throw ("Refusing to merge this recheck into $RecheckFrom." + [Environment]::NewLine +
                 (($mergeFaults | ForEach-Object { "  - $_" }) -join [Environment]::NewLine) +
@@ -647,7 +732,7 @@ function Invoke-PSMutationRecheckRun {
                 'not evaluate. Run the full set to get a report that measured all of them.')
         }
         Save-PSMutationReportDocument -ReportPath $RecheckFrom -Document (
-            Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -Equivalents $Equivalents)
+            Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -TestFileLength $testLength -Equivalents $Equivalents)
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Muted' `
                 -Text ("  Merged {0} rechecked verdict(s) into {1}; {2} mutant(s) carried over unverified." -f `
                         @($results).Count, $RecheckFrom, (@($prior.mutants).Count - @($results).Count)))

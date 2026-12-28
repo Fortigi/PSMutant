@@ -176,6 +176,41 @@ Describe 'New-PSMutationCandidate' {
         $c.Line | Should-BeGreaterThan 0
         $c.EndOffset | Should-BeGreaterThan $c.StartOffset
     }
+
+    It 'ends a one-line candidate on the line it starts on' {
+        # -ChangedLine keeps a candidate when a changed line lies in Line..EndLine, so a
+        # one-line candidate must not reach the line after it.
+        $c = @($script:cands | Where-Object Operator -eq 'BinaryOperator')[0]
+        $c.Line | Should-Be 3
+        $c.EndLine | Should-Be 3
+    }
+
+    It 'ends a multi-line candidate on its LAST line, not its first' {
+        $p = Join-Path $TestDrive 'multi-line.ps1'
+        Set-Content -LiteralPath $p -Encoding utf8 -Value @(
+            'function Get-Span {'
+            '    if ($a -and'
+            '        $b) { return 1 }'
+            '}'
+        )
+        $forced = @(Get-PSMutationCandidate -Path $p -Operators @('ConditionForcing') | Where-Object Original -like '*-and*')
+        $forced.Count | Should-BeGreaterThan 0
+        $forced[0].Line | Should-Be 2
+        $forced[0].EndLine | Should-Be 3
+        # An operator covers its own token, so a change on line 3 alone does not select it. The help
+        # and the README say so.
+        $and = @(Get-PSMutationCandidate -Path $p -Operators @('BinaryOperator') | Where-Object Original -eq '-and')
+        $and.Count | Should-Be 1
+        "$($and[0].Line)-$($and[0].EndLine)" | Should-Be '2-2'
+    }
+
+    It 'carries exactly the documented fields' {
+        # The candidate is the shape every operator emits and every later stage reads, so a
+        # field added or lost is a decision rather than a side effect.
+        $c = $script:cands | Select-Object -First 1
+        @($c.PSObject.Properties.Name) | Should-BeCollection @('Id', 'Function', 'File', 'Line', 'EndLine',
+            'StartOffset', 'EndOffset', 'Original', 'Mutated', 'Operator', 'Description')
+    }
 }
 
 Describe 'Get-PSMutationCandidate - unparseable input' {
@@ -1358,5 +1393,82 @@ Describe 'Test-PSMutationParsable (#252)' {
     It 'is false for source that does not' {
         # An unclosed block: what a statement-deletion operator that removed one brace would leave.
         Test-PSMutationParsable -Content 'function F { if ($a -eq 1) { 2 }' | Should-BeFalse
+    }
+}
+
+Describe 'parameter attribute ranges' {
+    BeforeAll {
+        # One line per construct, so a range can be named by the text it covers and a body by its
+        # lines. Line numbers are the claim in several tests below, so do not reflow this.
+        $script:attrs = Join-Path $TestDrive 'attrs.ps1'
+        [System.IO.File]::WriteAllText($script:attrs, ((@(
+                        'function Get-One {'                                                    # 1
+                        '    [CmdletBinding(SupportsShouldProcess = $true)]'                    # 2
+                        '    param('                                                            # 3
+                        '        [Parameter(Mandatory = $true, Position = 0)] [string]$Name,'   # 4
+                        '        [ValidateRange(1, 10)] [int]$N = 3,'                           # 5
+                        '        [ValidateScript({ $_ -gt 0 })] [int]$M = 1'                    # 6
+                        '    )'                                                                 # 7
+                        '    [Parameter(Mandatory = $true)] $v = 1'                             # 8
+                        '    "$Name $N $v"'                                                     # 9
+                        '}'                                                                     # 10
+                        'function Get-Two([Parameter(Mandatory = $false)] $y) {'                # 11
+                        '    begin { $a = 1 }'                                                  # 12
+                        '    process {'                                                         # 13
+                        '        $y +'                                                          # 14
+                        '            1'                                                         # 15
+                        '    }'                                                                 # 16
+                        '}'                                                                     # 17
+                        'function Get-Three { param([System.Management.Automation.ParameterAttribute(Position = 1)] $z) }' # 18
+                        'class Holder {'                                                        # 19
+                        '    [OutputType(1)] [int] Get([int]$x) { return $x }'                 # 20
+                        '}'                                                                     # 21
+                    ) -join "`n") + "`n"))
+        $script:attrText = [System.IO.File]::ReadAllText($script:attrs)
+        $script:attrRanges = Get-PSMutationParamAttributeRange -Path $script:attrs
+        function RangeText { param($Range) $script:attrText.Substring($Range.Start, $Range.End - $Range.Start) }
+    }
+
+    It 'gives each argument of Parameter and CmdletBinding, on a param block or an inline parameter' {
+        # Document order, and every argument once: the CmdletBinding one, both of Parameter's, the
+        # inline parameter's and the empty-bodied function's, which spells the type out in full.
+        (@($script:attrRanges | ForEach-Object { RangeText $_ }) -join '|') |
+            Should-Be '$true|$true|0|$false|1'
+    }
+
+    It 'leaves out a validation attribute, and an attribute on a body variable or a class method' {
+        # Validation runs only when its parameter is bound, so a body that ran says nothing about
+        # it. Paired with the kept ones above: ValidateRange, ValidateScript, the variable's and
+        # the method's are on lines 5, 6, 8 and 20, and no range starts on any of them.
+        $starts = @($script:attrRanges | ForEach-Object { $script:attrText.Substring(0, $_.Start).Split("`n").Count })
+        $starts | Should-BeCollection @(2, 4, 4, 11, 18)
+    }
+
+    It 'gives the lines of the body statements, not of the param block' {
+        $script:attrRanges[0].BodyLine | Should-BeCollection @(8, 9)
+        # begin and process blocks both count, a statement over several lines counts whole.
+        ($script:attrRanges[3].BodyLine -join ',') | Should-Be '12,14,15'
+    }
+
+    It 'gives no body line for a function with an empty body' {
+        @($script:attrRanges[4].BodyLine).Count | Should-Be 0
+    }
+
+    It 'gives an array, empty when the file has no parameter attribute' {
+        $plain = Join-Path $TestDrive 'plain.ps1'
+        [System.IO.File]::WriteAllText($plain, "function f { param(`$x) [Parameter(Mandatory = `$true)] `$v = 1 }`n")
+        $r = Get-PSMutationParamAttributeRange -Path $plain
+        Should-BeTrue -Actual ($r -is [object[]])
+        $r.Count | Should-Be 0
+    }
+
+    It 'names the script block an attribute decorates, and nothing for any other' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:attrs, [ref]$null, [ref]$null)
+        $all = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AttributeAst] }, $true)
+        $named = @($all | ForEach-Object { $b = Get-PSMutationAttributeBody -Attribute $_; if ($b) { $b.Parent.Name } else { '-' } })
+        # The one on the class method is left out: a method has a Body too, so an owner check that
+        # took any node with one would name it. (PowerShell refuses a validation attribute on a
+        # method PARAMETER when it compiles the class, so that case never runs.)
+        ($named -join ',') | Should-Be 'Get-One,Get-One,Get-One,Get-One,-,Get-Two,Get-Three,-'
     }
 }

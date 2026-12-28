@@ -122,13 +122,52 @@ report goes to `<report>.changed.json` and never the project's file, `mode` is `
 *requires* it there: a percentage over part of a tree that does not say which part is the number
 this module exists to stop people quoting.
 
+Accepted survivors in the `survivorBaseline` are judged only for the files the run mutated. One in
+another file is not called fixed, because nothing looked at it.
+
 It cannot be combined with `-RecheckFrom`, `-UpdateBaseline` or `-MergeIntoBaseline` — folding a
 scoped run's survivors into a whole-project baseline would record "no survivors" for every file the
 run never looked at. `-ListOnly` *is* allowed, and previewing what a PR would mutate is the cheapest
 use either has.
 
-Restricting mutants to changed **lines** is not implemented. It needs hunk offsets, which have the
-same problem `-ChangedSince` has and no agreed shape yet.
+#### Narrowing to the changed lines
+
+```powershell
+$lines  = @{ 'src/a.ps1' = 12, 13, 40; 'src/gone.ps1' = @() }
+$result = Invoke-PSMutation -ConfigFile ./psmutant.config.json `
+    -ChangedFile 'src/a.ps1', 'src/b.ps1', 'src/gone.ps1' -ChangedLine $lines
+```
+
+`-ChangedLine` takes a hashtable: each key a file named the way `-ChangedFile` names it, each value
+the line numbers that changed in it, counted from 1. **You compute the lines**, for the reason you
+compute the diff — the hunk offsets need the same base.
+
+It **refines** `-ChangedFile` and never replaces it:
+
+- Without `-ChangedFile` it is refused, and so is a key that names no file of `-ChangedFile`, and a
+  line number that is not a whole number from 1 up.
+- A file of `-ChangedFile` with **no key** is mutated whole — the shape for a file you want measured
+  in full, such as one just added to `mutate`.
+- An **empty list** is allowed: the file changed and no line of it is left, as after a pure
+  deletion, so it yields no mutant.
+
+A mutant is kept when **any** changed line lies between its first and its last line, inclusive. Those
+are the lines of the code it replaces, not of the whole statement. When a condition spans three lines
+and changed on the third, `ConditionForcing`, which replaces the condition, keeps its mutants; a
+mutant of one operator or number in it is kept only when its own line changed. The others are
+taken out after numbering, so every kept mutant has the id a full run gives it. They are counted per
+file as `Unchanged` — on the `-ListOnly` result as well — and the scoped report records the lines as
+`changedLines` (config path to sorted line numbers) and the count as `skippedAsUnchanged`, which is
+excluded from `total` and from both scores as `skippedAsIgnoredCall` is. Everything `-ChangedFile`
+refuses is refused here too, `-Incremental` and `-ResumeFrom` included.
+
+When no mutant is on a line you named, as after a changed comment or a pure deletion, there is
+nothing to score and the run passes, whatever `thresholds.break` says. A mutant that is on such a
+line and that no test covers still counts against it.
+
+A declared equivalent whose mutant is on a line you did not name is not evaluated, so it is not
+called stale, and an accepted survivor in the `survivorBaseline` is not called fixed. A declaration
+that matches no mutant at all still fails the run.
 
 ### In CI: survivors on the pull request
 
@@ -453,7 +492,12 @@ above it.
    the second line of a long condition is judged with the condition, and the body of a script
    block that never ran stays uncovered even though the pipeline holding it did. A line no
    command spans at all — a `param()` default — is never covered, because nothing Pester
-   instruments can say whether it executed.
+   instruments can say whether it executed. The one exception is an argument of
+   `[Parameter()]` or `[CmdletBinding()]`, such as `Mandatory = $true`: it counts as covered when
+   a line of its function's body ran, because PowerShell reads these two on every call. A test
+   that calls the function without that parameter and expects the error kills the mutant. A
+   validation attribute such as `[ValidateRange(1, 10)]` stays uncovered: it runs only when its
+   parameter is bound, and the body running does not show that it was.
 2. **Enumerate** — parses each file's AST and collects candidates; only those on covered
    lines are kept (an uncovered mutant is guaranteed to survive and teaches nothing).
 3. **Evaluate** — copies the source subtrees into a temp **sandbox**, splices each mutant
@@ -465,8 +509,12 @@ above it.
    Before the first mutant, each covering suite runs once, unmutated, where the mutants will
    run: a fresh runspace per worker that has only Pester, not your session's modules, global
    functions or preferences. A suite green in your session but not there is refused, named with
-   its failing tests, because every mutant would otherwise be scored Killed by that failure. So is
-   one that runs no test there, every test skipped or never discovered: it can say nothing about
+   its failing tests and the first line of each one's error, because every mutant would otherwise
+   be scored Killed by that failure. When
+   a `BeforeAll` failed, its tests carry no error, and the refusal adds the one Pester kept on the
+   block or the file. When no test failed, the refusal gives what Pester reported instead: a failed `AfterAll`, or a
+   TestDrive that Pester could not remove because a file in it was still open. A suite that runs
+   no test there, every test skipped or never discovered, is refused too: it can say nothing about
    any mutant it covers.
 4. **Score** — `killed / total`, written to the JSON report. A mutant that hits the
    per-mutant timeout counts toward `killed`, because a mutant that hangs your suite is a
@@ -479,6 +527,12 @@ above it.
    a survivor: it ended their discovery -- an `exit` reached while a test file was loading, say in
    a function a `BeforeDiscovery` calls for its cases -- so nothing was asked about it. It is left
    out of the score and counted as `runtimeErrors`, and the summary line says how many.
+
+   A mutant whose covering run failed with no test failing is `Killed` with an empty `KilledBy`:
+   an `AfterAll` failed, a test file did not load, or Pester's own teardown of the file failed. Its row then carries
+   `KilledByError`, one line for each error Pester kept on a block or file, such as
+   `d: 1 file(s) still open`. A teardown that fails for a reason of its own, and not because of
+   the mutant, is then visible in the report.
 
 A **loop-condition guard** drops any candidate inside a `while`/`for`/`do` condition, so a
 flipped comparison can never spin an infinite loop — which is what makes in-process
@@ -693,7 +747,7 @@ schema cannot give.
 | `timeoutFactor` / `timeoutFloorSeconds` | Per-mutant timeout = `max(floor, seconds × factor)`, where `seconds` is how long the mutant's own covering tests took unmutated, in every worker at once (defaults 4 / 15). A file whose tests were not measured gets `max(floor, baseline × factor × workers)`, from the baseline run alone. A non-terminating mutant is cut off and counted Killed, so the run never hangs. |
 | `equivalents` | `file:function:description` → reason, for mutants that provably cannot change behaviour. Excluded from the denominator. The run fails if a declaration is killed, matches nothing, **or matches more than one mutant** — a declaration argues about one mutant, so matching several is ambiguous rather than a broader claim. `description` is `<original> -> <mutated>`, taken from the source. `file:line:description` is still accepted, and is the only form available for code outside any function; prefer the function form, because a line number moves whenever anything above it is edited. |
 | `thresholds.high` / `thresholds.low` | Colour bands for the console score: green at or above `high`, yellow at or above `low`, red below (defaults 85 / 70). They affect the printed colour only, never the exit code. |
-| `thresholds.break` | `null` = report-only. A number fails the run (`ExitCode 1`) below it. |
+| `thresholds.break` | `null` = report-only. A number fails the run (`ExitCode 1`) below it. The score is rounded to one decimal, but is 100 only when no mutant survived, so `100` allows no survivor. |
 | `reportPath` | Where the JSON report is written (relative to `-SourceRoot`). A `-RecheckFrom` run writes `<name>.recheck.json` beside it and never touches this file. |
 | `mutationTestingReportPath` | Where every mutant is written in the `mutation-testing-elements` format, for Stryker's HTML viewer or dashboard (relative to `-SourceRoot` unless rooted). Absent means none. See [Browsing every mutant](#browsing-every-mutant-the-mutation-testing-report). |
 | `sarifPath` | Where a SARIF 2.1.0 log of the survivors is written, for GitHub code scanning or Azure DevOps Advanced Security (relative to `-SourceRoot` unless rooted). Absent means none. A `-ChangedFile` run writes `<name>.changed.sarif`; recheck, preview and interrupted runs write none. See [In CI](#in-ci-survivors-on-the-pull-request). |
@@ -733,6 +787,8 @@ how well the tests check the code they run; the total says how much of the code 
 The summary prints it when the two differ. The thresholds gate on `mutationScore`.
 
 A full report also discloses what its score does **not** answer for: `skippedAsUncovered`,
+`uncoveredMutants` (one row per mutant counted there, with its `File`, `Line`, `Function`,
+`Operator` and `Description`, so you can name the lines no test reaches),
 `filesWithNoMutants` (files whose candidates the coverage filter removed entirely) and
 `filesWithNoCandidate` (files no operator matched at all). The last two are the two shapes of a
 vacuous 100%, kept apart because the fixes differ, and they are what `-ListOnly` shows you

@@ -1,6 +1,134 @@
-## [0.10.0] - 2026-12-03
+## [0.10.0] - 2026-12-27
 
 ### For consumers
+
+**A worker process that ends, does not answer, or starts without a debugger no longer stops the run.** With
+`workers` above one, three events stopped a run with "Interrupted after N of M mutant(s)" and no
+score, at random. After a worker process ended, under a mutant or by a timeout, the mutated file
+was written back at once. On Windows another process can still hold that file for a moment, such
+as a child process of the tests or a virus scanner, and the write then failed with "The process
+cannot access the file ... because it is being used by another process". PSMutant now waits for
+the file, up to thirty seconds, and stops the run only when the file stays held. And a new worker
+process could open its runspace without a debugger, which threw "You cannot call a method on a
+null-valued expression". PowerShell makes that debugger once, when the runspace opens, from data
+that the worker sends; on a busy machine the data can arrive just after the runspace opened, and
+a worker that ends during its start sends none. A new worker could also end, or give no answer for a
+minute, before its runspace opened, which threw "An error has occurred which PowerShell cannot
+handle. A remote session might have ended". PSMutant now starts another process, up to three
+times, also when the first one lives on, and writes a warning for each with the exit code and the
+error output of the process that ended. No mutant runs before its worker is ready, so such a start
+gives no mutant a verdict.
+
+**On Linux, a damaged PowerShell startup cache no longer stops a run with workers.** PowerShell keeps
+a startup profile in the user's cache folder, and every new process reads it and writes it again.
+Once that file was damaged, each new process on Linux ended while it started, with exit code 134 and
+"The given assembly name was invalid", and starting another worker met the same file. A run then
+stopped with "Worker N could not start 3 times in a row" and no score. Workers now start with the
+.NET setting `MultiCoreJitMinNumCpus` at a value that leaves the profile alone, neither read nor
+written, on every platform. Processes that your tests start in a worker inherit the setting. A worker
+takes a few hundredths of a second longer to start.
+
+**The report says where each uncovered mutant is.** A full report counted the mutants the
+covered-lines filter removed as `skippedAsUncovered` and named only the files that lost all of
+them. It now also lists them in `uncoveredMutants`, one row each with the `Id`, `Function`, `File`,
+`Line`, `Operator` and `Description` of a mutant row and no `Status`, so a consumer can name the
+lines no covering test executes. The field is optional in the report schema, so `schemaVersion`
+stays 3.
+
+**`testsWithoutKills` no longer lists test files that killed mutants.** With `recordAllKillers`, the
+report compared the paths of the test files with the names of the tests in `KilledBy`. The two never
+match, so every mapped test file was listed, also one that killed every mutant, by its path in a
+temporary directory. Do not delete a test because an earlier report listed it. The list now holds
+the paths your config names, and only files that killed nothing. When a kill has no known file, such
+as a timeout or a worker process that ended, no test file that covers that mutant is listed. A
+`-ChangedFile` run no longer writes the list, because the tests of every other file had no mutant to
+kill. Nor does a run resumed from one that ran without `recordAllKillers`: its `killersComplete` is
+now `false`.
+
+**A killed mutant names the test files that killed it.** Its row now has `KilledByFile` beside
+`KilledBy`, because the name of a test does not say which file it is in. It also names a file that
+failed without a failed test, such as one that did not load. It is truncated as `KilledBy` is unless
+`killersComplete` is true, and absent when no file is known. The field is optional in the report
+schema, so `schemaVersion` stays 3.
+
+**A report that a recheck was merged into now matches the report schema.** With `-RecheckFrom` and
+`-MergeIntoBaseline`, PSMutant records `mergedFrom` and `carriedOverUnverified` in the full report.
+The schema knew the second only beside `resumed`, which a merge does not write, so it refused every
+merged report. It now describes `mergedFrom` and accepts either field beside the count.
+`schemaVersion` stays 3, and a report merged by an earlier version is valid too. Merging into an
+interrupted run's report or a recheck report is now refused before a mutant runs. Such a report
+never carries a score, and a merge wrote one into an interrupted run's report.
+
+**A report that a recheck was merged into no longer keeps old numbers.** `-MergeIntoBaseline`
+updated `mutationScore` and its counts and left the rest as the earlier run wrote it. It now also
+updates `totalMutationScore`, `perFile`, `compileErrors`, `runtimeErrors`, `staleEquivalents`,
+`reused` and `testFiles`. When the recheck killed a mutant, `killersComplete` becomes `false` and
+`testsWithoutKills` is removed: a recheck stops at the first failing test, so its killer lists are
+not complete, and a full run with `recordAllKillers` gives both back. A recheck that ended in a
+timeout removes `testsWithoutKills` too, because which test ran into it is not known. A rechecked file also loses
+its `-Incremental` key, so the next such run evaluates it. Before, deleting the test that made the
+new kill again went unnoticed, by the next merge and by the next `-Incremental` run, and the mutant
+stayed killed.
+
+**A merged verdict no longer reaches another mutant with the same description.** When one function
+held two mutants that read the same, such as two `$true -> $false`, `-MergeIntoBaseline` gave the
+verdict on one to both. A killed mutant could become a survivor in the report, or a survivor a
+killed one, and the score moved with it. Rows are now matched on the file and the mutant's `Id`.
+
+**An argument of `[Parameter()]` or `[CmdletBinding()]` is no longer always uncovered.** Pester's coverage counts
+commands, and `Mandatory = $true` in a `[Parameter()]` attribute is not one, so its mutant was
+skipped as uncovered on every run, however well the function was tested, and no test could change
+that. Such an argument now counts as covered when a line of its function's body ran: a call that
+got past parameter binding is where the attribute took effect. The mutant is then evaluated like
+any other, and a test that calls the function without the parameter and expects the error kills
+it. It applies in a param block and to a parameter declared after the function name. A validation
+attribute, such as `[ValidateRange(1, 10)]`, keeps its old rule, because it runs only when its
+parameter is bound. Mutant ids do not change. A run of code with such attributes can report more
+mutants and, where no test checks the parameter contract, more survivors.
+
+**A suite that fails only in a worker, with no failed test, is refused with what failed.** An
+`AfterAll`, or Pester's removal of TestDrive at the end of a test file, fails no test. The refusal
+said "No test carried the error, so a BeforeAll failed" and showed nothing, although a `BeforeAll`
+that fails also fails its tests. Its advice, to run the file alone, shows nothing either when the
+failure occurs only in a worker. The refusal now gives one line of what Pester reported for each
+failed block or test file, such as `Add-One: The process cannot access the file 'session.jsonl'
+because it is being used by another process.`
+
+**A suite that fails only in a worker gives the error of each failed test.** The refusal named the
+failed tests without their errors, which the baseline refusal gives. Such a failure does not occur
+when the file runs alone, so a run that failed in this way once did not show its cause. Each name
+now has the first line of the test's error after it, as in the baseline refusal:
+`Failed: Add-One.adds -- Expected 2, but got 3.` When a `BeforeAll` failed, its tests carry no error,
+and the refusal gives the one Pester kept on the block or the test file.
+
+**A kill that no test made says what failed.** Such a mutant is still `Killed` with an empty
+`KilledBy`. Its row now also carries `KilledByError`, with the same lines, so a teardown that fails
+for a reason of its own can be told from a kill by a test. The field is only on such a row and is
+optional in the report schema, so `schemaVersion` stays 3.
+
+**`-ChangedLine` narrows a `-ChangedFile` run to the lines a pull request changed.** It takes a
+hashtable: each key a file named the way `-ChangedFile` names it, each value the changed line
+numbers, counted from 1. You compute the lines, as you compute the diff. It refines `-ChangedFile`
+and never replaces it: a file of `-ChangedFile` with no key is mutated whole, and an empty list
+means the file has no line left to mutate, so it yields no mutant. `-ChangedLine` without
+`-ChangedFile`, a key that names no file of `-ChangedFile`, and a line number that is not a whole
+number from 1 up are refused before anything is built. A mutant is kept when any changed line lies
+between the first and the last line of the code it replaces. A forced condition over several lines is
+kept when any of them changed, a mutant of one operator in it only when that operator's line did. Kept mutants have the ids a full run gives them. The others are counted
+per file as `Unchanged`, on the `-ListOnly` result too, and the scoped report records the lines as
+`changedLines` and the count as `skippedAsUnchanged`, both optional fields of the report schema. The
+console line of a scoped run says how many files were limited to their changed lines. When no mutant
+is on a named line, as after a changed comment or a pure deletion, the run passes whatever
+`thresholds.break` says. A declared equivalent whose mutant is on a line that was not named is not
+evaluated, so it is not called stale, and an accepted survivor in the `survivorBaseline` is not called
+fixed; a declaration that matches no mutant at all still fails the run. The same switches
+`-ChangedFile` refuses are refused with it.
+
+**A `-ChangedFile` run no longer fails on accepted survivors in files it did not mutate.** With a
+`survivorBaseline`, every accepted survivor outside the changed files was reported as "accepted in the
+baseline but no longer survives", and the run failed with `SurvivorBaseline`, although nothing had
+evaluated those mutants. Such an entry is now judged only when the run mutated its file. An accepted
+survivor that the run killed still fails it, and so does an entry whose file has left `mutate`.
 
 **A line that a test ran is no longer dropped as uncovered in a large suite.** The baseline ran all
 test files in one Pester run with breakpoint coverage. PowerShell clears its cache of compiled
@@ -35,6 +163,14 @@ itself, so the annotation was a duplicate pointing at no file of yours. It was s
 `-Incremental` when a suite could not be measured. PSMutant now sets Pester's `CIFormat` to `None`
 for the runs it starts, on every Pester that has the setting (5.3 and later). PSMutant's own
 survivor annotations are unchanged.
+
+**A run with a survivor no longer scores 100%, so it no longer passes `thresholds.break: 100`.** The
+score is rounded to one decimal and the threshold was compared with the rounded number, so from
+2000 mutants on a single survivor could disappear: 2460 killed of 2461 was reported as 100% and
+passed. A score is now 100 only when every scored mutant was killed, and 99.9 at most otherwise.
+The same holds for `totalMutationScore` and the score per file. No other score changes. If your gate
+is 100 and your run is that large, it may fail after this upgrade: the survivor it names was there
+before.
 
 ## [0.9.2] - 2026-11-09
 

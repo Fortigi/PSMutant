@@ -105,7 +105,7 @@
     },
     "mutationScore": {
       "type": "number",
-      "description": "Full runs only. Percentage of killed over total, where total EXCLUDES declared equivalents."
+      "description": "Full runs only. Percentage of killed over total, where total EXCLUDES declared equivalents. Rounded to one decimal, and 100 only when every counted mutant was killed."
     },
     "totalMutationScore": {
       "type": "number",
@@ -157,6 +157,13 @@
       "type": "integer",
       "description": "Full runs only. Candidates the covered-lines filter removed before any test ran. Beside declaredEquivalent because it answers the same question -- how much of what the config asked for is NOT behind the score -- and this one usually removes far more."
     },
+    "uncoveredMutants": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/uncoveredMutant"
+      },
+      "description": "Full runs only. One row per candidate counted in skippedAsUncovered, so a reader can name the lines no covering test executes and not only the files. Empty is the ordinary answer and is written as [], never as [null]."
+    },
     "skippedAsIgnoredCall": {
       "type": "integer",
       "minimum": 0,
@@ -182,6 +189,23 @@
         "type": "string"
       },
       "description": "The files a -ChangedFile run was scoped to. Required when mode is 'Changed' and ABSENT otherwise -- absent is how a full run says it measured everything in 'mutate', and an empty array would be a scoped run that measured nothing, which is refused before it starts."
+    },
+    "changedLines": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "uniqueItems": true
+      },
+      "description": "Optional, and only on a scoped run given -ChangedLine. Each mutated file that was limited to its changed lines, named as the config names it, with those line numbers in ascending order. A mutant was evaluated when one of them lies between its first and last line. A file of the scope without an entry was mutated whole; an empty list means no line of the file was left to mutate."
+    },
+    "skippedAsUnchanged": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional, and only beside changedLines. Candidates on no line changedLines names, taken out before the covered-lines filter and never evaluated. Excluded from total and from both scores, as skippedAsIgnoredCall is."
     },
     "filesWithNoCandidate": {
       "type": "array",
@@ -266,14 +290,14 @@
     },
     "killersComplete": {
       "type": "boolean",
-      "description": "Whether KilledBy lists every killing test rather than only the first. False unless the config set recordAllKillers."
+      "description": "Whether KilledBy lists every killing test rather than only the first. False unless the config set recordAllKillers, and false on a resumed run when the interrupted one did not."
     },
     "testsWithoutKills": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "Full runs only, and present only when killersComplete is true. Mapped test files that killed no mutant in this run. A test may still be the only thing covering a file outside the mutate list, so this is evidence of weakness rather than proof of uselessness."
+      "description": "Full runs only, not a -ChangedFile run, and present only when killersComplete is true. Mapped test files, by repo-relative path, that killed no mutant in this run. A kill with no KilledByFile, such as a timeout, may be the work of any test file covering that mutant, so none of those is listed. A test may still be the only thing covering a file outside the mutate list, so this is evidence of weakness rather than proof of uselessness."
     },
     "perFile": {
       "type": "array",
@@ -297,7 +321,12 @@
     "carriedOverUnverified": {
       "type": "integer",
       "minimum": 0,
-      "description": "How many of the mutants below were evaluated by an EARLIER run and carried over unchanged. Zero is a real value -- an interruption before the first mutant finished -- so read `resumed` to tell a resumed run from an ordinary one, never this."
+      "description": "How many of the mutants below were evaluated by an EARLIER run and carried over unchanged, by -ResumeFrom or by -MergeIntoBaseline. Zero is a real value -- an interruption before the first mutant finished -- so read `resumed` or `mergedFrom` to tell such a report from an ordinary one, never this."
+    },
+    "mergedFrom": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Present only on a report that -MergeIntoBaseline folded a recheck into: how many of the mutants below carry the last recheck's verdict. carriedOverUnverified counts the others."
     },
     "incremental": {
       "type": "object",
@@ -461,15 +490,24 @@
       }
     },
     {
-      "description": "carriedOverUnverified is meaningless without the flag that says this run continued another, so the schema refuses one without the other. Spelled as a `false` property rather than with `not`, because Test-Json silently ignores `not` and the obvious spelling would be a rule that can never fire.",
+      "description": "carriedOverUnverified is meaningless without the field that says where the other verdicts came from: resumed on a run that continued an interrupted one, mergedFrom on a report a recheck was merged into. Both may be present, because a resumed report can be merged into later.",
       "if": {
         "required": [
           "carriedOverUnverified"
         ]
       },
       "then": {
-        "required": [
-          "resumed"
+        "anyOf": [
+          {
+            "required": [
+              "resumed"
+            ]
+          },
+          {
+            "required": [
+              "mergedFrom"
+            ]
+          }
         ]
       }
     }
@@ -530,9 +568,63 @@
           },
           "description": "Tests that failed on this mutant. One entry unless killersComplete is true, since the run stops at the first failure by default. Empty for a survivor or a timeout."
         },
+        "KilledByFile": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Repo-relative paths of the test files that failed on this mutant, truncated as KilledBy is unless killersComplete is true. Names a file even when no test in it failed, such as one that did not load. Absent when no file can be named: a timeout, a worker process that ended, or a row that is no kill, such as a survivor or a RuntimeError."
+        },
+        "KilledByError": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Present only on a Killed row whose KilledBy is empty, and only when Pester reported an error outside the tests (#329): a failed AfterAll, a test file that did not load, or a TestDrive it could not remove. One line for each error Pester kept on a block or test file, as '<block path or file name>: <error>'. Absent on every other row."
+        },
         "Reused": {
           "type": "boolean",
           "description": "Present, and true, on a row an -Incremental run took from the previous report rather than evaluated (#255). Absent on every row a run evaluated itself."
+        }
+      }
+    },
+    "uncoveredMutant": {
+      "type": "object",
+      "description": "A candidate the covered-lines filter removed before any test ran. The fields of a mutant up to its Status, spelled the same; no Status and no KilledBy, because nothing was evaluated.",
+      "required": [
+        "Id",
+        "Function",
+        "File",
+        "Line",
+        "Operator",
+        "Description"
+      ],
+      "properties": {
+        "Id": {
+          "type": "integer",
+          "description": "Not contractual, as a mutant's Id is not."
+        },
+        "Function": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The enclosing function, or empty for code at file scope."
+        },
+        "File": {
+          "type": "string",
+          "description": "Repo-relative path to the source."
+        },
+        "Line": {
+          "type": "integer",
+          "description": "The line the candidate starts on: the line the baseline's coverage did not reach."
+        },
+        "Operator": {
+          "type": "string"
+        },
+        "Description": {
+          "type": "string",
+          "description": "<original> -> <mutated>, as for a mutant."
         }
       }
     },

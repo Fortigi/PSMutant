@@ -459,6 +459,39 @@ Describe 'Invoke-PSMutationRecheckRun' {
         }
     }
 
+    It 'refuses to merge into a report that may not carry a score, before running a mutant' {
+        # Nothing the loop finds can change this answer, so finding out afterwards would cost the
+        # whole recheck.
+        '{ "mode": "Recheck", "survivors": [], "mutants": [] }' | Set-Content $script:reportFile -Encoding utf8
+        Mock Test-PSMutationRecheckCompatible { , @() }
+        Mock Invoke-PSMutationLoop { throw 'the loop must not run' }
+        Mock Save-PSMutationReportDocument { }
+
+        { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
+                -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+                -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
+            Should-Throw -ExceptionMessage "Cannot merge into*that report is 'Recheck'*full report instead."
+        Should-Invoke Save-PSMutationReportDocument -Times 0 -Exactly
+    }
+
+    It 'still rechecks from such a report when nothing is merged into it' {
+        # A recheck report seeding the next round is the ordinary loop, so the refusal above must
+        # depend on the switch and not only on the report.
+        '{ "mode": "Recheck", "survivors": [], "mutants": [] }' | Set-Content $script:reportFile -Encoding utf8
+        Mock Get-PSMutationAnnotationHost { $null }
+        Mock Write-PSMutationOutput { }
+        Mock Test-PSMutationRecheckCompatible { , @() }
+        Mock Select-PSMutationRecheckCandidate { @('cand-1') }
+        Mock Invoke-PSMutationLoop { , @([pscustomobject]@{ Status = 'Killed' }) }
+        Mock Get-PSMutationRecheckReportPath { Join-Path $TestDrive 'out.recheck.json' }
+        Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 1; StillSurviving = 0 } }
+
+        $summary = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
+            -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
+        $summary.NowKilled | Should-Be 1
+    }
+
     It 'refuses the merge, and writes nothing, when the tests may have changed' {
         # Refused rather than warned about: a merged report carries a score, and everything
         # downstream reads it as a measurement.
@@ -816,10 +849,30 @@ Describe 'Get-PSMutationMergeFault' {
     }
 }
 
+Describe 'Get-PSMutationMergeTargetFault' {
+    It 'refuses a <Mode> report, naming the mode and what to do instead' -ForEach @(
+        @{ Mode = 'Partial'; Next = 'Continue that run with -ResumeFrom, or run the full set.' }
+        @{ Mode = 'Recheck'; Next = 'Merge into the full report instead.' }
+    ) {
+        # Merged into, either would carry a score over a subset -- and fail the report schema. The
+        # advice differs because -ResumeFrom refuses a recheck report.
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mode = $Mode }) |
+            Should-BeLikeString "that report is '$Mode'*can carry. $Next"
+    }
+
+    It 'accepts a full report, which carries no mode at all' {
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mutationScore = 50 }) | Should-Be ''
+    }
+
+    It 'accepts a scoped report, whose score is a measurement of the files it names' {
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mode = 'Changed' }) | Should-Be ''
+    }
+}
+
 Describe 'Get-PSMutationMergedMutant' {
     BeforeAll {
-        function script:Mu([string]$Desc, [string]$Status) {
-            [pscustomobject]@{ Id = 1; File = 'a.ps1'; Function = 'F'; Description = $Desc
+        function script:Mu([string]$Desc, [string]$Status, [int]$Id = [int]$Desc.Substring(1), [string]$File = 'a.ps1') {
+            [pscustomobject]@{ Id = $Id; File = $File; Function = 'F'; Description = $Desc
                 Status = $Status; Line = 1; Operator = 'X'; KilledBy = @() }
         }
     }
@@ -832,6 +885,22 @@ Describe 'Get-PSMutationMergedMutant' {
             Should-Be 'd1=Killed,d2=Survived,d3=Killed'
     }
 
+    It 'gives a verdict only to the mutant it is about, not to one with the same description' {
+        # Two mutants of one function can both read `$true -> $false`, and the recheck runs only the
+        # one that survived. Matched by description, the killed one would turn into a survivor.
+        $merged = Get-PSMutationMergedMutant `
+            -Baseline @((script:Mu -Desc 'd' -Id 1 -Status 'Killed'), (script:Mu -Desc 'd' -Id 2 -Status 'Survived')) `
+            -Rechecked @((script:Mu -Desc 'd' -Id 2 -Status 'Survived'))
+        (($merged | ForEach-Object { "$($_.Id)=$($_.Status)" }) -join ',') | Should-Be '1=Killed,2=Survived'
+    }
+
+    It 'matches on the file as well as the id, which every file numbers from one' {
+        $merged = Get-PSMutationMergedMutant `
+            -Baseline @((script:Mu -Desc 'd' -Id 1 -Status 'Survived'), (script:Mu -Desc 'd' -Id 1 -File 'b.ps1' -Status 'Survived')) `
+            -Rechecked @((script:Mu -Desc 'd' -Id 1 -File 'b.ps1' -Status 'Killed'))
+        (($merged | ForEach-Object { "$($_.File)=$($_.Status)" }) -join ',') | Should-Be 'a.ps1=Survived,b.ps1=Killed'
+    }
+
     It 'keeps every baseline mutant, including ones the recheck never saw' {
         # A merge is a baseline with verdicts applied, not a recheck padded out. Dropping the
         # unrechecked rows would silently shrink the denominator and raise the score.
@@ -839,6 +908,34 @@ Describe 'Get-PSMutationMergedMutant' {
             -Baseline @((script:Mu -Desc 'd1' -Status 'Survived'), (script:Mu -Desc 'd2' -Status 'Killed')) `
             -Rechecked @()
         @($merged).Count | Should-Be 2
+    }
+
+    It 'takes the test files that killed it from the recheck, and adds none where it names none' {
+        # Without them the merged report shows a kill that no file made. A bare survivor beside it
+        # keeps the field from being written on every row.
+        $fresh = script:Mu -Desc 'd1' -Status 'Killed'
+        $fresh | Add-Member -NotePropertyName KilledByFile -NotePropertyValue @('tests/a.Tests.ps1')
+        $merged = Get-PSMutationMergedMutant -Baseline @((script:Mu -Desc 'd1' -Status 'Survived'), (script:Mu -Desc 'd2' -Status 'Survived')) `
+            -Rechecked @($fresh, (script:Mu -Desc 'd2' -Status 'Survived'))
+        Should-BeTrue -Actual ($merged[0].KilledByFile -is [array])
+        $merged[0].KilledByFile -join '|' | Should-Be 'tests/a.Tests.ps1'
+        Should-BeNull -Actual $merged[1].PSObject.Properties['KilledByFile']
+    }
+
+    It 'keeps what Pester reported on a rechecked kill that no test made (#329)' {
+        # A survivor that a recheck finds killed by a failed AfterAll: without the field, the merged
+        # report would show a kill by nothing.
+        $fresh = script:Mu -Desc 'd1' -Status 'Killed'
+        $fresh | Add-Member -NotePropertyName KilledByError -NotePropertyValue @('d: teardown failed')
+        $merged = Get-PSMutationMergedMutant -Baseline @((script:Mu -Desc 'd1' -Status 'Survived')) -Rechecked @($fresh)
+        Should-BeTrue -Actual ($merged[0].KilledByError -is [object[]])
+        ($merged[0].KilledByError -join '|') | Should-Be 'd: teardown failed'
+    }
+
+    It 'adds no KilledByError to a rechecked row that has none' {
+        $merged = Get-PSMutationMergedMutant -Baseline @((script:Mu -Desc 'd1' -Status 'Survived')) `
+            -Rechecked @((script:Mu -Desc 'd1' -Status 'Killed'))
+        ($merged[0].PSObject.Properties.Name -join ',') | Should-Be 'Id,Function,File,Line,Operator,Description,Status,KilledBy'
     }
 }
 
@@ -862,7 +959,7 @@ Describe 'Get-PSMutationMergedBaseline' {
     It 'RE-SCORES from the merged rows' {
         # Writing new verdicts under the old number leaves the document self-contradictory, which
         # is worse than not merging: the score is what everything downstream reads.
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
         $doc.mutationScore | Should-Be 66.7
         $doc.killed | Should-Be 2
         $doc.survived | Should-Be 1
@@ -871,14 +968,14 @@ Describe 'Get-PSMutationMergedBaseline' {
     It 'rebuilds the survivor list from the merged rows' {
         # The list a later -RecheckFrom reads. Left stale it would seed the next round with a
         # mutant this one just killed.
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
         @($doc.survivors | ForEach-Object { $_.Description }) | Should-BeCollection @('d2')
     }
 
     It 'records the caveat IN the artifact, not only on the console' {
         # Most of a merged report was measured by an earlier run. A reader has to be able to see
         # what fraction of the score this run actually stood behind, from the file itself.
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
         $doc.mergedFrom | Should-Be 1
         $doc.carriedOverUnverified | Should-Be 2
     }
@@ -887,9 +984,137 @@ Describe 'Get-PSMutationMergedBaseline' {
         # The score is a fold over the rows and excuses declared mutants; re-scoring without them
         # would report a different number from the run that produced the baseline.
         $eq = [pscustomobject]@{ 'a.ps1:F:d2' = 'cannot be killed' }
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -Equivalents $eq
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -Equivalents $eq
         $doc.declaredEquivalent | Should-Be 1
         $doc.mutationScore | Should-Be 100
+    }
+
+    It 'recomputes the total score, with what the baseline skipped as uncovered still counted' {
+        # 2 killed of 3 scored and 1 skipped. Left alone it would disagree with the score beside it.
+        $base = script:Doc
+        $base | Add-Member -NotePropertyMembers @{ totalMutationScore = 25; skippedAsUncovered = 1 }
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{}
+        $doc.totalMutationScore | Should-Be 50
+        $doc.skippedAsUncovered | Should-Be 1
+    }
+
+    It 'recomputes the score of each file' {
+        $base = script:Doc
+        $base | Add-Member -NotePropertyName perFile -NotePropertyValue @([pscustomobject]@{ file = 'a.ps1'; score = 33.3 })
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{}
+        $doc.perFile.Count | Should-Be 1
+        $doc.perFile[0].score | Should-Be 66.7
+        $doc.perFile[0].killed | Should-Be 2
+    }
+
+    It 'excuses a declared equivalent in the score of its file too' {
+        $eq = [pscustomobject]@{ 'a.ps1:F:d2' = 'cannot be killed' }
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -Equivalents $eq
+        $doc.perFile[0].score | Should-Be 100
+    }
+
+    It 'counts the mutants with no verdict again' {
+        $base = script:Doc
+        $base | Add-Member -NotePropertyMembers @{ compileErrors = 0; runtimeErrors = 0 }
+        $base.mutants[2].Status = 'CompileError'
+        $broken = [pscustomobject]@{ Id = 2; File = 'a.ps1'; Status = 'RuntimeError'; KilledBy = @() }
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked @($broken) -TestFileLength @{}
+        $doc.compileErrors | Should-Be 1
+        $doc.runtimeErrors | Should-Be 1
+    }
+
+    It 'names the declarations that are wrong about the merged rows' {
+        # Both kinds: one about a mutant the suite kills, and one about a mutant that is not there.
+        $eq = [pscustomobject]@{ 'a.ps1:F:d3' = 'a reason'; 'a.ps1:F:d9' = 'a reason' }
+        $base = script:Doc
+        $base | Add-Member -NotePropertyName staleEquivalents -NotePropertyValue @('old')
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -Equivalents $eq
+        $doc.staleEquivalents.Count | Should-Be 2
+        $doc.staleEquivalents[0] | Should-BeLikeString 'a.ps1:F:d3 -- *killed it'
+        $doc.staleEquivalents[1] | Should-BeLikeString 'a.ps1:F:d9 -- *no such mutant exists'
+    }
+
+    It 'leaves no wrong declaration as an empty list, not as null' {
+        # The schema wants an array, and an empty result unrolls to $null on its way out.
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
+        Should-BeTrue -Actual ($doc.staleEquivalents -is [array])
+        $doc.staleEquivalents.Count | Should-Be 0
+    }
+
+    It 'records the test files as they are now, so the next merge compares with those' {
+        # The new kill depends on the test added for it. Against the old length, deleting that test
+        # again would not look like a file that got shorter, and the kill would be carried over.
+        $base = script:Doc
+        $base | Add-Member -NotePropertyName testFiles -NotePropertyValue ([pscustomobject]@{ 't.ps1' = 100 })
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{ 't.ps1' = 150 }
+        $doc.testFiles.'t.ps1' | Should-Be 150
+        (Get-PSMutationMergeFault -BaselineTests $doc.testFiles -CurrentTests @{ 't.ps1' = 100 }).Count | Should-Be 1
+    }
+
+    It 'corrects what the baseline recorded about how its rows were decided' {
+        # Update-PSMutationMergedRunRecord decides it; this is that the merge asks it.
+        $base = script:Doc
+        $base | Add-Member -NotePropertyName killersComplete -NotePropertyValue $true
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{}
+        Should-BeFalse -Actual $doc.killersComplete
+    }
+}
+
+Describe 'Update-PSMutationMergedRunRecord' {
+    BeforeAll {
+        function script:Record {
+            [pscustomobject]@{
+                killersComplete = $true; testsWithoutKills = @('t.ps1'); reused = 3
+                incremental = [pscustomobject]@{ basis = 'b'; files = [pscustomobject]@{ 'a.ps1' = 'k1'; 'b.ps1' = 'k2' } }
+                mutants = @([pscustomobject]@{ File = 'a.ps1' }, [pscustomobject]@{ File = 'b.ps1'; Reused = $true })
+            }
+        }
+        function script:Checked([string]$Status) { @([pscustomobject]@{ File = 'a.ps1'; Status = $Status }) }
+    }
+
+    It 'withdraws the complete killer lists, and the list built on them, after a kill' {
+        # A recheck stops at the first failing test, and the test that made the kill may be on a
+        # list whose reader deletes what it names.
+        $doc = script:Record
+        Update-PSMutationMergedRunRecord -Document $doc -Rechecked (script:Checked 'Killed')
+        Should-BeFalse -Actual $doc.killersComplete
+        $doc.PSObject.Properties['testsWithoutKills'] | Should-BeNull
+    }
+
+    It 'keeps both when the mutant still survives' {
+        $doc = script:Record
+        Update-PSMutationMergedRunRecord -Document $doc -Rechecked (script:Checked 'Survived')
+        Should-BeTrue -Actual $doc.killersComplete
+        $doc.testsWithoutKills | Should-BeCollection @('t.ps1')
+    }
+
+    It 'removes only the list after a timeout, which counts as a kill by an unknown test' {
+        # The lists stay as complete as a full run's, which names no killer for a timeout either.
+        $doc = script:Record
+        Update-PSMutationMergedRunRecord -Document $doc -Rechecked (script:Checked 'TimedOut')
+        Should-BeTrue -Actual $doc.killersComplete
+        $doc.PSObject.Properties['testsWithoutKills'] | Should-BeNull
+    }
+
+    It 'counts the rows that are still reused' {
+        $doc = script:Record
+        Update-PSMutationMergedRunRecord -Document $doc -Rechecked (script:Checked 'Killed')
+        $doc.reused | Should-Be 1
+    }
+
+    It 'drops the incremental key of a rechecked file and keeps the others' {
+        # The old key would match again once the new test is deleted, and the next -Incremental run
+        # would reuse a kill that no test makes any more.
+        $doc = script:Record
+        Update-PSMutationMergedRunRecord -Document $doc -Rechecked (script:Checked 'Killed')
+        @($doc.incremental.files.PSObject.Properties.Name) | Should-BeCollection @('b.ps1')
+        $doc.incremental.basis | Should-Be 'b'
+    }
+
+    It 'adds no incremental field to a report that is not incremental' {
+        $doc = [pscustomobject]@{ mutants = @([pscustomobject]@{ File = 'a.ps1' }) }
+        Update-PSMutationMergedRunRecord -Document $doc -Rechecked (script:Checked 'Survived')
+        @($doc.PSObject.Properties.Name) | Should-BeCollection @('mutants')
     }
 }
 
@@ -1084,6 +1309,22 @@ Describe 'Get-PSMutationResumeState' {
         @($s.Candidates).Count | Should-Be 2
         @($s.PriorRows).Count | Should-Be 0
         @($s.Lines).Count | Should-Be 0
+        # Nothing is carried, so nothing carried is incomplete.
+        $s.KillersComplete | Should-BeTrue
+    }
+
+    It 'says whether the rows it carries name every killing test: <Recorded>' -ForEach @(
+        @{ Recorded = 'true'; Expected = $true }
+        @{ Recorded = 'false'; Expected = $false }
+        @{ Recorded = 'not recorded'; Expected = $false }
+    ) {
+        # An earlier version wrote no such field, and an unknown is not a promise.
+        $doc = [pscustomobject]@{
+            mode = 'Partial'; operators = @('BinaryOperator'); sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}
+            mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
+        }
+        if ($Recorded -ne 'not recorded') { $doc | Add-Member -NotePropertyName killersComplete -NotePropertyValue $Expected }
+        (script:StateFor (script:WriteResumeReport $doc)).KillersComplete | Should-Be $Expected
     }
 
     It 'narrows the candidates and carries the recorded rows' {

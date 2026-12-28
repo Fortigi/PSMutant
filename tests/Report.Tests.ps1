@@ -47,6 +47,47 @@ Describe 'Get-PSMutationScore' {
     }
 }
 
+Describe 'a score of 100 means every mutant was killed' {
+    BeforeAll {
+        # 2460 of 2461 is 99.959...%, which one decimal rounds to 100. The smallest runs cannot
+        # show the fault: up to 1999 mutants, one survivor still rounds to 99.9 by itself.
+        $script:oneSurvivor = @(
+            1..2460 | ForEach-Object { [pscustomobject]@{ File = 'a.ps1'; Status = 'Killed' } }
+            [pscustomobject]@{ File = 'a.ps1'; Status = 'Survived' }
+        )
+        $script:break100 = [pscustomobject]@{ break = 100 }
+    }
+
+    It 'fails a break threshold of 100 when one mutant of 2461 survived' {
+        $s = Get-PSMutationScore -Results $script:oneSurvivor
+        $s.Survived | Should-Be 1
+        $s.Score    | Should-Be 99.9
+        Get-PSMutationFailureReason -Summary $s -Thresholds $script:break100 | Should-Be 'BelowThreshold'
+        Get-PSMutationExitCode -Summary $s -Thresholds $script:break100 | Should-Be 1
+    }
+
+    It 'passes the same threshold when no mutant survived' {
+        # The pair: a cap applied to every run would fail the gate for good.
+        $killed = Get-PSMutationScore -Results @($script:oneSurvivor | Where-Object Status -eq 'Killed')
+        $killed.Score | Should-Be 100
+        Get-PSMutationExitCode -Summary $killed -Thresholds $script:break100 | Should-Be 0
+    }
+
+    It 'does not let the total score round an uncovered mutant away' {
+        $s = [pscustomobject]@{ Killed = 2460; Total = 2460 }
+        Get-PSMutationTotalScore -Summary $s -Skipped 1 | Should-Be 99.9
+        Get-PSMutationTotalScore -Summary $s -Skipped 0 | Should-Be 100
+    }
+
+    It 'leaves every other score rounded to the nearest decimal' {
+        # 66.67 goes UP to 66.7: rounding down instead would fail a threshold copied from an
+        # earlier run's printed score.
+        Get-PSMutationPercent -Killed 2 -Total 3 | Should-Be 66.7
+        Get-PSMutationPercent -Killed 0 -Total 3 | Should-Be 0
+        Get-PSMutationPercent -Killed 0 -Total 0 | Should-Be 0
+    }
+}
+
 Describe 'Get-PSMutationDeclaredEquivalent' {
     It 'returns an empty map when nothing is declared' {
         (Get-PSMutationDeclaredEquivalent -Equivalents $null).Count | Should-Be 0
@@ -603,10 +644,27 @@ Describe 'the contract a consumer actually depends on' {
                 Should-BeCollection @(
                     'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
                     'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
-                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'testFiles', 'perFile', 'skippedAsUncovered', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
                     'filesWithNoCandidate', 'filesWithoutTestMapping',
                     'staleEquivalents', 'thresholds', 'operators',
                     'sourceHashes', 'survivors', 'mutants')
+        }
+        finally { Remove-Item (Split-Path $out -Parent) -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'writes exactly those fields and the scope ones on a -ChangedLine run' {
+        $out = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-contract-lines-$PID-$($script:tag)/report.json"
+        try {
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null `
+                -ChangedFiles @('src/a.ps1') -ChangedLines ([ordered]@{ 'src/a.ps1' = [int[]]@(2) }) | Out-Null
+            (Get-Content $out -Raw | ConvertFrom-Json).PSObject.Properties.Name |
+                Should-BeCollection @(
+                    'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
+                    'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'filesWithNoCandidate', 'filesWithoutTestMapping',
+                    'staleEquivalents', 'thresholds', 'operators',
+                    'sourceHashes', 'survivors', 'mutants', 'mode', 'changedFiles', 'changedLines', 'skippedAsUnchanged')
         }
         finally { Remove-Item (Split-Path $out -Parent) -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -881,6 +939,49 @@ Describe 'a score answers for what the coverage filter removed' {
             $raw = [System.IO.File]::ReadAllText($out)
             $raw.Contains('"filesWithNoMutants": []') | Should-BeTrue
             $raw.Contains('"staleEquivalents": []') | Should-BeTrue
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'carries the uncovered rows it is given, and none when given none' {
+        $row = [pscustomobject]@{ Id = 3; Function = 'Get-Total'; File = 'src/Billing.ps1'; Line = 12; Operator = 'BooleanLiteral'; Description = '$true -> $false' }
+        $perFile = @([pscustomobject]@{ File = 'src/Billing.ps1'; Produced = 1; Kept = 0 })
+        $x = Get-PSMutationCoverageExclusion -PerFile $perFile -Uncovered @($row)
+        $x.Uncovered.Count | Should-Be 1
+        $x.Uncovered[0].Line | Should-Be 12
+        (Get-PSMutationCoverageExclusion -PerFile $perFile).Uncovered.Count | Should-Be 0
+    }
+
+    It 'writes where each uncovered mutant is, beside the count' {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-uncov-$([guid]::NewGuid())"
+        try {
+            $out = Join-Path $dir 'r.json'
+            $rows = @(
+                [pscustomobject]@{ Id = 3; Function = 'Get-Total'; File = 'src/Billing.ps1'; Line = 12; Operator = 'BooleanLiteral'; Description = '$true -> $false' }
+                [pscustomobject]@{ Id = 9; Function = ''; File = 'src/Calc.ps1'; Line = 40; Operator = 'BinaryOperator'; Description = '-eq -> -ne' }
+            )
+            $excl = [pscustomobject]@{ Skipped = 2; FilesWithNoMutants = @(); Uncovered = $rows }
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null -Exclusion $excl | Out-Null
+            $doc = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+            $doc.uncoveredMutants.Count | Should-Be 2
+            ($doc.uncoveredMutants | ForEach-Object { "$($_.File):$($_.Line)" }) -join ',' | Should-Be 'src/Billing.ps1:12,src/Calc.ps1:40'
+            $doc.uncoveredMutants[0].Function | Should-Be 'Get-Total'
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'writes the uncovered rows as [] when there are none, never [null]' {
+        # A single row would serialise as an object rather than an array without the wrap; an
+        # absent Exclusion is the case where the wrap meets $null.
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-uncov0-$([guid]::NewGuid())"
+        try {
+            $out = Join-Path $dir 'r.json'
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null | Out-Null
+            [System.IO.File]::ReadAllText($out).Contains('"uncoveredMutants": []') | Should-BeTrue
+            $one = [pscustomobject]@{ Skipped = 1; FilesWithNoMutants = @()
+                Uncovered = @([pscustomobject]@{ Id = 1; Function = ''; File = 'a.ps1'; Line = 1; Operator = 'BooleanLiteral'; Description = '$true -> $false' }) }
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null -Exclusion $one | Out-Null
+            (Get-Content -LiteralPath $out -Raw | ConvertFrom-Json).uncoveredMutants -is [array] | Should-BeTrue
         }
         finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -1218,7 +1319,7 @@ Describe 'Write-PSMutationPartialReport' {
             $path = Join-Path $script:pRoot "p-$([System.Guid]::NewGuid().ToString('N')).json"
             $null = Write-PSMutationPartialReport -Results $Results -Planned $Planned -ReportPath $path `
                 -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -Provenance $script:pProv
+                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
             return (Get-Content $path -Raw | ConvertFrom-Json)
         }
     }
@@ -1284,6 +1385,8 @@ Describe 'Write-PSMutationPartialReport' {
         $doc = script:WritePartial
         $doc.sourceHashes.'a.ps1' | Should-Be 'h'
         @($doc.operators)         | Should-ContainCollection 'BinaryOperator'
+        # And whether its rows name every killing test, which a resume cannot work out.
+        $doc.killersComplete      | Should-BeTrue
     }
 
     It 'returns the path it wrote, so the caller can name it' {
@@ -1293,7 +1396,7 @@ Describe 'Write-PSMutationPartialReport' {
         $path = Join-Path $script:pRoot "ret-$([System.Guid]::NewGuid().ToString('N')).json"
         $returned = Write-PSMutationPartialReport -Results @() -Planned 3 -ReportPath $path `
             -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -Provenance $script:pProv
+            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
         $returned | Should-Be $path
     }
 
@@ -1315,16 +1418,16 @@ Describe 'the report discloses whether its killer lists are complete' {
         $script:kbProv = New-PSMutationProvenance -ModuleVersion '1.2.3' `
             -BaselineSeconds 1 -TotalSeconds 2 -PerMutantTimeoutSeconds 30
         function script:WriteKb {
-            param([bool]$Complete, $Rows, [string[]]$Mapped = @('a.Tests.ps1', 'b.Tests.ps1'))
+            param([bool]$Complete, $Rows, [string[]]$Without = @('tests/b.Tests.ps1'), [string[]]$Changed = $null)
             $path = Join-Path $script:kbRoot "r-$([System.Guid]::NewGuid().ToString('N')).json"
             $null = Write-PSMutationReport -Results $Rows -Thresholds @{ high = 85; low = 70 } `
                 -Provenance $script:kbProv -SourceHashes @{ 'a.ps1' = 'h' } -Operators @('BinaryOperator') `
-                -ReportPath $path -KillersComplete $Complete -MappedTests $Mapped
+                -ReportPath $path -KillersComplete $Complete -TestsWithoutKills $Without -ChangedFiles $Changed
             return (Get-Content $path -Raw | ConvertFrom-Json)
         }
         $script:kbRows = @(
             [pscustomobject]@{ Id = 1; Function = 'f'; File = 'a.ps1'; Line = 1; Operator = 'BinaryOperator'
-                Description = 'd'; Status = 'Killed'; KilledBy = @('a.Tests.ps1') }
+                Description = 'd'; Status = 'Killed'; KilledBy = @('a test') }
             [pscustomobject]@{ Id = 2; Function = 'f'; File = 'a.ps1'; Line = 2; Operator = 'BinaryOperator'
                 Description = 'd'; Status = 'Survived'; KilledBy = @() }
         )
@@ -1347,18 +1450,25 @@ Describe 'the report discloses whether its killer lists are complete' {
         # what a reader does with this list is delete things.
         $complete = script:WriteKb -Complete $true -Rows $script:kbRows
         $complete.PSObject.Properties.Name | Should-ContainCollection 'testsWithoutKills'
-        @($complete.testsWithoutKills) | Should-BeCollection @('b.Tests.ps1')
+        @($complete.testsWithoutKills) | Should-BeCollection @('tests/b.Tests.ps1')
 
         $partial = script:WriteKb -Complete $false -Rows $script:kbRows
         $partial.PSObject.Properties.Name | Should-NotContainCollection 'testsWithoutKills'
     }
 
-    It 'counts a mapped test as killing nothing rather than omitting it' {
-        # a.Tests.ps1 killed; b.Tests.ps1 did not. The list is derived from the MAPPED set, so a
-        # test that ran and killed nothing is named -- deriving it from the killers instead would
-        # produce an empty list and read as "every test pulls its weight".
-        $doc = script:WriteKb -Complete $true -Rows $script:kbRows -Mapped @('a.Tests.ps1', 'b.Tests.ps1', 'c.Tests.ps1')
-        @($doc.testsWithoutKills) | Should-BeCollection @('b.Tests.ps1', 'c.Tests.ps1')
+    It 'names no test on a -ChangedFile run, and still says that the lists are complete' {
+        # The tests of every file outside the run had no mutant to kill.
+        $doc = script:WriteKb -Complete $true -Rows $script:kbRows -Changed @('a.ps1')
+        $doc.mode | Should-Be 'Changed'
+        $doc.killersComplete | Should-BeTrue
+        $doc.PSObject.Properties.Name | Should-NotContainCollection 'testsWithoutKills'
+    }
+
+    It 'writes an empty list, and not null, when every test file killed something' {
+        # Absent, null and empty are different answers, and the schema takes only an array.
+        $doc = script:WriteKb -Complete $true -Rows $script:kbRows -Without @()
+        Should-BeTrue -Actual ($doc.testsWithoutKills -is [array])
+        $doc.testsWithoutKills.Count | Should-Be 0
     }
 }
 
@@ -1535,6 +1645,46 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
         ($f -join ' ') | Should-MatchString 'no longer survives'
     }
 
+    It 'does not call a recorded survivor fixed when -ChangedLine left it out, and still does for one it evaluated' {
+        # Nothing looked at the first, so it was not fixed. The second was killed in the same run,
+        # and forgetting it would give the ratchet slack.
+        $both = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/a.ps1:Get-Other:+ -> -": "" }' | ConvertFrom-Json
+        $f = Get-PSMutationSurvivorBaselineFault -Baseline $both -MutateFiles $script:mutate `
+            -Results @(script:Sv -File 'src/a.ps1' -Fn 'Get-Other' -Desc '+ -> -' -Status 'Killed') `
+            -Unexamined @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-Thing'; Line = 7; Description = '-gt -> -le' })
+        @($f).Count | Should-Be 1
+        $f | Should-BeLikeString 'src/a.ps1:Get-Other:+ -> - is accepted in the baseline but no longer survives*'
+    }
+
+    It 'does not call a recorded survivor fixed when its file was outside a -ChangedFile run' {
+        # b.ps1 was not mutated, so its entry says nothing about whether the mutant still survives.
+        # a.ps1 was, and its mutant was killed: letting that entry off too would give the ratchet
+        # slack in exactly the file the change touched.
+        $both = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/b.ps1:Get-Other:+ -> -": "" }' | ConvertFrom-Json
+        $f = Get-PSMutationSurvivorBaselineFault -Baseline $both -MutateFiles @('src/a.ps1', 'src/b.ps1') `
+            -InScopeFile @('src/a.ps1') `
+            -Results @(script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc '-gt -> -le' -Status 'Killed')
+        @($f).Count | Should-Be 1
+        $f | Should-BeLikeString 'src/a.ps1:Get-Thing:-gt -> -le is accepted in the baseline but no longer survives*'
+    }
+
+    It 'calls nothing fixed when a -ChangedFile run had no file to mutate, unlike a whole run' {
+        # Empty and absent are different answers: a docs-only change examined no file, while a run
+        # without -ChangedFile examined every file in `mutate`.
+        $f = Get-PSMutationSurvivorBaselineFault -Results @() -Baseline $script:base -MutateFiles $script:mutate -InScopeFile @()
+        @($f).Count | Should-Be 0
+        $whole = Get-PSMutationSurvivorBaselineFault -Results @() -Baseline $script:base -MutateFiles $script:mutate
+        ($whole -join ' ') | Should-MatchString 'no longer survives'
+    }
+
+    It 'still reports a file that left the mutate list on a -ChangedFile run' {
+        # Being outside the run excuses "no longer survives" only. A pull request that drops the
+        # weak file from `mutate` is the one that has to fail.
+        $f = Get-PSMutationSurvivorBaselineFault -Results @() -Baseline $script:base `
+            -MutateFiles @('src/other.ps1') -InScopeFile @('src/other.ps1')
+        ($f -join ' ') | Should-MatchString 'no longer in mutate'
+    }
+
     It 'reports a recorded survivor whose file has left the mutate list' {
         # THE GAMING VECTOR. Dropping the weak file hides its survivors rather than fixing them,
         # and the blended score goes up while less of the project is measured.
@@ -1676,6 +1826,14 @@ Describe 'Invoke-PSMutationSurvivorBaseline' {
         @($f).Count | Should-Be 0
     }
 
+    It 'hands the scope of a -ChangedFile run to the check' {
+        '{ "schemaVersion": 1, "survivors": { "src/a.ps1:F:d": "", "src/b.ps1:G:d": "" } }' |
+            Set-Content -LiteralPath $script:bPath -Encoding utf8
+        $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor `
+            -MutateFiles @('src/a.ps1', 'src/b.ps1') -InScopeFile @('src/a.ps1') -Quiet
+        @($f).Count | Should-Be 0
+    }
+
     It 'refuses a baseline that exists but cannot be parsed' {
         # An unreadable baseline treated as absent is a gate enforcing nothing while looking green.
         # A MISSING file is different, and is the ordinary first run -- covered above.
@@ -1720,6 +1878,16 @@ Describe 'the two vacuous-100% sets' {
         # belong in `mutate` or holds nothing this module can mutate.
         Get-PSMutationFileEmptiedByCoverage -PerFile $script:vac | Should-Be 'src/uncovered.ps1'
         Get-PSMutationFileWithNoCandidate -PerFile $script:vac | Should-Be 'src/nothing.ps1'
+    }
+
+    It 'does not name a file whose mutants are all on lines -ChangedLine did not name' {
+        # An operator matched it, so it belongs in `mutate`. The kept case beside it is a file no
+        # operator matched, which must still be named on the same run.
+        $rows = @(
+            [pscustomobject]@{ File = 'src/unchanged.ps1'; Produced = 0; Kept = 0; Unchanged = 1 }
+            [pscustomobject]@{ File = 'src/nothing.ps1'; Produced = 0; Kept = 0; Unchanged = 0 }
+        )
+        Get-PSMutationFileWithNoCandidate -PerFile $rows | Should-Be 'src/nothing.ps1'
     }
 
     It 'reports both on the exclusion object' {
@@ -1841,6 +2009,113 @@ Describe 'what ignored calls took out (#263)' {
             [pscustomobject]@{ File = 'b.ps1'; Produced = 1; Kept = 1; Ignored = 1 }
         )
         (ConvertTo-PSMutationListResult -PerFile $rows -BaselineMeasured $true).Ignored | Should-Be 4
+    }
+}
+
+Describe 'what -ChangedLine took out' {
+    BeforeAll {
+        $script:linePerFile = @(
+            [pscustomobject]@{ File = 'a.ps1'; Produced = 4; Kept = 3; Ignored = 1; Unchanged = 2 }
+            [pscustomobject]@{ File = 'b.ps1'; Produced = 2; Kept = 2; Ignored = 0; Unchanged = 5 }
+        )
+    }
+
+    It 'sums the files apart from what coverage and ignored calls removed' {
+        # Skipped and Ignored read exactly as they would without the line filter.
+        $x = Get-PSMutationCoverageExclusion -PerFile $script:linePerFile
+        $x.Unchanged | Should-Be 7
+        $x.Skipped | Should-Be 1
+        $x.Ignored | Should-Be 1
+        @($x.FilesWithNoMutants) | Should-BeCollection @()
+        @($x.FilesWithNoCandidate) | Should-BeCollection @()
+    }
+
+    It 'is zero for a tally without the count, as a run without -ChangedLine gives' {
+        (Get-PSMutationCoverageExclusion -PerFile @([pscustomobject]@{ File = 'a.ps1'; Produced = 1; Kept = 1 })).Unchanged | Should-Be 0
+    }
+
+    It 'says how many, after the ignored calls and before the coverage caveat, and nothing when none' {
+        $x = [pscustomobject]@{ Skipped = 8; Ignored = 3; Unchanged = 4; IgnoreCall = @('Write-Host'); FilesWithNoMutants = @(); FilesWithNoCandidate = @() }
+        Get-PSMutationExclusionLine -Exclusion $x |
+            Should-Be "  3 mutant(s) skipped inside calls to ignored commands (Write-Host)`n  4 mutant(s) skipped on lines -ChangedLine did not name`n  8 mutant(s) skipped as uncovered"
+        $x.Unchanged = 0
+        Get-PSMutationExclusionLine -Exclusion $x | Should-NotMatchString 'ChangedLine'
+    }
+
+    It 'is an empty string, not nothing, when the line filter took nothing out' {
+        $note = Get-PSMutationUnchangedLineNote -Exclusion ([pscustomobject]@{ Unchanged = 0 })
+        Should-BeTrue -Actual ($note -is [string])
+        $note | Should-Be ''
+        Get-PSMutationUnchangedLineNote -Exclusion ([pscustomobject]@{ Unchanged = 1 }) |
+            Should-Be '  1 mutant(s) skipped on lines -ChangedLine did not name'
+    }
+
+    It 'says in the preview how many more the line filter took out, and only when any did' {
+        $rows = @([pscustomobject]@{ File = 'a.ps1'; Produced = 2; Kept = 2; Ignored = 0; Unchanged = 3; ByOperator = [ordered]@{} })
+        $text = (Get-PSMutationMutantListLine -PerFile $rows -CoveredLinesOnly $false -BaselineMeasured $false | ForEach-Object { $_.Text }) -join "`n"
+        $text | Should-MatchString ([regex]::Escape('3 more on lines -ChangedLine did not name are not counted above.'))
+        $rows[0].Unchanged = 1
+        $text = (Get-PSMutationMutantListLine -PerFile $rows -CoveredLinesOnly $false -BaselineMeasured $false | ForEach-Object { $_.Text }) -join "`n"
+        $text | Should-MatchString ([regex]::Escape('1 more on lines'))
+        $rows[0].Unchanged = 0
+        $text = (Get-PSMutationMutantListLine -PerFile $rows -CoveredLinesOnly $false -BaselineMeasured $false | ForEach-Object { $_.Text }) -join "`n"
+        $text | Should-NotMatchString 'ChangedLine'
+    }
+
+    It 'counts them on the preview result, apart from Produced' {
+        $r = ConvertTo-PSMutationListResult -PerFile $script:linePerFile -BaselineMeasured $true
+        $r.Unchanged | Should-Be 7
+        $r.Produced | Should-Be 6
+        $r.Ignored | Should-Be 1
+    }
+
+    It 'records the lines and the count in the report only when -ChangedLine was given' {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-lines-$([guid]::NewGuid())"
+        try {
+            $out = Join-Path $dir 'r.json'
+            $excl = Get-PSMutationCoverageExclusion -PerFile $script:linePerFile
+            $lines = [ordered]@{ 'src/a.ps1' = [int[]]@(3, 12); 'src/gone.ps1' = [int[]]@() }
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null -Exclusion $excl `
+                -ChangedFiles @('src/a.ps1', 'src/gone.ps1') -ChangedLines $lines | Out-Null
+            $raw = [System.IO.File]::ReadAllText($out)
+            $doc = $raw | ConvertFrom-Json
+            @($doc.changedLines.'src/a.ps1') | Should-BeCollection @(3, 12)
+            $raw | Should-MatchString '"src/gone.ps1": \[\]'
+            $doc.skippedAsUnchanged | Should-Be 7
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null -Exclusion $excl `
+                -ChangedFiles @('src/a.ps1') | Out-Null
+            $names = (Get-Content $out -Raw | ConvertFrom-Json).PSObject.Properties.Name
+            $names -contains 'changedLines' | Should-BeFalse
+            $names -contains 'skippedAsUnchanged' | Should-BeFalse
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'writes a one-line list as an array, never as a bare number' {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-lines-$([guid]::NewGuid())"
+        try {
+            $out = Join-Path $dir 'r.json'
+            Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null `
+                -ChangedFiles @('src/a.ps1') -ChangedLines ([ordered]@{ 'src/a.ps1' = [int[]]@(5) }) | Out-Null
+            [System.IO.File]::ReadAllText($out) | Should-MatchString '"src/a.ps1": \[\s*5\s*\]'
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'does not fail the run for a declaration about a mutant on a line -ChangedLine did not name' {
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-lines-$([guid]::NewGuid())"
+        try {
+            $out = Join-Path $dir 'r.json'
+            $eq = [pscustomobject]@{ 'src/a.ps1:Get-Gone:p -> q' = 'argued about a mutant this run did not evaluate' }
+            $unseen = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-Gone'; Line = 9; Description = 'p -> q' })
+            $judged = Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null -Equivalents $eq
+            @($judged.StaleEquivalents).Count | Should-Be 1 -Because 'without the rows, the declaration matches nothing'
+            $s = Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null -Equivalents $eq `
+                -ChangedFiles @('src/a.ps1') -ChangedLines ([ordered]@{ 'src/a.ps1' = [int[]]@(5) }) -Unexamined $unseen
+            @($s.StaleEquivalents).Count | Should-Be 0
+            (Get-Content $out -Raw | ConvertFrom-Json).staleEquivalents.Count | Should-Be 0
+        }
+        finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -2102,6 +2377,58 @@ Describe 'Get-PSMutationFailureReason with an empty scope' {
     }
 }
 
+Describe 'a -ChangedLine run whose named lines hold no mutant' {
+    BeforeAll {
+        $script:noneSummary = [pscustomobject]@{ Score = 0; Total = 0; Killed = 0; StaleEquivalents = @() }
+        $script:breakAt = [pscustomobject]@{ break = 50 }
+        function script:Tally([int]$Produced, [int]$Unchanged) {
+            [pscustomobject]@{ File = 'src/a.ps1'; Produced = $Produced; Kept = 0; Unchanged = $Unchanged }
+        }
+    }
+
+    It 'is recognised when every mutant of every file is on an unnamed line' {
+        Test-PSMutationNoChangedMutant -PerFile @((script:Tally 0 1)) | Should-BeTrue
+        Test-PSMutationNoChangedMutant -PerFile @((script:Tally 0 1), (script:Tally 0 4)) | Should-BeTrue
+    }
+
+    It 'is not claimed for <Name>' -ForEach @(
+        # Kept is 0 in every row, so an uncovered mutant on a changed line is the first case.
+        @{ Name = 'a mutant on a named line that no test covers'; Rows = @(@(1, 3)) }
+        @{ Name = 'a file no operator matched'; Rows = @(@(0, 0)) }
+        @{ Name = 'one such file beside one that was emptied'; Rows = @(@(0, 3), @(0, 0)) }
+        @{ Name = 'a run with no file in scope'; Rows = @() }
+    ) {
+        $perFile = @(foreach ($r in $Rows) { script:Tally $r[0] $r[1] })
+        Test-PSMutationNoChangedMutant -PerFile $perFile | Should-BeFalse
+    }
+
+    It 'passes a break threshold, in the reason and in the exit code' {
+        # Without the flag the same summary fails, which is what makes the pass mean something.
+        Get-PSMutationFailureReason -Summary $script:noneSummary -Thresholds $script:breakAt | Should-Be 'BelowThreshold'
+        Get-PSMutationFailureReason -Summary $script:noneSummary -Thresholds $script:breakAt -NoChangedMutant $true | Should-Be 'None'
+        Get-PSMutationExitCode -Summary $script:noneSummary -Thresholds $script:breakAt | Should-Be 1
+        Get-PSMutationExitCode -Summary $script:noneSummary -Thresholds $script:breakAt -NoChangedMutant $true | Should-Be 0
+    }
+
+    It 'still fails on a declaration that matches no mutant' {
+        # The file was enumerated, so the declaration was checked. This is where it differs from a
+        # run with no file in scope.
+        $s = [pscustomobject]@{ Score = 0; Total = 0; StaleEquivalents = @('src/a.ps1:F:d -- no such mutant') }
+        Get-PSMutationFailureReason -Summary $s -Thresholds $script:breakAt -NoChangedMutant $true | Should-Be 'StaleEquivalents'
+    }
+
+    It 'says why it passed, and says nothing on a run that failed or that had mutants' {
+        $line = Get-PSMutationNothingToMutateLine -FailureReason 'None' -EmptyScope $false -NoChangedMutant $true -ChangedCount 2
+        $line.Text | Should-Be '  No mutant is on a line -ChangedLine named, so there was nothing to mutate. Passing.'
+        $line.Role | Should-Be 'Muted'
+        $line = Get-PSMutationNothingToMutateLine -FailureReason 'None' -EmptyScope $true -NoChangedMutant $false -ChangedCount 2
+        $line.Text | Should-Be '  None of the 2 changed file(s) is in mutate, so there was nothing to mutate. Passing.'
+        $line.Role | Should-Be 'Muted'
+        Should-BeNull -Actual (Get-PSMutationNothingToMutateLine -FailureReason 'None' -EmptyScope $false -NoChangedMutant $false -ChangedCount 2)
+        Should-BeNull -Actual (Get-PSMutationNothingToMutateLine -FailureReason 'StaleEquivalents' -EmptyScope $false -NoChangedMutant $true -ChangedCount 2)
+    }
+}
+
 Describe 'Get-PSMutationDeclarationCoverageFault scoping' {
     BeforeAll {
         $script:decls = [pscustomobject]@{
@@ -2136,6 +2463,54 @@ Describe 'Get-PSMutationDeclarationCoverageFault scoping' {
             -InScopeFile @('src/a.ps1')
         @($f).Count | Should-Be 1
         @($f)[0] | Should-MatchString 'src/a\.ps1'
+    }
+}
+
+Describe 'Get-PSMutationDeclarationCoverageFault and the mutants -ChangedLine took out' {
+    BeforeAll {
+        $script:lineDecl = [pscustomobject]@{ 'src/a.ps1:Get-A:x -> y' = 'declared' }
+        $script:lineRow = { param($Line, $Status) [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-A'; Description = 'x -> y'; Line = $Line; Status = $Status } }
+    }
+
+    It 'does not call a declaration stale when its mutant was taken out unexamined' {
+        $f = Get-PSMutationDeclarationCoverageFault -Results @() -Equivalents $script:lineDecl -Unexamined @(& $script:lineRow 4 $null)
+        @($f).Count | Should-Be 0
+    }
+
+    It 'still calls it stale when no mutant, examined or not, answers to it' {
+        $other = [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-A'; Description = 'p -> q'; Line = 4 }
+        $f = Get-PSMutationDeclarationCoverageFault -Results @() -Equivalents $script:lineDecl -Unexamined @($other)
+        @($f).Count | Should-Be 1
+        @($f)[0] | Should-BeLikeString '*no such mutant exists'
+    }
+
+    It 'still calls it ambiguous when it matched several examined mutants, whatever else it matches' {
+        $rows = @((& $script:lineRow 2 'Survived'), (& $script:lineRow 3 'Survived'))
+        $f = Get-PSMutationDeclarationCoverageFault -Results $rows -Equivalents $script:lineDecl -Unexamined @(& $script:lineRow 4 $null)
+        @($f).Count | Should-Be 1
+        @($f)[0] | Should-BeLikeString '*matches 2 mutants*'
+    }
+
+    It 'matches the key without case, as the declarations are matched' {
+        $upper = [pscustomobject]@{ File = 'SRC/A.ps1'; Function = 'get-a'; Description = 'x -> y'; Line = 4 }
+        $f = Get-PSMutationDeclarationCoverageFault -Results @() -Equivalents $script:lineDecl -Unexamined @($upper)
+        @($f).Count | Should-Be 0
+    }
+}
+
+Describe 'Get-PSMutationEquivalentKeyList' {
+    It 'gives every key a declaration may use for each row' {
+        $rows = @(
+            [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-A'; Line = 4; Description = 'x -> y' }
+            [pscustomobject]@{ File = 'src/b.ps1'; Function = ''; Line = 2; Description = 'p -> q' }
+        )
+        $expected = @($rows | ForEach-Object { Get-PSMutationEquivalentKey -Result $_ }) -join '|'
+        (@(Get-PSMutationEquivalentKeyList -Rows $rows) -join '|') | Should-Be $expected
+        (@(Get-PSMutationEquivalentKeyList -Rows $rows) -join '|') | Should-MatchString 'src/a\.ps1:Get-A:x -> y'
+    }
+
+    It 'gives no key for no row' {
+        @(Get-PSMutationEquivalentKeyList -Rows @()).Count | Should-Be 0
     }
 }
 

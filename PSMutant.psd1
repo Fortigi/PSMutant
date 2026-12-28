@@ -42,6 +42,20 @@
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
             ReleaseNotes = 'PSMutant 0.10.0
 
+- A worker process that ends, does not answer, or starts without a debugger no longer stops the run.
+- On Linux, a damaged PowerShell startup cache no longer stops a run with workers.
+- The report says where each uncovered mutant is.
+- testsWithoutKills no longer lists test files that killed mutants.
+- A killed mutant names the test files that killed it.
+- A report that a recheck was merged into now matches the report schema.
+- A report that a recheck was merged into no longer keeps old numbers.
+- A merged verdict no longer reaches another mutant with the same description.
+- An argument of [Parameter()] or [CmdletBinding()] is no longer always uncovered.
+- A suite that fails only in a worker, with no failed test, is refused with what failed.
+- A suite that fails only in a worker gives the error of each failed test.
+- A kill that no test made says what failed.
+- -ChangedLine narrows a -ChangedFile run to the lines a pull request changed.
+- A -ChangedFile run no longer fails on accepted survivors in files it did not mutate.
 - A line that a test ran is no longer dropped as uncovered in a large suite.
 - The baseline runs its test files side by side when workers is above one.
 

@@ -93,6 +93,86 @@ Describe 'Test-PSMutantCovered' {
     }
 }
 
+Describe 'Test-PSMutantCovered and parameter attributes' {
+    BeforeAll {
+        $script:attrFull = [System.IO.Path]::GetFullPath($script:fixture)
+        # One argument at offsets 10..15 whose function body spans lines 8 and 9.
+        $script:attrRange = @([pscustomobject]@{ Start = 10; End = 15; BodyLine = [int[]]@(8, 9) })
+        function AttrCandidate { param([int]$Start, [int]$End) [pscustomobject]@{ File = $script:fixture; Line = 4; StartOffset = $Start; EndOffset = $End } }
+        function BodyCovered { param([int[]]$Lines) @{ $script:attrFull = [System.Collections.Generic.HashSet[int]]$Lines } }
+    }
+
+    It 'reads an argument as covered when its line is not but a body line is' -ForEach @(
+        @{ Lines = @(8) }
+        @{ Lines = @(9) }
+    ) {
+        Test-PSMutantCovered -Candidate (AttrCandidate 10 15) -CoveredLines (BodyCovered $Lines) -AttributeRanges $script:attrRange | Should-BeTrue
+    }
+
+    It 'reads it as uncovered when no body line ran' {
+        # Lines next to the body, so neither end of the body can be read as reaching further.
+        Test-PSMutantCovered -Candidate (AttrCandidate 10 15) -CoveredLines (BodyCovered @(7, 10)) -AttributeRanges $script:attrRange | Should-BeFalse
+    }
+
+    It 'applies only to a candidate inside the argument, start and end both' -ForEach @(
+        @{ Start = 10; End = 15; Expected = $true }
+        @{ Start = 11; End = 14; Expected = $true }
+        @{ Start = 9; End = 15; Expected = $false }
+        @{ Start = 10; End = 16; Expected = $false }
+    ) {
+        Test-PSMutantCovered -Candidate (AttrCandidate $Start $End) -CoveredLines (BodyCovered @(8)) -AttributeRanges $script:attrRange | Should-Be $Expected
+    }
+
+    It 'reads lines alone when no range is given' {
+        Test-PSMutantCovered -Candidate (AttrCandidate 10 15) -CoveredLines (BodyCovered @(8)) | Should-BeFalse
+    }
+
+    It 'reads an argument of a function with an empty body as uncovered' {
+        $empty = @([pscustomobject]@{ Start = 10; End = 15; BodyLine = $null })
+        Test-PSMutantCovered -Candidate (AttrCandidate 10 15) -CoveredLines (BodyCovered @(8)) -AttributeRanges $empty | Should-BeFalse
+    }
+}
+
+Describe 'Select-PSMutationCandidate and parameter attributes' {
+    BeforeAll {
+        $script:mandatory = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-mandatory-$($script:tag).ps1"
+        [System.IO.File]::WriteAllText($script:mandatory, ((@(
+                        'function Get-Name {'                                   # 1
+                        '    param('                                            # 2
+                        '        [Parameter(Mandatory = $true)] [string]$Name'  # 3
+                        '    )'                                                 # 4
+                        '    $Name'                                             # 5
+                        '}'                                                     # 6
+                        'function Get-Other {'                                  # 7
+                        '    param([Parameter(Mandatory = $false)] $x)'         # 8
+                        '    $x'                                                # 9
+                        '}'                                                     # 10
+                    ) -join "`n") + "`n"))
+        $script:mandatoryFull = [System.IO.Path]::GetFullPath($script:mandatory)
+    }
+    AfterAll { Remove-Item -LiteralPath $script:mandatory -ErrorAction SilentlyContinue }
+
+    It 'keeps the attribute mutant of a function whose body ran, and leaves the other uncovered' {
+        # The baseline covers line 5 only: Get-Name ran and Get-Other did not. Two functions in one
+        # call, because a rule that read every attribute as covered, or none, would pass either alone.
+        $covered = @{ $script:mandatoryFull = [System.Collections.Generic.HashSet[int]]@(5) }
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:mandatory) -IgnoreCall @() `
+            -Operators @('BooleanLiteral') -CoveredLinesOnly $true -CoveredLines $covered
+        ($sel.Candidates | ForEach-Object { "$($_.Line):$($_.Description)" }) | Should-Be '3:$true -> $false'
+        ($sel.Uncovered | ForEach-Object { "$($_.Line):$($_.Description)" }) | Should-Be '8:$false -> $true'
+    }
+
+    It 'leaves every attribute mutant uncovered in a file the tests loaded and ran nothing of' {
+        # Such a file has a covered set, and it is EMPTY. A binder that refuses an empty collection
+        # stops the whole run there, with no report, for a file that only has no tests yet.
+        $covered = @{ $script:mandatoryFull = [System.Collections.Generic.HashSet[int]]::new() }
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:mandatory) -IgnoreCall @() `
+            -Operators @('BooleanLiteral') -CoveredLinesOnly $true -CoveredLines $covered
+        $sel.Candidates.Count | Should-Be 0
+        ($sel.Uncovered | ForEach-Object { $_.Line }) -join ',' | Should-Be '3,8'
+    }
+}
+
 Describe 'Select-PSMutationCandidate' {
     It 'returns all candidates when coverage filtering is off' {
         $c = (Select-PSMutationCandidate -MutateFiles @($script:fixture) -IgnoreCall @() `
@@ -120,6 +200,70 @@ Describe 'Select-PSMutationCandidate' {
         $c = (Select-PSMutationCandidate -MutateFiles @($script:fixture) -IgnoreCall @() `
             -Operators @('BinaryOperator', 'BooleanLiteral') -CoveredLinesOnly $true -CoveredLines $covered).Candidates
         ($c | ForEach-Object Line | Sort-Object -Unique) | Should-Be 3
+    }
+
+    It 'carries every candidate the filter removed, and none it kept' {
+        # Both halves in one call: a list that held EVERY candidate, or none, would pass a test
+        # that only asked about one side.
+        $full = [System.IO.Path]::GetFullPath($script:fixture)
+        $covered = @{ $full = [System.Collections.Generic.HashSet[int]]@(3) }
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:fixture) -IgnoreCall @() `
+            -Operators @('BinaryOperator', 'BooleanLiteral') -CoveredLinesOnly $true -CoveredLines $covered
+        @($sel.Uncovered).Count | Should-Be ($sel.PerFile[0].Produced - $sel.PerFile[0].Kept)
+        @($sel.Uncovered).Count | Should-BeGreaterThan 0
+        ($sel.Uncovered | ForEach-Object Line | Sort-Object -Unique) | Should-Be 4
+        $sel.Uncovered[0].Description | Should-Be '$false -> $true'
+    }
+
+    It 'carries nothing as uncovered when the filter is off' {
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:fixture) -IgnoreCall @() `
+            -Operators @('BinaryOperator', 'BooleanLiteral') -CoveredLinesOnly $false -CoveredLines @{}
+        $sel.Uncovered -is [array] | Should-BeTrue
+        $sel.Uncovered.Count | Should-Be 0
+    }
+}
+
+Describe 'Split-PSMutationCandidateByCoverage' {
+    It 'sends each candidate to exactly one list, by its own coverage' {
+        $full = [System.IO.Path]::GetFullPath($script:fixture)
+        $covered = @{ $full = [System.Collections.Generic.HashSet[int]]@(3) }
+        $on3 = [pscustomobject]@{ File = $script:fixture; Line = 3; StartOffset = 0; EndOffset = 1 }
+        $on4 = [pscustomobject]@{ File = $script:fixture; Line = 4; StartOffset = 0; EndOffset = 1 }
+        $split = Split-PSMutationCandidateByCoverage -Candidates @($on3, $on4) -CoveredLinesOnly $true -CoveredLines $covered
+        ($split.Kept | ForEach-Object Line) | Should-Be 3
+        ($split.Uncovered | ForEach-Object Line) | Should-Be 4
+    }
+
+    It 'keeps every candidate when the filter is off, and leaves Uncovered an empty array' {
+        $on4 = [pscustomobject]@{ File = $script:fixture; Line = 4; StartOffset = 0; EndOffset = 1 }
+        $split = Split-PSMutationCandidateByCoverage -Candidates @($on4) -CoveredLinesOnly $false -CoveredLines @{}
+        $split.Kept.Count | Should-Be 1
+        $split.Uncovered -is [array] | Should-BeTrue
+        $split.Uncovered.Count | Should-Be 0
+    }
+}
+
+Describe 'ConvertTo-PSMutationUncoveredRow' {
+    It 'keeps a mutant row''s fields up to Status, with the file as the report names it' {
+        $root = Split-Path $script:fixture
+        $c = [pscustomobject]@{ Id = 7; Function = 'Test-Fixture'; File = $script:fixture; Line = 4
+            StartOffset = 1; EndOffset = 2; Original = '$false'; Mutated = '$true'; Operator = 'BooleanLiteral'; Description = '$false -> $true' }
+        $rows = ConvertTo-PSMutationUncoveredRow -Candidates @($c) -SandboxRoot $root
+        $rows.Count | Should-Be 1
+        # The exact list, joined so the ORDER is part of the claim as well: this is a published shape.
+        ($rows[0].PSObject.Properties.Name -join ',') | Should-Be 'Id,Function,File,Line,Operator,Description'
+        $rows[0].File | Should-Be (Split-Path $script:fixture -Leaf)
+        $rows[0].Id | Should-Be 7
+        $rows[0].Function | Should-Be 'Test-Fixture'
+        $rows[0].Line | Should-Be 4
+        $rows[0].Operator | Should-Be 'BooleanLiteral'
+        $rows[0].Description | Should-Be '$false -> $true'
+    }
+
+    It 'returns an empty array, not $null, for no candidates' {
+        $rows = ConvertTo-PSMutationUncoveredRow -Candidates @() -SandboxRoot (Split-Path $script:fixture)
+        $rows -is [array] | Should-BeTrue
+        $rows.Count | Should-Be 0
     }
 }
 
@@ -155,8 +299,153 @@ Describe 'Select-PSMutationCandidate and ignored calls (#263)' {
     }
 
     It 'carries the count into the display tally' {
-        $tally = ConvertTo-PSMutationDisplayPerFile -PerFile @([pscustomobject]@{ File = $script:loud; Produced = 3; Kept = 2; Ignored = 4; ByOperator = @{} }) -SandboxRoot (Split-Path $script:loud)
+        $tally = ConvertTo-PSMutationDisplayPerFile -PerFile @([pscustomobject]@{ File = $script:loud; Produced = 3; Kept = 2; Ignored = 4; Unchanged = 5; ByOperator = @{} }) -SandboxRoot (Split-Path $script:loud)
         $tally[0].Ignored | Should-Be 4
+        $tally[0].Unchanged | Should-Be 5
+    }
+}
+
+Describe 'Test-PSMutationOnChangedLine' {
+    BeforeAll {
+        # A candidate spanning lines 10 to 12, as a multi-line condition does.
+        $script:span = [pscustomobject]@{ File = 'C:/sb/src/a.ps1'; Line = 10; EndLine = 12 }
+        function script:OnLines { param([int[]]$Lines)
+            Test-PSMutationOnChangedLine -Candidate $script:span -ChangedLines @{ 'C:/sb/src/a.ps1' = [System.Collections.Generic.HashSet[int]]$Lines }
+        }
+    }
+
+    It 'keeps a candidate with a changed line <Name>' -ForEach @(
+        @{ Name = 'on its first line'; Lines = @(10) }
+        @{ Name = 'on its last line'; Lines = @(12) }
+        @{ Name = 'between its first and last line'; Lines = @(11) }
+        # Only the third line of a condition that starts above it changed: still changed code.
+        @{ Name = 'below the line it starts on, and none on that line'; Lines = @(3, 12, 40) }
+    ) {
+        OnLines -Lines $Lines | Should-BeTrue
+    }
+
+    It 'drops a candidate whose changed lines are all <Name>' -ForEach @(
+        @{ Name = 'above it'; Lines = @(9) }
+        @{ Name = 'below it'; Lines = @(13) }
+        @{ Name = 'outside it on both sides'; Lines = @(9, 13) }
+        @{ Name = 'absent, the file having no changed line left'; Lines = @() }
+    ) {
+        OnLines -Lines $Lines | Should-BeFalse
+    }
+
+    It 'keeps every candidate of a file the map has no entry for' {
+        # The file of -ChangedFile with no key, which the consumer relies on to measure it whole.
+        Test-PSMutationOnChangedLine -Candidate $script:span -ChangedLines @{ 'C:/sb/src/b.ps1' = [System.Collections.Generic.HashSet[int]]@(1) } |
+            Should-BeTrue
+    }
+
+    It 'keeps every candidate when there is no map at all' {
+        Test-PSMutationOnChangedLine -Candidate $script:span -ChangedLines $null | Should-BeTrue
+    }
+}
+
+Describe 'Select-PSMutationCandidate and changed lines' {
+    BeforeAll {
+        $script:lined = Join-Path $TestDrive 'lined.ps1'
+        Set-Content -LiteralPath $script:lined -Encoding utf8 -Value @(
+            'function Get-Lined {'
+            '    $a = 1 + 2'
+            '    $b = 3 + 4'
+            '    return 5 + 6'
+            '}'
+        )
+        $script:whole = Join-Path $TestDrive 'whole.ps1'
+        Set-Content -LiteralPath $script:whole -Encoding utf8 -Value 'function Get-Whole { return 7 + 8 }'
+        $script:ops = @('BinaryOperator', 'NumberLiteral')
+        function script:Lines { param([string]$File, [int[]]$Line) @{ $File = [System.Collections.Generic.HashSet[int]]$Line } }
+    }
+
+    It 'keeps only the candidates on a changed line, counts the rest as Unchanged, and leaves every id where it was' {
+        $all = Select-PSMutationCandidate -MutateFiles @($script:lined) -Operators $script:ops -IgnoreCall @() -CoveredLinesOnly $false
+        $some = Select-PSMutationCandidate -MutateFiles @($script:lined) -Operators $script:ops -IgnoreCall @() -CoveredLinesOnly $false `
+            -ChangedLines (Lines -File $script:lined -Line 3)
+        $onThree = @($all.Candidates | Where-Object Line -EQ 3)
+        $onThree.Count | Should-BeGreaterThan 0
+        @($some.Candidates.Id) | Should-BeCollection @($onThree.Id)
+        @($some.Candidates | Where-Object Line -NE 3).Count | Should-Be 0
+        $some.PerFile[0].Unchanged | Should-Be ($all.Candidates.Count - $onThree.Count)
+        $some.PerFile[0].Produced | Should-Be $onThree.Count
+        $some.PerFile[0].Kept | Should-Be $onThree.Count
+        $all.PerFile[0].Unchanged | Should-Be 0
+    }
+
+    It 'hands back the candidates it took out, in the order they were found, and none without a line filter' {
+        $all = Select-PSMutationCandidate -MutateFiles @($script:lined) -Operators $script:ops -IgnoreCall @() -CoveredLinesOnly $false
+        $some = Select-PSMutationCandidate -MutateFiles @($script:lined) -Operators $script:ops -IgnoreCall @() -CoveredLinesOnly $false `
+            -ChangedLines (Lines -File $script:lined -Line 3)
+        (@($some.Unchanged.Id) -join ',') | Should-Be (@($all.Candidates | Where-Object Line -NE 3 | ForEach-Object Id) -join ',')
+        @($all.Unchanged).Count | Should-Be 0
+    }
+
+    It 'mutates a file without an entry whole, beside one that has an entry' {
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:lined, $script:whole) -Operators $script:ops -IgnoreCall @() -CoveredLinesOnly $false `
+            -ChangedLines (Lines -File $script:lined -Line 2)
+        $whole = @($sel.Candidates | Where-Object File -EQ $script:whole)
+        $whole.Count | Should-Be $sel.PerFile[1].Produced
+        $sel.PerFile[1].Unchanged | Should-Be 0
+        $sel.PerFile[1].Produced | Should-BeGreaterThan 0
+        $sel.PerFile[0].Unchanged | Should-BeGreaterThan 0
+    }
+
+    It 'yields no candidate of a file whose changed lines are an empty list' {
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:lined) -Operators $script:ops -IgnoreCall @() -CoveredLinesOnly $false `
+            -ChangedLines (Lines -File $script:lined -Line @())
+        $sel.Candidates.Count | Should-Be 0
+        $sel.PerFile[0].Produced | Should-Be 0
+        $sel.PerFile[0].Unchanged | Should-BeGreaterThan 0
+    }
+
+    It 'takes them out before the coverage filter, so none is also counted as uncovered' {
+        # Lines 2 and 3 changed, only line 2 covered: the line-4 candidates are Unchanged, the
+        # line-3 ones are the only uncovered ones.
+        $covered = @{ ([System.IO.Path]::GetFullPath($script:lined)) = [System.Collections.Generic.HashSet[int]]@(2) }
+        $sel = Select-PSMutationCandidate -MutateFiles @($script:lined) -Operators $script:ops -IgnoreCall @() -CoveredLinesOnly $true -CoveredLines $covered `
+            -ChangedLines (Lines -File $script:lined -Line 2, 3)
+        $perLine = @(Select-PSMutationCandidate -MutateFiles @($script:lined) -Operators $script:ops -IgnoreCall @() -CoveredLinesOnly $false).Candidates
+        $sel.PerFile[0].Unchanged | Should-Be @($perLine | Where-Object Line -EQ 4).Count
+        ($sel.PerFile[0].Produced - $sel.PerFile[0].Kept) | Should-Be @($perLine | Where-Object Line -EQ 3).Count
+        @($sel.Candidates | ForEach-Object Line | Sort-Object -Unique) | Should-BeCollection @(2)
+    }
+
+    It 'counts an ignored-call mutant as Ignored, never also as Unchanged' {
+        $quiet = Join-Path $TestDrive 'quiet.ps1'
+        Set-Content -LiteralPath $quiet -Encoding utf8 -Value @(
+            'function Get-Quiet {'
+            '    Write-Verbose ("{0}" -f (1 + 2))'
+            '    return 3 + 4'
+            '}'
+        )
+        $sel = Select-PSMutationCandidate -MutateFiles @($quiet) -Operators $script:ops -IgnoreCall @('Write-Verbose') -CoveredLinesOnly $false `
+            -ChangedLines (Lines -File $quiet -Line 3)
+        $all = Select-PSMutationCandidate -MutateFiles @($quiet) -Operators $script:ops -IgnoreCall @() -CoveredLinesOnly $false
+        @($all.Candidates | Where-Object Line -EQ 2).Count | Should-BeGreaterThan 0
+        $sel.PerFile[0].Ignored | Should-Be @($all.Candidates | Where-Object Line -EQ 2).Count
+        $sel.PerFile[0].Unchanged | Should-Be 0
+        @($sel.Unchanged).Count | Should-Be 0
+        $sel.PerFile[0].Produced | Should-Be @($all.Candidates | Where-Object Line -EQ 3).Count
+    }
+}
+
+Describe 'ConvertTo-PSMutationUnexaminedRow' {
+    It 'names each candidate as the report names its file, with the fields an equivalence key reads' {
+        $root = Join-Path $TestDrive 'sb'
+        $c = [pscustomobject]@{ Id = 4; File = (Join-Path $root 'src/a.ps1'); Function = 'Get-A'; Line = 7; EndLine = 8
+            Operator = 'BinaryOperator'; Description = '-gt -> -le'; StartOffset = 1; EndOffset = 2; Original = 'x'; Mutated = 'y' }
+        $rows = ConvertTo-PSMutationUnexaminedRow -Candidates @($c) -SandboxRoot $root
+        $rows.Count | Should-Be 1
+        (@($rows[0].PSObject.Properties.Name) -join ',') | Should-Be 'File,Function,Line,Description'
+        "$($rows[0].File)|$($rows[0].Function)|$($rows[0].Line)|$($rows[0].Description)" | Should-Be 'src/a.ps1|Get-A|7|-gt -> -le'
+    }
+
+    It 'gives an empty array for no candidate' {
+        $rows = ConvertTo-PSMutationUnexaminedRow -Candidates @() -SandboxRoot $TestDrive
+        Should-BeCollection -Actual $rows -Expected @()
+        $rows.GetType().Name | Should-Be 'Object[]'
     }
 }
 
@@ -1293,9 +1582,10 @@ Describe 'Get-PSMutationVerdict' {
     It 'reports Killed for any outcome that is not a clean pass' {
         # Anything but Passed is a kill, which is why an outcome that means "we could
         # not tell" must never reach here -- see Receive-PSMutationJob.
-        $v = Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @('a test') })
+        $v = Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @('a test'); FailedFile = @('tests/a.Tests.ps1') })
         $v.Status | Should-Be 'Killed'
         $v.Killers | Should-BeCollection @('a test')
+        $v.KillerFile | Should-BeCollection @('tests/a.Tests.ps1')
     }
 
     It 'carries an EMPTY killer list for a survivor and a timeout, never none' {
@@ -1312,6 +1602,25 @@ Describe 'Get-PSMutationVerdict' {
         @($v.KillerPath | Where-Object { $_ }).Count | Should-Be 0
     }
 
+    It 'carries what Pester reported on a kill that no test made (#329)' {
+        # A failed AfterAll, or a TestDrive Pester could not remove, fails no test. Without the error
+        # the report cannot tell such a kill from a kill by a test.
+        $v = Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = @('d: teardown failed') })
+        "$($v.Status)|$($v.Errors -join '|')" | Should-Be 'Killed|d: teardown failed'
+    }
+
+    It 'leaves the errors out beside a failed test' {
+        # Pester 6.1.0 replaces the error of a failed BeforeAll, which fails its tests, with the text
+        # of its own guard for break and continue. Beside a failed test, the error misleads.
+        $v = Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @('a test'); Errors = @('d: guard text') })
+        @($v.Errors).Count | Should-Be 0
+    }
+
+    It 'carries no error for a run that returned none' {
+        # A crashed run, and a child of an older PSMutant, return no Errors at all.
+        @((Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Crashed'; Killers = @() })).Errors).Count | Should-Be 0
+    }
+
     It 'refuses an outcome it does not model rather than scoring it' {
         # The collapse below is toward the FLATTERING answer: an unmodelled value would be
         # scored Killed, so a Pester that grew a third run-level state would report a perfect
@@ -1323,6 +1632,93 @@ Describe 'Get-PSMutationVerdict' {
         # the fragments raises a conversion error that QUOTES its left operand, so a pattern
         # taken from an earlier fragment matches the mutant's own failure and the assertion
         # passes against a message that was never built.
+    }
+}
+
+Describe 'Get-PSMutationOutsideTestError' {
+    It 'gives the first line of each error, after the path of its block or the name of its file' {
+        $lines = Get-PSMutationOutsideTestError -Errors @(
+            [pscustomobject]@{ Where = 'Add-One'; Message = "teardown failed`nat <ScriptBlock>, a.Tests.ps1: line 9" }
+            [pscustomobject]@{ Where = 'b.Tests.ps1'; Message = 'file teardown failed' }
+        )
+        ($lines -join '|') | Should-Be 'Add-One: teardown failed|b.Tests.ps1: file teardown failed'
+    }
+
+    It 'gives the error under the header of a failure of Pester''s own teardown' {
+        # Measured on Pester 6.1.0 and 6.2.0: a TestDrive that Pester could not remove is
+        # "Framework failed:", then the error, then the stack.
+        $message = "Framework failed:`r`n  Result 2 - Error 1:MethodInvocationException: locked  `r`n`r`nat Remove-TestDrive"
+        Get-PSMutationOutsideTestError -Errors @([pscustomobject]@{ Where = 'a.Tests.ps1'; Message = $message }) |
+            Should-Be 'a.Tests.ps1: Result 2 - Error 1:MethodInvocationException: locked'
+    }
+
+    It 'skips the blank lines before the error' {
+        Get-PSMutationOutsideTestError -Errors @([pscustomobject]@{ Where = 'd'; Message = "`n   `nfailed" }) | Should-Be 'd: failed'
+    }
+
+    It 'gives the line alone when the error names no block or file' {
+        Get-PSMutationOutsideTestError -Errors @([pscustomobject]@{ Where = ''; Message = 'failed' }) | Should-Be 'failed'
+    }
+
+    It 'leaves out an error with no line to show' {
+        $lines = @(Get-PSMutationOutsideTestError -Errors @(
+                [pscustomobject]@{ Where = 'd'; Message = "Framework failed:`n " }
+                [pscustomobject]@{ Where = 'e'; Message = 'second' }
+            ))
+        ($lines -join '|') | Should-Be 'e: second'
+    }
+
+    It 'gives nothing for a run that returned no errors' {
+        # A child of an older PSMutant, or a stub, returns no Errors at all.
+        @(Get-PSMutationOutsideTestError -Errors $null).Count | Should-Be 0
+    }
+}
+
+Describe 'Get-PSMutationKillerReason' {
+    It 'gives each failed test with the first line of its error that is not blank, in the order of the run' {
+        # The worker refusal reads as the baseline refusal does. A CRLF message would otherwise keep a
+        # carriage return in the middle of the one line of the refusal.
+        $lines = Get-PSMutationKillerReason -KillerError @(
+            [pscustomobject]@{ Name = 'B.second'; Message = "`r`n   `r`n  Expected 1, but got 2.  `r`nat <ScriptBlock>" }
+            [pscustomobject]@{ Name = 'A.first'; Message = 'locked' }
+        )
+        ($lines -join '|') | Should-Be 'B.second -- Expected 1, but got 2.|A.first -- locked'
+    }
+
+    It 'gives the name alone when the error has no line to show' {
+        # "A.one -- " would read as a reason that was lost.
+        $lines = Get-PSMutationKillerReason -KillerError @(
+            [pscustomobject]@{ Name = 'A.empty'; Message = '' }
+            [pscustomobject]@{ Name = 'A.blank'; Message = "  `n " }
+            [pscustomobject]@{ Name = 'A.null'; Message = $null }
+        )
+        ($lines -join '|') | Should-Be 'A.empty|A.blank|A.null'
+    }
+
+    It 'gives nothing for a run that returned no failed test' {
+        # A stub returns no KillerError at all.
+        @(Get-PSMutationKillerReason -KillerError $null).Count | Should-Be 0
+    }
+}
+
+Describe 'New-PSMutationResultRow' {
+    BeforeAll {
+        $script:rowCandidate = [pscustomobject]@{ Id = 3; Function = 'F'; Line = 2; Operator = 'BinaryOperator'; Description = '-gt -> -le' }
+    }
+
+    It 'adds KilledByError, as a list, to a kill that no test made (#329)' {
+        $row = New-PSMutationResultRow -Candidate $script:rowCandidate -DisplayFile 'src/a.ps1' `
+            -Verdict ([pscustomobject]@{ Status = 'Killed'; Killers = @(); Errors = @('d: teardown failed') })
+        ($row.PSObject.Properties.Name -join ',') | Should-Be 'Id,Function,File,Line,Operator,Description,Status,KilledBy,KilledByError'
+        Should-BeTrue -Actual ($row.KilledByError -is [object[]])
+        ($row.KilledByError -join '|') | Should-Be 'd: teardown failed'
+    }
+
+    It 'keeps the shape of every other row' {
+        # On every row the field would widen the published shape for the few rows that need it.
+        $row = New-PSMutationResultRow -Candidate $script:rowCandidate -DisplayFile 'src/a.ps1' `
+            -Verdict ([pscustomobject]@{ Status = 'Killed'; Killers = @('t'); Errors = @() })
+        ($row.PSObject.Properties.Name -join ',') | Should-Be 'Id,Function,File,Line,Operator,Description,Status,KilledBy'
     }
 }
 
@@ -2132,6 +2528,97 @@ Describe 'the run bounds at their boundaries' {
     }
 }
 
+Describe 'the test files a mutant was killed by' {
+    BeforeAll {
+        $script:kfCand = [pscustomobject]@{ Id = 1; Function = 'F'; Line = 1; Operator = 'BinaryOperator'; Description = 'x' }
+    }
+
+    It 'carries them on a killed row, as an array even for one' {
+        $row = New-PSMutationResultRow -Candidate $script:kfCand -DisplayFile 'src/a.ps1' `
+            -Verdict ([pscustomobject]@{ Status = 'Killed'; Killers = @('t'); KillerFile = @('tests/a.Tests.ps1') })
+        Should-BeTrue -Actual ($row.KilledByFile -is [array])
+        $row.KilledByFile -join '|' | Should-Be 'tests/a.Tests.ps1'
+    }
+
+    It 'leaves the field off a kill that no file can be named for' {
+        # A worker process that died, through the verdict that a crashed run gets: it has no list of
+        # files, and an empty name in place of one makes the whole report fail its schema.
+        $row = New-PSMutationResultRow -Candidate $script:kfCand -DisplayFile 'src/a.ps1' `
+            -Verdict (Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Crashed'; Killers = @() }))
+        $row.Status | Should-Be 'Killed'
+        $row.PSObject.Properties.Name -join ',' | Should-Be 'Id,Function,File,Line,Operator,Description,Status,KilledBy'
+    }
+}
+
+Describe 'Get-PSMutationTestWithoutKill' {
+    BeforeAll {
+        # Sandbox paths in, as the plan holds them. A fixture already in the report's spelling would
+        # pass over a list that compares the two and so names every file.
+        $script:wkRoot = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-wk-$([System.Guid]::NewGuid().ToString('N'))"
+        function script:WkPath([string[]]$Name) { foreach ($n in $Name) { Join-Path $script:wkRoot $n } }
+        function script:WkRow($File, $Status, $By) {
+            $row = [pscustomobject]@{ File = $File; Status = $Status }
+            if ($By) { $row | Add-Member -NotePropertyName KilledByFile -NotePropertyValue @($By) }
+            return $row
+        }
+        function script:WkList($Rows) {
+            # a.ps1 is covered by a and shared, b.ps1 by b and shared, and c.ps1 has no tests entry.
+            $byFile = @{
+                (script:WkPath 'src/a.ps1') = @(script:WkPath 'tests/a.Tests.ps1', 'tests/shared.Tests.ps1')
+                (script:WkPath 'src/b.ps1') = @(script:WkPath 'tests/b.Tests.ps1', 'tests/shared.Tests.ps1')
+            }
+            $all = @(script:WkPath 'tests/a.Tests.ps1', 'tests/shared.Tests.ps1', 'tests/b.Tests.ps1', 'tests/shared.Tests.ps1')
+            $list = Get-PSMutationTestWithoutKill -Results @($Rows) -TestsByFile $byFile -AllTests $all -SandboxRoot $script:wkRoot
+            return $list -join '|'
+        }
+    }
+
+    It 'names the mapped files that killed nothing, once each and by their repo-relative paths' {
+        script:WkList (script:WkRow -File 'src/a.ps1' -Status 'Killed' -By 'tests/a.Tests.ps1') | Should-Be 'tests/shared.Tests.ps1|tests/b.Tests.ps1'
+    }
+
+    It 'names none when every file killed something, as an array and not as nothing' {
+        $rows = @((script:WkRow -File 'src/a.ps1' -Status 'Killed' -By @('tests/a.Tests.ps1', 'tests/shared.Tests.ps1')), (script:WkRow -File 'src/b.ps1' -Status 'Killed' -By 'tests/b.Tests.ps1'))
+        script:WkList $rows | Should-Be ''
+        $none = Get-PSMutationTestWithoutKill -Results @() -TestsByFile @{} -AllTests @() -SandboxRoot $script:wkRoot
+        Should-BeTrue -Actual ($none -is [array])
+    }
+
+    It 'names a file whose mutants <Status>, because that is no kill' -ForEach @(
+        @{ Status = 'Survived' }
+        @{ Status = 'RuntimeError' }
+    ) {
+        script:WkList (script:WkRow -File 'src/a.ps1' -Status $Status) | Should-Be 'tests/a.Tests.ps1|tests/shared.Tests.ps1|tests/b.Tests.ps1'
+    }
+
+    It 'leaves off every file that covers a mutant killed by none in particular: <Case>' -ForEach @(
+        @{ Case = 'a timeout'; Status = 'TimedOut'; By = $null }
+        @{ Case = 'a worker process that died'; Status = 'Killed'; By = $null }
+        @{ Case = 'a file that is not mapped'; Status = 'Killed'; By = 'elsewhere/a.Tests.ps1' }
+    ) {
+        # Any of them may have done it, and a reader deletes what this list names. b.Tests.ps1 does
+        # not cover the mutant, so it stays: one timeout does not empty the list.
+        script:WkList (script:WkRow -File 'src/a.ps1' -Status $Status -By $By) | Should-Be 'tests/b.Tests.ps1'
+    }
+
+    It 'leaves off every file when such a mutant is in a file with no tests entry' {
+        script:WkList (script:WkRow -File 'src/c.ps1' -Status 'TimedOut') | Should-Be ''
+    }
+
+    It 'leaves off a mapped directory when a file in it killed, and only that directory' {
+        # KilledByFile names the file. 'tests/un' is a prefix of the killer's path and not its
+        # directory, and 'tests/unit/' is the directory with the slash a config may end it in.
+        $all = @(script:WkPath 'tests/unit/', 'tests/un', 'tests/other')
+        $list = Get-PSMutationTestWithoutKill -Results @(script:WkRow -File 'src/a.ps1' -Status 'Killed' -By 'tests/unit/a.Tests.ps1') `
+            -TestsByFile @{} -AllTests $all -SandboxRoot $script:wkRoot
+        $list -join '|' | Should-Be 'tests/un|tests/other'
+    }
+
+    It 'matches a file whose casing differs from the config''s' {
+        script:WkList (script:WkRow -File 'src/a.ps1' -Status 'Killed' -By 'Tests/A.Tests.ps1') | Should-Be 'tests/shared.Tests.ps1|tests/b.Tests.ps1'
+    }
+}
+
 Describe 'Get-PSMutationCoveringSuite' {
     It 'uses the file''s OWN mapping when it has one' {
         # Getting this wrong runs every mutant against the whole suite -- correct, but it turns a
@@ -2426,7 +2913,7 @@ Describe 'Get-PSMutationWorkerGreenFault' {
     }
 
     It 'names the suite, the worker and the failed tests, and what may differ between the two' {
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @('A.one', 'A.two') }) `
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one', 'A.two') }) `
             -Suite @('tests/a.Tests.ps1', 'tests/b.Tests.ps1') -WorkerId 2 -TimeoutSeconds 5
         # Anchored at both ends, so a broken concatenation -- which QUOTES the text so far -- cannot match.
         $f | Should-BeLikeString 'The covering suite passed the baseline but fails in a worker*'
@@ -2437,7 +2924,7 @@ Describe 'Get-PSMutationWorkerGreenFault' {
 
     It 'caps the names at ten and counts the rest' {
         $eleven = @(1..11 | ForEach-Object { "T.$_" })
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = $eleven }) `
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = $eleven }) `
             -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
         $f | Should-BeLikeString '*Failed: T.1; T.2; T.3; T.4; T.5; T.6; T.7; T.8; T.9; T.10 (and 1 more). Both*'
     }
@@ -2445,16 +2932,77 @@ Describe 'Get-PSMutationWorkerGreenFault' {
     It 'names exactly ten without counting a remainder' {
         # The boundary: ten names is the cap, not past it.
         $ten = @(1..10 | ForEach-Object { "T.$_" })
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = $ten }) `
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = $ten }) `
             -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
         $f | Should-BeLikeString '*Failed: T.1;*; T.10. Both*'
         $f | Should-NotBeLikeString '*more)*'
     }
 
-    It 'points at a BeforeAll when no test carried the error' {
+    It 'sends the reader to the file alone when no test failed and Pester reported no error' {
         $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @() }) `
             -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*in worker 0. No test carried the error, so a BeforeAll failed: run the file alone in a new session to see it. Both are clean runspaces*'
+        $f | Should-BeLikeString '*in worker 0. No test failed, and Pester reported no error of a block or a test file: run the file alone in a new session to see it. Both are clean runspaces*'
+    }
+
+    It 'gives what Pester reported when no test failed (#329)' {
+        # A failed AfterAll, or a TestDrive Pester could not remove, fails no test, and the file run
+        # alone passes when the failure is the worker's own. The error is the one clue.
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = @('Add-One: locked') }) `
+            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
+        $f | Should-BeLikeString '*in worker 0. No test failed, but Pester reported: Add-One: locked. Both are clean runspaces*'
+    }
+
+    It 'ends an error that ends its own sentence with one full stop' {
+        # Measured: the error of a TestDrive that Pester could not remove ends with a full stop.
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = @('Add-One: in use by another process.') }) `
+            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
+        $f | Should-BeLikeString '*Pester reported: Add-One: in use by another process. Both are clean runspaces*'
+    }
+
+    It 'caps the errors at ten and counts the rest' {
+        $eleven = @(1..11 | ForEach-Object { "E.$_" })
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = $eleven }) `
+            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
+        $f | Should-BeLikeString '*Pester reported: E.1; E.2; E.3; E.4; E.5; E.6; E.7; E.8; E.9; E.10 (and 1 more). Both*'
+    }
+
+    It 'names a failed test, and not the error of its block' {
+        # Pester 6.1.0 replaces the error of a failed BeforeAll, which fails its tests, with the text
+        # of its own guard for break and continue.
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one'); Errors = @('A: guard text') }) `
+            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
+        $f | Should-BeLikeString '*in worker 0. Failed: A.one. Both are clean runspaces*'
+    }
+
+    It 'gives the error of the block when no failed test carries one' {
+        # A failed BeforeAll: Pester keeps its error on the block, so the names alone say nothing.
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one', 'A.two'); Unexplained = 2; Errors = @('A: setup failed.') }) `
+            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
+        $f | Should-BeLikeString '*in worker 0. Failed: A.one; A.two. None of them carried an error, but Pester reported: A: setup failed. Both are clean runspaces*'
+    }
+
+    It 'leaves the error of the block out when one failed test carries its own' {
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one -- locked', 'A.two'); Unexplained = 1; Errors = @('A: teardown') }) `
+            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
+        $f | Should-BeLikeString '*in worker 0. Failed: A.one -- locked; A.two. Both are clean runspaces*'
+    }
+
+    It 'leaves out the guard text that Pester 6.1.0 puts in place of the error, and keeps the rest' {
+        $guard = "A: A 'break' or 'continue' statement with a label that does not match any enclosing loop escaped from your code."
+        $run = [pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one'); Unexplained = 1; Errors = @($guard) }
+        Get-PSMutationWorkerGreenFault -Run $run -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5 |
+            Should-BeLikeString '*in worker 0. Failed: A.one. Both are clean runspaces*'
+        $run.Errors = @($guard, 'B: setup failed')
+        Get-PSMutationWorkerGreenFault -Run $run -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5 |
+            Should-BeLikeString '*Failed: A.one. None of them carried an error, but Pester reported: B: setup failed. Both*'
+    }
+
+    It 'gives the error of each failed test, with one full stop after the last (#329)' {
+        # The file run alone in a new session passes when the failure is the worker's own, so the
+        # error is the one clue. Measured on Pester 6: an assertion message ends with a full stop.
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one -- locked', 'A.two -- Expected 1, but got 2.') }) `
+            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
+        $f | Should-BeLikeString '*in worker 0. Failed: A.one -- locked; A.two -- Expected 1, but got 2. Both are clean runspaces*'
     }
 
     It 'says an unmutated suite that ended its worker process would kill every mutant (#256)' {
@@ -2507,10 +3055,24 @@ Describe 'the unmutated suite, in every worker, before any mutant' {
 
     It 'refuses a suite red in the PRIMARY worker, naming it and the failed tests' {
         Mock Get-PSMutationWarmPesterScript {
-            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*primary*b.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; Killers = @("B.needs the session") }'
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*primary*b.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.needs the session"; Message = "`nExpected 1, but got 2.`nat <ScriptBlock>" }) }'
         }
         # Relative to the source root, as the report names files -- not the temp sandbox path.
-        { Invoke-GreenForTest } | Should-Throw -ExceptionMessage '*runs: tests/b.Tests.ps1 in worker 0. Failed: B.needs the session.*'
+        # With the first line of its error, which the worker hands back whole (#329).
+        { Invoke-GreenForTest } | Should-Throw -ExceptionMessage '*runs: tests/b.Tests.ps1 in worker 0. Failed: B.needs the session -- Expected 1, but got 2. Both*'
+    }
+
+    It 'adds the error of the block only when no failed test carries one' {
+        # A failed BeforeAll leaves its tests without an error. A test with its own error is the
+        # cause, and the error of the block beside it is not.
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.x"; Message = "" }); Errors = @([pscustomobject]@{ Where = "B"; Message = "setup failed" }) }'
+        }
+        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: B.x. None of them carried an error, but Pester reported: B: setup failed. Both*'
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.x"; Message = "locked" }); Errors = @([pscustomobject]@{ Where = "B"; Message = "teardown failed" }) }'
+        }
+        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: B.x -- locked. Both*'
     }
 
     It 'refuses a suite red only in ANOTHER worker''s sandbox, after a worker where it passed' {
@@ -2518,7 +3080,7 @@ Describe 'the unmutated suite, in every worker, before any mutant' {
         # fault comes from the SECOND job, after a passing first -- so the first fault is found
         # past the empty answer a green worker gives.
         Mock Get-PSMutationWarmPesterScript {
-            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*second*a.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; Killers = @("A.copy") }'
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*second*a.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "A.copy"; Message = "" }) }'
         }
         # Named as the PRIMARY copy is: which sandbox a worker ran is scheduling, and the worker
         # number says it.
@@ -2534,7 +3096,7 @@ Describe 'the unmutated suite, in every worker, before any mutant' {
 
     It 'asks for EVERY failing test, not the first' {
         # Paid once per run, and read by a person who has to act on it.
-        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Killers = @("all=$recordAllKillers") }' }
+        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; KillerError = @([pscustomobject]@{ Name = "all=$recordAllKillers"; Message = "" }) }' }
         { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: all=True.*'
     }
 
@@ -2638,6 +3200,111 @@ Describe 'a mutant that ends its worker process (#256)' {
         foreach ($r in $script:crashPrimary, $script:crashSecond) {
             Get-Content -Raw -LiteralPath (Join-Path $r 'src/a.ps1') | Should-Be 'function F { 1 }'
         }
+    }
+
+    It 'is scored Killed, and the run goes on, when another process holds its file for a moment after the worker ended' {
+        # The worker starts a process that opens the mutated file without write sharing, as a child
+        # process of a test can, and then ends. On Windows the restore of the file then fails until
+        # that process lets go. Measured on a run with four workers: the failed restore stopped the
+        # run after 92 mutants. Elsewhere an open file can be written, and the run is the same.
+        $holder = Join-Path $TestDrive 'hold.ps1'
+        Set-Content -LiteralPath $holder -Value @'
+param($File, $Marker)
+$h = [System.IO.File]::Open($File, 'Open', 'Read', 'Read')
+Set-Content -LiteralPath $Marker -Value 'held'
+Start-Sleep -Milliseconds 1500
+$h.Dispose()
+'@
+        $script:holderScript = $holder
+        Mock Get-PSMutationWarmPesterScript {
+            ('param($tests, $recordAllKillers, $sandboxRoot) $f = Join-Path $sandboxRoot "src/a.ps1"; if ((Get-Content -Raw -LiteralPath $f) -match "HOLD") { ' +
+                '$m = Join-Path $sandboxRoot "held"; Start-Process -FilePath (Join-Path $PSHOME "pwsh") -NoNewWindow -ArgumentList "-NoLogo", "-NoProfile", "-NonInteractive", "-File", "HOLDER", $f, $m; ' +
+                'while (-not (Test-Path -LiteralPath $m)) { Start-Sleep -Milliseconds 20 }; [System.Environment]::Exit(3) }; ' +
+                '[pscustomobject]@{ Result = "Passed"; Ran = 1; Killers = @() }').Replace('HOLDER', $script:holderScript)
+        }
+        Mock Start-Sleep { [System.Threading.Thread]::Sleep($Milliseconds) }
+        $file = Join-Path $script:crashPrimary 'src/a.ps1'
+        $cands = @(1, 2, 3, 4) | ForEach-Object {
+            [pscustomobject]@{ Id = $_; Function = 'F'; File = $file; Line = 1; Operator = 'NumberLiteral'
+                Description = "m$_"; StartOffset = 13; EndOffset = 14; Mutated = (($_ -eq 2) ? 'HOLD' : '2') }
+        }
+        $rows = Invoke-PSMutationLoop -TimeoutRule ([pscustomobject]@{ Factor = 4; Floor = 15 }) -Sink ([System.Collections.Generic.List[object]]::new()) `
+            -Candidates $cands -TestsByFile @{} -AllTests @((Join-Path $script:crashPrimary 'a.Tests.ps1')) -TimeoutSeconds 60 `
+            -SandboxRoot $script:crashPrimary -WorkerSandbox @($script:crashSecond) -Quiet
+        # Joined, because Should-BeCollection does not compare the order.
+        @($rows | ForEach-Object { $_.Status }) -join ',' | Should-Be 'Survived,Killed,Survived,Survived'
+        foreach ($r in $script:crashPrimary, $script:crashSecond) {
+            Get-Content -Raw -LiteralPath (Join-Path $r 'src/a.ps1') | Should-Be 'function F { 1 }'
+        }
+        # On Windows the restore met the held file and waited for it.
+        if ($IsWindows) { Should-Invoke Start-Sleep -ParameterFilter { $Milliseconds -eq $script:PSMutationSandboxWriteWaitMs } }
+    }
+}
+
+Describe 'Invoke-PSMutationSandboxWrite' {
+    # Each write of a sandbox file waits while another process holds the file open: on Windows the
+    # write fails at once with a sharing violation, and a mutant's restore that failed stopped the run.
+    BeforeEach {
+        $script:savedAttempts = $script:PSMutationSandboxWriteAttempts
+        $script:calls = 0
+        Mock Start-Sleep { }
+    }
+    AfterEach { $script:PSMutationSandboxWriteAttempts = $script:savedAttempts }
+
+    It 'writes the text, or the bytes, once when nothing holds the file' {
+        $text = Join-Path $TestDrive 'w-text.ps1'
+        $bytes = Join-Path $TestDrive 'w-bytes.ps1'
+        $empty = Join-Path $TestDrive 'w-empty.ps1'
+        Invoke-PSMutationSandboxWrite -Path $text -Content "function $([char]0xC4) { 1 }"
+        Invoke-PSMutationSandboxWrite -Path $bytes -Content ([byte[]](0xEF, 0xBB, 0xBF, 0x31))
+        Invoke-PSMutationSandboxWrite -Path $empty -Content ''
+        # UTF-8 without a BOM, as the file was read; the bytes exactly, a BOM included.
+        [System.IO.File]::ReadAllBytes($text) -join ',' | Should-Be (([System.Text.UTF8Encoding]::new($false)).GetBytes("function $([char]0xC4) { 1 }") -join ',')
+        [System.IO.File]::ReadAllBytes($bytes) -join ',' | Should-Be '239,187,191,49'
+        (Get-Item -LiteralPath $empty).Length | Should-Be 0
+        Should-Invoke Start-Sleep -Exactly 0
+    }
+
+    It 'waits while another process holds the file (Windows error <Code>), then writes' -ForEach @(
+        @{ Code = 32; HResult = -2147024864 }
+        @{ Code = 33; HResult = -2147024863 }
+    ) {
+        $script:hresult = $HResult
+        # As a .NET call throws it into PowerShell: wrapped.
+        Mock Write-PSMutationFile {
+            if (++$script:calls -lt 3) {
+                throw [System.Management.Automation.MethodInvocationException]::new('Exception calling "WriteAllText"',
+                    [System.IO.IOException]::new('The file is in use.', $script:hresult))
+            }
+        }
+        Invoke-PSMutationSandboxWrite -Path 'a.ps1' -Content 'x'
+        $script:calls | Should-Be 3
+        Should-Invoke Write-PSMutationFile -Exactly 3 -ParameterFilter { $Path -eq 'a.ps1' -and $Content -eq 'x' }
+        Should-Invoke Start-Sleep -Exactly 2 -ParameterFilter { $Milliseconds -eq $script:PSMutationSandboxWriteWaitMs }
+    }
+
+    It 'stops after its attempts, naming the file and why the run cannot go on' {
+        $script:PSMutationSandboxWriteAttempts = 3
+        Mock Write-PSMutationFile { $script:calls++; throw [System.IO.IOException]::new('The file is in use.', -2147024864) }
+        { Invoke-PSMutationSandboxWrite -Path 'C:\box\a.ps1' -Content 'x' } |
+            Should-Throw -ExceptionMessage 'Another process held the sandbox file C:\box\a.ps1 through 3 attempts to write it, so the sandbox cannot be put back, and the mutants after it would run against the wrong code: The file is in use.'
+        $script:calls | Should-Be 3
+    }
+
+    It 'throws at once an error that is not a file in use' {
+        { Invoke-PSMutationSandboxWrite -Path (Join-Path -Path $TestDrive -ChildPath 'no-such-folder' -AdditionalChildPath 'a.ps1') -Content 'x' } |
+            Should-Throw -ExceptionType ([System.Management.Automation.MethodInvocationException])
+        Mock Write-PSMutationFile { $script:calls++; throw 'not a file error' }
+        { Invoke-PSMutationSandboxWrite -Path 'a.ps1' -Content 'x' } | Should-Throw -ExceptionMessage 'not a file error'
+        $script:calls | Should-Be 1
+        Should-Invoke Start-Sleep -Exactly 0
+    }
+
+    It 'tries three hundred times, a tenth of a second apart' {
+        # Decisions, pinned: the tests above are written in terms of the variables. Thirty seconds
+        # cover a worker that ends and a child of its tests; the scheduler waits for them.
+        $script:savedAttempts | Should-Be 300
+        $script:PSMutationSandboxWriteWaitMs | Should-Be 100
     }
 }
 
