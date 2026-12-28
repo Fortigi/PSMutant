@@ -275,7 +275,7 @@ More: [gates and CI](docs/decisions/gates-and-ci.md).
 - Setup and helper functions go in `BeforeAll`, not loose in the file or `Describe`. Every `Describe`
   and `Context` must pass alone, in any order.
 - Use Pester 6 `Should-*` only. There is no `Should-NotThrow`: assert the result. `Should-BeCollection`
-  ignores order; join both sides when order matters. `Should-Be` refuses collections.
+  compares the order; add `-IgnoreOrder` when the claim is a set. `Should-Be` refuses collections.
   `Should-BeTrue` is strict. **Fixture source stays classic `Should -Be`**, as it runs under Pester 5.
 - Test `$null` in its own `It`, not in `-ForEach`. For an empty array assert the type, not `.Count`.
 - `-BeLike '*[3/10]*'` is a character class; use an escaped `-Match`. Anchor a message pattern at the

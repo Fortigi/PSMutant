@@ -2679,17 +2679,17 @@ Describe 'Get-PSMutationCoveringSuite' {
     It 'uses the file''s OWN mapping when it has one' {
         # Getting this wrong runs every mutant against the whole suite -- correct, but it turns a
         # minutes-long run into an hours-long one.
-        Get-PSMutationCoveringSuite -File 'src/a.ps1' `
-            -TestsByFile @{ 'src/a.ps1' = @('tests/a.Tests.ps1') } -AllTests @('tests/all.Tests.ps1') |
-            Should-BeCollection @('tests/a.Tests.ps1')
+        $suite = Get-PSMutationCoveringSuite -File 'src/a.ps1' `
+            -TestsByFile @{ 'src/a.ps1' = @('tests/a.Tests.ps1') } -AllTests @('tests/all.Tests.ps1')
+        $suite | Should-BeCollection @('tests/a.Tests.ps1')
     }
 
     It 'falls back to the whole suite when it has none' {
         # The other arm, and the safe direction: a file with no mapping must be covered by
         # everything rather than by nothing, or its mutants die for want of a test that ran.
-        Get-PSMutationCoveringSuite -File 'src/b.ps1' `
-            -TestsByFile @{ 'src/a.ps1' = @('tests/a.Tests.ps1') } -AllTests @('tests/all.Tests.ps1') |
-            Should-BeCollection @('tests/all.Tests.ps1')
+        $suite = Get-PSMutationCoveringSuite -File 'src/b.ps1' `
+            -TestsByFile @{ 'src/a.ps1' = @('tests/a.Tests.ps1') } -AllTests @('tests/all.Tests.ps1')
+        $suite | Should-BeCollection @('tests/all.Tests.ps1')
     }
 }
 
@@ -3397,7 +3397,7 @@ $h.Dispose()
         $rows = Invoke-PSMutationLoop -TimeoutRule ([pscustomobject]@{ Factor = 4; Floor = 15 }) -Sink ([System.Collections.Generic.List[object]]::new()) `
             -Candidates $cands -TestsByFile @{} -AllTests @((Join-Path $script:crashPrimary 'a.Tests.ps1')) -TimeoutSeconds 60 `
             -SandboxRoot $script:crashPrimary -WorkerSandbox @($script:crashSecond) -Quiet
-        # Joined, because Should-BeCollection does not compare the order.
+        # Joined, because the order is part of the claim.
         @($rows | ForEach-Object { $_.Status }) -join ',' | Should-Be 'Survived,Killed,Survived,Survived'
         foreach ($r in $script:crashPrimary, $script:crashSecond) {
             Get-Content -Raw -LiteralPath (Join-Path $r 'src/a.ps1') | Should-Be 'function F { 1 }'

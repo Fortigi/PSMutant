@@ -70,8 +70,7 @@ Describe 'Get-PSMutationRoleColour' {
 
 Describe 'Get-PSMutationKnownRole' {
     It 'lists every role, sorted' {
-        # Joined and compared as a string: Should-BeCollection ignores order and has no
-        # strict switch, so it would pass against an unsorted list.
+        # Joined and compared as a string, so an unsorted list fails.
         #
         # The literal list is the point. A role is a promise to every renderer, so growing the
         # vocabulary has to fail here first and be a decision -- this test caught Annotation
@@ -265,8 +264,7 @@ Describe 'Write-PSMutationOutput' {
     }
 
     It 'emits one line each, in the order given' {
-        # Order is the claim, so the texts are joined and compared as a string --
-        # Should-BeCollection would pass against them arriving backwards.
+        # Order is the claim, so the texts are joined and compared as a string.
         Write-PSMutationOutput -Lines @(
             (New-PSMutationLine -Role 'Banner' -Text 'first')
             (New-PSMutationLine -Role 'Detail' -Text 'second')

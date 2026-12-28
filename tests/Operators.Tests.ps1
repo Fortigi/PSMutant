@@ -340,7 +340,7 @@ function Get-Kind {
             # One direction alone is not enough: a test that only ever exercises the
             # true branch is killed by forcing $false and never notices forcing $true.
             $sync = @($script:forced | Where-Object Original -eq '$Sync')
-            $sync.Mutated | Should-BeCollection @('$true', '$false')
+            $sync.Mutated | Should-BeCollection @('$true', '$false') -IgnoreOrder
         }
 
         It 'forces an elseif clause, not just the leading if' {
@@ -831,8 +831,8 @@ $t = 'text' + "$u"
     }
 
     It 'turns each integer literal into N-1 and 0' {
-        Get-ArithMutation 'NumberBoundary' '9' | Should-BeCollection @('8', '0')
-        Get-ArithMutation 'NumberBoundary' '1.5' | Should-BeCollection @('2.5', '0.5', '0')
+        Get-ArithMutation 'NumberBoundary' '9' | Should-BeCollection @('8', '0') -IgnoreOrder
+        Get-ArithMutation 'NumberBoundary' '1.5' | Should-BeCollection @('2.5', '0.5', '0') -IgnoreOrder
         # A string is no number: neither the literal nor the expandable string gives a mutant.
         @($script:arith | Where-Object { $_.Operator -eq 'NumberBoundary' -and $_.Line -eq 9 }).Count | Should-Be 0
     }
@@ -873,7 +873,7 @@ $t = 'text' + "$u"
         @($script:arith | Where-Object { $_.Operator -eq 'ArithmeticOperator' -and $_.Line -eq 5 } | ForEach-Object Original) |
             Should-BeCollection @('%=')
         # The iterator's NUMBERS are still NumberBoundary's: only the arithmetic would hang.
-        Get-ArithMutation 'NumberBoundary' '10' | Should-BeCollection @('9', '0')
+        Get-ArithMutation 'NumberBoundary' '10' | Should-BeCollection @('9', '0') -IgnoreOrder
     }
 
     It 'never mutates inside a loop condition, but does in the loop body' {
@@ -1016,12 +1016,11 @@ Describe 'Get-PSMutationKnownOperator' {
         Get-PSMutationKnownOperator | Should-BeCollection @(
             'BinaryOperator', 'BitwiseOperator', 'BooleanLiteral', 'CaseSensitivity', 'ComparisonOperator',
             'ConditionalBoundary', 'ConditionForcing', 'NegationRemoval', 'NumberLiteral', 'ReturnValue',
-            'StringLiteral', 'StringOperatorRemoval', 'NumberBoundary', 'ArithmeticOperator')
+            'StringLiteral', 'StringOperatorRemoval', 'NumberBoundary', 'ArithmeticOperator') -IgnoreOrder
     }
 
     It 'lists them sorted, so the error message reads predictably' {
-        # Should-BeCollection above ignores order, so it cannot make this claim. Joined and
-        # compared as a string, which is the only way to assert a sequence here.
+        # The test above ignores order, so it cannot make this claim. Joined and compared as a string.
         (Get-PSMutationKnownOperator) -join ',' | Should-Be (((Get-PSMutationKnownOperator) | Sort-Object) -join ',')
     }
 }
@@ -1062,10 +1061,8 @@ function Test-Thing {
         # something arbitrary but stable would satisfy the test above and still make ids
         # unreadable.
         #
-        # Joined to a string deliberately: Should-BeCollection compares collections WITHOUT
-        # regard to order, so `51,124,67,101` and `51,67,101,124` pass against it. Written
-        # that way this test passed against the very defect it exists to catch -- checked by
-        # running it against the pre-fix source.
+        # Joined to a string, because the order is the claim: a comparison that ignores it passes
+        # against `51,124,67,101`, the very defect this test exists to catch.
         $c = @(Get-PSMutationCandidate -Path $script:orderFixture -Operators @('BinaryOperator', 'BooleanLiteral'))
         $byId = @($c | Sort-Object Id | ForEach-Object { $_.StartOffset }) -join ','
         $ascending = @($c | ForEach-Object { $_.StartOffset } | Sort-Object) -join ','

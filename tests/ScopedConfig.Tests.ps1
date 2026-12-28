@@ -63,8 +63,7 @@ Describe 'Get-PSMutantScopedFile' {
     }
 
     It 'returns files in the config order, not the order the change listed them' {
-        # Joined and compared as a string: Should-BeCollection ignores order and has no
-        # strict switch, so it passes against the exact defect this asserts against.
+        # Order is the claim, so the files are joined and compared as a string.
         $scoped = @(Get-PSMutantScopedFile -MutateFiles @($script:base.mutate) -TestMap $script:base.tests `
                 -ChangedFiles @('src/Gamma.ps1', 'src/Alpha.ps1'))
         ($scoped -join ',') | Should-Be 'src/Alpha.ps1,src/Gamma.ps1'
