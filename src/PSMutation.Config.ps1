@@ -748,9 +748,9 @@ function Select-PSMutationScopedMutateFile {
     $wanted = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     # NO blank guard. `Join-Path $SourceRoot ''` and `... $null` both yield the source root, whose
     # sandbox path is the sandbox root -- and no mutate file is ever the sandbox root, so a blank
-    # entry adds a key that matches nothing. Measured. A guard here would be a branch whose two arms produce
-    # identical output, which is the shape this repo deletes rather than tests: its mutants
-    # survive because nothing can tell it from its own absence.
+    # entry adds a key that matches nothing. Measured. A guard here would be a branch whose two
+    # arms produce identical output, which is the shape this repo deletes rather than tests: its
+    # mutants survive because nothing can tell it from its own absence.
     foreach ($f in $ChangedFile) {
         [void]$wanted.Add((ConvertTo-PSMutationChangedPath -Path $f -SourceRoot $SourceRoot -SandboxRoot $SandboxRoot))
     }
@@ -859,12 +859,14 @@ function Get-PSMutationLineNumberFault {
 }
 
 function Test-PSMutationLineNumber {
-    # True for a whole number from 1 up. [long] as well as [int], because ConvertFrom-Json
-    # returns a JSON number as [long], and a map read from a file is an ordinary way to build one.
+    # True for a whole number from 1 up, however it is held. Text and [double] too: lines taken
+    # from a diff with a pattern are text, and '12' names line 12 as plainly as 12 does. Read as
+    # [int] here because the selection holds it as one: -as gives $null for a number beyond that, so
+    # it is refused by name rather than as a conversion error after the sandbox was built.
     [OutputType([bool])]
     [CmdletBinding()]
     param([AllowNull()] $Value)
-    return ($Value -is [int] -or $Value -is [long]) -and $Value -ge 1
+    return "$Value" -match '^[0-9]+$' -and ("$Value" -as [int]) -ge 1
 }
 
 function ConvertTo-PSMutationScopedChangedLine {

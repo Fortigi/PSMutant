@@ -1890,6 +1890,9 @@ Describe 'Test-PSMutationLineNumber' {
         @{ Name = 'one, the first line'; Value = 1 }
         @{ Name = 'a larger [int]'; Value = 250 }
         @{ Name = 'a [long]'; Value = [long]3 }
+        @{ Name = 'a digit text, as a pattern reads it from a diff'; Value = '5' }
+        @{ Name = 'a whole [double]'; Value = [double]5 }
+        @{ Name = 'the largest [int]'; Value = [long][int]::MaxValue }
     ) {
         Test-PSMutationLineNumber -Value $Value | Should-BeTrue
     }
@@ -1897,8 +1900,9 @@ Describe 'Test-PSMutationLineNumber' {
     It 'is false for <Name>' -ForEach @(
         @{ Name = 'zero'; Value = 0 }
         @{ Name = 'a negative [long]'; Value = [long]-1 }
-        @{ Name = 'a digit text'; Value = '5' }
-        @{ Name = 'a whole [double]'; Value = [double]5 }
+        @{ Name = 'a range text'; Value = '3-5' }
+        @{ Name = 'a fraction'; Value = 1.5 }
+        @{ Name = 'a number beyond [int]'; Value = [long][int]::MaxValue + 1 }
         @{ Name = 'null'; Value = $null }
     ) {
         Test-PSMutationLineNumber -Value $Value | Should-BeFalse
@@ -1922,6 +1926,12 @@ Describe 'ConvertTo-PSMutationScopedChangedLine' {
         $out[$script:sclA].Contains(3) | Should-BeTrue
         $out[$script:sclA].Contains(5) | Should-BeTrue
         $out[$script:sclA].Count | Should-Be 2
+    }
+
+    It 'reads a digit text as the number it names' {
+        # The selection compares numbers, so a line kept as text would match no candidate.
+        $out = Scoped -Mutate @($script:sclA) -Map @{ 'src/a.ps1' = @('12', 12, '3') }
+        (@($out[$script:sclA] | Sort-Object) -join ',') | Should-Be '3,12'
     }
 
     It 'leaves out a key whose file is not in the scoped mutate set' {

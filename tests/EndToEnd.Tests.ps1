@@ -518,6 +518,28 @@ Describe 'all' {
         $r.Total | Should-Be $script:clScoped.total
     }
 
+    It 'passes a break threshold when no mutant is on a named line, and keeps an accepted survivor' {
+        # Line 2 of c.ps1 is the param block and e.ps1 lost lines only. The baseline records a mutant
+        # on line 3, which this run does not evaluate and so must not call fixed.
+        $m = @($script:clFull.mutants | Where-Object { $_.File -eq 'src/c.ps1' -and $_.Line -eq 3 })[0]
+        $null -eq $m | Should-BeFalse -Because 'the baseline must name a mutant that exists'
+        [ordered]@{ schemaVersion = 1; survivors = @{ "src/c.ps1:$($m.Function):$($m.Description)" = '' } } |
+            ConvertTo-Json | Set-Content (Join-Path $script:cl 'accepted.json') -Encoding utf8
+        $cfg = Get-Content $script:clConfig -Raw | ConvertFrom-Json
+        $cfg.thresholds.break = 100
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'accepted.json'
+        $strict = Join-Path $script:cl 'c-strict.json'
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $strict -Encoding utf8
+        $r = Invoke-PSMutation -ConfigFile $strict -SourceRoot $script:cl -Quiet `
+            -ChangedFile 'src/c.ps1', 'src/e.ps1' -ChangedLine @{ 'src/c.ps1' = 2; 'src/e.ps1' = @() }
+        $r.Total | Should-Be 0
+        $r.FailureReason | Should-Be 'None'
+        $r.ExitCode | Should-Be 0
+        $doc = Get-Content (Join-Path $script:cl 'reports/r.changed.json') -Raw | ConvertFrom-Json
+        @($doc.filesWithNoCandidate).Count | Should-Be 0
+        $doc.skippedAsUnchanged | Should-BeGreaterThan 0
+    }
+
     It 'refuses -ChangedLine with -RecheckFrom, as -ChangedFile is refused' {
         { Invoke-PSMutation -ConfigFile $script:clConfig -SourceRoot $script:cl -Quiet -ChangedFile $script:clChanged `
                 -ChangedLine $script:clLines -RecheckFrom (Join-Path $script:cl 'reports/r.json') } |

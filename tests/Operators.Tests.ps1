@@ -197,6 +197,11 @@ Describe 'New-PSMutationCandidate' {
         $forced.Count | Should-BeGreaterThan 0
         $forced[0].Line | Should-Be 2
         $forced[0].EndLine | Should-Be 3
+        # An operator covers its own token, so a change on line 3 alone does not select it. The help
+        # and the README say so.
+        $and = @(Get-PSMutationCandidate -Path $p -Operators @('BinaryOperator') | Where-Object Original -eq '-and')
+        $and.Count | Should-Be 1
+        "$($and[0].Line)-$($and[0].EndLine)" | Should-Be '2-2'
     }
 
     It 'carries exactly the documented fields' {

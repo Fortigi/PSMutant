@@ -148,16 +148,23 @@ It **refines** `-ChangedFile` and never replaces it:
 - An **empty list** is allowed: the file changed and no line of it is left, as after a pure
   deletion, so it yields no mutant.
 
-A mutant is kept when **any** changed line lies between its first and its last line, inclusive, so
-the mutants of a condition that spans three lines and changed on the third are kept. The others are
+A mutant is kept when **any** changed line lies between its first and its last line, inclusive. Those
+are the lines of the code it replaces, not of the whole statement. When a condition spans three lines
+and changed on the third, `ConditionForcing`, which replaces the condition, keeps its mutants; a
+mutant of one operator or number in it is kept only when its own line changed. The others are
 taken out after numbering, so every kept mutant has the id a full run gives it. They are counted per
 file as `Unchanged` — on the `-ListOnly` result as well — and the scoped report records the lines as
 `changedLines` (config path to sorted line numbers) and the count as `skippedAsUnchanged`, which is
 excluded from `total` and from both scores as `skippedAsIgnoredCall` is. Everything `-ChangedFile`
 refuses is refused here too, `-Incremental` and `-ResumeFrom` included.
 
+When no mutant is on a line you named, as after a changed comment or a pure deletion, there is
+nothing to score and the run passes, whatever `thresholds.break` says. A mutant that is on such a
+line and that no test covers still counts against it.
+
 A declared equivalent whose mutant is on a line you did not name is not evaluated, so it is not
-called stale either. A declaration that matches no mutant at all still fails the run.
+called stale, and an accepted survivor in the `survivorBaseline` is not called fixed. A declaration
+that matches no mutant at all still fails the run.
 
 ### In CI: survivors on the pull request
 

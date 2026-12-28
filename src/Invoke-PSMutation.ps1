@@ -486,7 +486,7 @@ function Invoke-PSMutationRun {
         $baselinePath = Get-PSMutationSurvivorBaselinePath -Cfg $cfg -SourceRoot $root
         $baselineFault = $baselinePath ?
             @(Invoke-PSMutationSurvivorBaseline -BaselinePath $baselinePath -Results $results `
-                -MutateFiles @($cfg.mutate) -Equivalents $cfg.equivalents `
+                -MutateFiles @($cfg.mutate) -Equivalents $cfg.equivalents -Unexamined $ctx.Unexamined `
                 -Update:$UpdateBaseline -Quiet:$Quiet) : @()
 
         # The reason first, and the exit code derived from it, so the two cannot disagree about
@@ -494,13 +494,12 @@ function Invoke-PSMutationRun {
         # A scoped run that matched no mutable file. Computed once and read by both, so the
         # reason and the code cannot disagree about the same run.
         $emptyScope = ($null -ne $ctx.ChangedFiles) -and (@($t.Mutate).Count -eq 0)
-        if ($emptyScope) {
-            Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Muted' `
-                    -Text ("  None of the {0} changed file(s) is in mutate, so there was nothing to mutate. Passing." -f `
-                            @($ctx.ChangedFiles).Count))
-        }
-        $reason = Get-PSMutationFailureReason -Summary $summary -Thresholds $cfg.thresholds -BaselineFault $baselineFault -EmptyScope $emptyScope
-        $exit = Get-PSMutationExitCode -Summary $summary -Thresholds $cfg.thresholds -BaselineFault $baselineFault -EmptyScope $emptyScope
+        $noChangedMutant = Test-PSMutationNoChangedMutant -PerFile $ctx.PerFile
+        $verdict = @{ Summary = $summary; Thresholds = $cfg.thresholds; BaselineFault = $baselineFault; EmptyScope = $emptyScope; NoChangedMutant = $noChangedMutant }
+        $reason = Get-PSMutationFailureReason @verdict
+        $exit = Get-PSMutationExitCode @verdict
+        Write-PSMutationOutput -Quiet:$Quiet -Lines @(Get-PSMutationNothingToMutateLine -FailureReason $reason `
+                -EmptyScope $emptyScope -NoChangedMutant $noChangedMutant -ChangedCount @($ctx.ChangedFiles).Count)
         return ConvertTo-PSMutationRunResult -Summary $summary -ExitCode $exit -FailureReason $reason `
             -ChangedFiles $ctx.ChangedFiles
     }
@@ -621,15 +620,20 @@ function Invoke-PSMutation {
         allowed: the file changed and no line of it is left, as after a pure deletion, so it
         yields no mutant.
 
+        When no mutant is on a named line -- a changed comment, a pure deletion -- there is nothing
+        to score, and the run passes whatever thresholds.break says. A mutant that IS on one and
+        that no test covers still counts against it.
+
         A mutant is kept when ANY changed line lies between its first line and its last,
-        inclusive. A condition spanning three lines and changed on the third is changed code,
-        and its mutants are kept.
+        inclusive: the lines of the code it replaces, not of the whole statement. For a condition
+        spanning three lines and changed on the third, ConditionForcing keeps its mutants, because
+        it replaces the condition; a mutant of one operator in it needs that operator's own line.
 
         The removed mutants are numbered before they are removed, so every other mutant keeps the
         id a full run gives it. They are counted as `Unchanged` per file, and the scoped report
         records the lines as `changedLines` and the count as `skippedAsUnchanged`. A declared
-        equivalent whose mutant was removed this way is not called stale, because nothing looked
-        at it; a declaration that matches no mutant at all still is. Everything
+        equivalent whose mutant was removed this way is not called stale, and an accepted survivor
+        in the survivor baseline is not called fixed, because nothing looked at it; a declaration that matches no mutant at all still is. Everything
         -ChangedFile refuses -- -RecheckFrom, -ResumeFrom, -UpdateBaseline, -MergeIntoBaseline,
         -Incremental -- is refused here too, and -ListOnly previews the narrowed set.
 

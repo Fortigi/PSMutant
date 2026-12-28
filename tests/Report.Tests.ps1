@@ -661,7 +661,7 @@ Describe 'the contract a consumer actually depends on' {
                 Should-BeCollection @(
                     'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
                     'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
-                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'testFiles', 'perFile', 'skippedAsUncovered', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
                     'filesWithNoCandidate', 'filesWithoutTestMapping',
                     'staleEquivalents', 'thresholds', 'operators',
                     'sourceHashes', 'survivors', 'mutants', 'mode', 'changedFiles', 'changedLines', 'skippedAsUnchanged')
@@ -1636,6 +1636,17 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
         ($f -join ' ') | Should-MatchString 'no longer survives'
     }
 
+    It 'does not call a recorded survivor fixed when -ChangedLine left it out, and still does for one it evaluated' {
+        # Nothing looked at the first, so it was not fixed. The second was killed in the same run,
+        # and forgetting it would give the ratchet slack.
+        $both = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/a.ps1:Get-Other:+ -> -": "" }' | ConvertFrom-Json
+        $f = Get-PSMutationSurvivorBaselineFault -Baseline $both -MutateFiles $script:mutate `
+            -Results @(script:Sv -File 'src/a.ps1' -Fn 'Get-Other' -Desc '+ -> -' -Status 'Killed') `
+            -Unexamined @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-Thing'; Line = 7; Description = '-gt -> -le' })
+        @($f).Count | Should-Be 1
+        $f | Should-BeLikeString 'src/a.ps1:Get-Other:+ -> - is accepted in the baseline but no longer survives*'
+    }
+
     It 'reports a recorded survivor whose file has left the mutate list' {
         # THE GAMING VECTOR. Dropping the weak file hides its survivors rather than fixing them,
         # and the blended score goes up while less of the project is measured.
@@ -1821,6 +1832,16 @@ Describe 'the two vacuous-100% sets' {
         # belong in `mutate` or holds nothing this module can mutate.
         Get-PSMutationFileEmptiedByCoverage -PerFile $script:vac | Should-Be 'src/uncovered.ps1'
         Get-PSMutationFileWithNoCandidate -PerFile $script:vac | Should-Be 'src/nothing.ps1'
+    }
+
+    It 'does not name a file whose mutants are all on lines -ChangedLine did not name' {
+        # An operator matched it, so it belongs in `mutate`. The kept case beside it is a file no
+        # operator matched, which must still be named on the same run.
+        $rows = @(
+            [pscustomobject]@{ File = 'src/unchanged.ps1'; Produced = 0; Kept = 0; Unchanged = 1 }
+            [pscustomobject]@{ File = 'src/nothing.ps1'; Produced = 0; Kept = 0; Unchanged = 0 }
+        )
+        Get-PSMutationFileWithNoCandidate -PerFile $rows | Should-Be 'src/nothing.ps1'
     }
 
     It 'reports both on the exclusion object' {
@@ -2307,6 +2328,58 @@ Describe 'Get-PSMutationFailureReason with an empty scope' {
         $s = [pscustomobject]@{ Score = 0; Total = 0; StaleEquivalents = @('src/x.ps1:F:d -- no such mutant') }
         Get-PSMutationFailureReason -Summary $s -Thresholds $script:break50 | Should-Be 'StaleEquivalents'
         Get-PSMutationFailureReason -Summary $s -Thresholds $script:break50 -EmptyScope $true | Should-Be 'None'
+    }
+}
+
+Describe 'a -ChangedLine run whose named lines hold no mutant' {
+    BeforeAll {
+        $script:noneSummary = [pscustomobject]@{ Score = 0; Total = 0; Killed = 0; StaleEquivalents = @() }
+        $script:breakAt = [pscustomobject]@{ break = 50 }
+        function script:Tally([int]$Produced, [int]$Unchanged) {
+            [pscustomobject]@{ File = 'src/a.ps1'; Produced = $Produced; Kept = 0; Unchanged = $Unchanged }
+        }
+    }
+
+    It 'is recognised when every mutant of every file is on an unnamed line' {
+        Test-PSMutationNoChangedMutant -PerFile @((script:Tally 0 1)) | Should-BeTrue
+        Test-PSMutationNoChangedMutant -PerFile @((script:Tally 0 1), (script:Tally 0 4)) | Should-BeTrue
+    }
+
+    It 'is not claimed for <Name>' -ForEach @(
+        # Kept is 0 in every row, so an uncovered mutant on a changed line is the first case.
+        @{ Name = 'a mutant on a named line that no test covers'; Rows = @(@(1, 3)) }
+        @{ Name = 'a file no operator matched'; Rows = @(@(0, 0)) }
+        @{ Name = 'one such file beside one that was emptied'; Rows = @(@(0, 3), @(0, 0)) }
+        @{ Name = 'a run with no file in scope'; Rows = @() }
+    ) {
+        $perFile = @(foreach ($r in $Rows) { script:Tally $r[0] $r[1] })
+        Test-PSMutationNoChangedMutant -PerFile $perFile | Should-BeFalse
+    }
+
+    It 'passes a break threshold, in the reason and in the exit code' {
+        # Without the flag the same summary fails, which is what makes the pass mean something.
+        Get-PSMutationFailureReason -Summary $script:noneSummary -Thresholds $script:breakAt | Should-Be 'BelowThreshold'
+        Get-PSMutationFailureReason -Summary $script:noneSummary -Thresholds $script:breakAt -NoChangedMutant $true | Should-Be 'None'
+        Get-PSMutationExitCode -Summary $script:noneSummary -Thresholds $script:breakAt | Should-Be 1
+        Get-PSMutationExitCode -Summary $script:noneSummary -Thresholds $script:breakAt -NoChangedMutant $true | Should-Be 0
+    }
+
+    It 'still fails on a declaration that matches no mutant' {
+        # The file was enumerated, so the declaration was checked. This is where it differs from a
+        # run with no file in scope.
+        $s = [pscustomobject]@{ Score = 0; Total = 0; StaleEquivalents = @('src/a.ps1:F:d -- no such mutant') }
+        Get-PSMutationFailureReason -Summary $s -Thresholds $script:breakAt -NoChangedMutant $true | Should-Be 'StaleEquivalents'
+    }
+
+    It 'says why it passed, and says nothing on a run that failed or that had mutants' {
+        $line = Get-PSMutationNothingToMutateLine -FailureReason 'None' -EmptyScope $false -NoChangedMutant $true -ChangedCount 2
+        $line.Text | Should-Be '  No mutant is on a line -ChangedLine named, so there was nothing to mutate. Passing.'
+        $line.Role | Should-Be 'Muted'
+        $line = Get-PSMutationNothingToMutateLine -FailureReason 'None' -EmptyScope $true -NoChangedMutant $false -ChangedCount 2
+        $line.Text | Should-Be '  None of the 2 changed file(s) is in mutate, so there was nothing to mutate. Passing.'
+        $line.Role | Should-Be 'Muted'
+        Should-BeNull -Actual (Get-PSMutationNothingToMutateLine -FailureReason 'None' -EmptyScope $false -NoChangedMutant $false -ChangedCount 2)
+        Should-BeNull -Actual (Get-PSMutationNothingToMutateLine -FailureReason 'StaleEquivalents' -EmptyScope $false -NoChangedMutant $true -ChangedCount 2)
     }
 }
 

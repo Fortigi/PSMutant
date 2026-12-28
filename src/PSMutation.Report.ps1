@@ -271,6 +271,8 @@ function Invoke-PSMutationSurvivorBaseline {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         $Equivalents,
+        # The mutants a -ChangedLine run took out without evaluating them, as result rows.
+        [AllowEmptyCollection()] [object[]]$Unexamined = @(),
         [switch]$Update,
         [switch]$Quiet
     )
@@ -299,7 +301,7 @@ function Invoke-PSMutationSurvivorBaseline {
         ((Get-Content -LiteralPath $BaselinePath -Raw -ErrorAction Stop | ConvertFrom-Json).survivors) :
         ([pscustomobject]@{})
     $faults = @(Get-PSMutationSurvivorBaselineFault -Results $Results -Baseline $prior `
-            -MutateFiles $MutateFiles -Equivalents $Equivalents)
+            -MutateFiles $MutateFiles -Equivalents $Equivalents -Unexamined $Unexamined)
     foreach ($f in $faults) {
         # NOT passed -Quiet: that switch silences the progress log, and a finding is not log. In
         # CI this is the only place the mutants a reader must act on ever appear.
@@ -321,7 +323,9 @@ function Get-PSMutationSurvivorBaselineFault {
         $Baseline,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         # The equivalence declarations, so an entry that is BOTH can be refused.
-        $Equivalents
+        $Equivalents,
+        # Mutants that exist but were not evaluated, as result rows: the ones -ChangedLine took out.
+        [AllowEmptyCollection()] [object[]]$Unexamined = @()
     )
     # A SET, NOT A RATIO, and that is the whole design decision. A per-file SCORE cannot be
     # ratcheted honestly because its denominator moves with the source: measured against a file
@@ -361,6 +365,10 @@ function Get-PSMutationSurvivorBaselineFault {
             $faults.Add("NEW survivor not in the baseline: $key. Kill it, or record it as accepted debt with -UpdateBaseline.")
         }
     }
+    # A mutant on a line -ChangedLine did not name was not evaluated, so its entry is not evidence
+    # that somebody killed it. Without this, a run over one changed line reports every accepted
+    # survivor in the rest of the file as fixed.
+    $seen.UnionWith([string[]]@(Get-PSMutationEquivalentKeyList -Rows $Unexamined))
     $declared = Get-PSMutationDeclaredEquivalent -Equivalents $Equivalents
     foreach ($key in $accepted) {
         # No split LIMIT: taking element [0] makes the limit inert, so a literal there is a
@@ -471,7 +479,9 @@ function Get-PSMutationFailureReason {
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Summary, $Thresholds, [AllowEmptyCollection()] [string[]]$BaselineFault = @(),
         # True when a -ChangedFile run intersected `mutate` and found nothing in it.
-        [bool]$EmptyScope = $false)
+        [bool]$EmptyScope = $false,
+        # True when -ChangedLine left no mutant: see Test-PSMutationNoChangedMutant.
+        [bool]$NoChangedMutant = $false)
     # Filter before counting: @($null).Count is 1, not 0, so a summary that carries
     # no stale list at all would otherwise fail every run.
     # FIRST, because every rule below it is about a measurement, and this run made none. A pull
@@ -490,6 +500,10 @@ function Get-PSMutationFailureReason {
     # run that grew a new survivor sends the reader to argue about the number instead of reading
     # the mutant it grew.
     if (@($BaselineFault | Where-Object { $_ }).Count -gt 0) { return 'SurvivorBaseline' }
+    # LAST, and after the stale check rather than beside EmptyScope: 0 of 0 is not a score to hold
+    # against a threshold, but the run did enumerate the file, so a declaration that matches no
+    # mutant in it is still a real finding.
+    if ($NoChangedMutant) { return 'None' }
     if ($null -ne $Thresholds.break -and $Summary.Score -lt $Thresholds.break) { return 'BelowThreshold' }
     return 'None'
 }
@@ -505,10 +519,55 @@ function Get-PSMutationExitCode {
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Summary, $Thresholds, [AllowEmptyCollection()] [string[]]$BaselineFault = @(),
         # True when a -ChangedFile run intersected `mutate` and found nothing in it.
-        [bool]$EmptyScope = $false)
+        [bool]$EmptyScope = $false,
+        # True when -ChangedLine left no mutant: see Test-PSMutationNoChangedMutant.
+        [bool]$NoChangedMutant = $false)
     if ((Get-PSMutationFailureReason -Summary $Summary -Thresholds $Thresholds -BaselineFault $BaselineFault `
-                -EmptyScope $EmptyScope) -eq 'None') { return 0 }
+                -EmptyScope $EmptyScope -NoChangedMutant $NoChangedMutant) -eq 'None') { return 0 }
     return 1
+}
+
+function Test-PSMutationNoChangedMutant {
+    <#
+    .SYNOPSIS
+        True when every file of the run has mutants and -ChangedLine named the line of none. Pure.
+    .DESCRIPTION
+        The changed lines hold a comment, or the change only deleted lines. The run then scores 0 of
+        0, which fails any break threshold although the change has nothing a test could miss.
+
+        EVERY file, not any: a file mutated whole that produced nothing keeps its finding. And
+        Produced, not Kept: a mutant on a changed line that no test covers is changed code with
+        nothing behind it, which must go on failing.
+    #>
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$PerFile)
+    $emptied = @($PerFile | Where-Object { $_.Produced -eq 0 -and $_.Unchanged -gt 0 })
+    return $emptied.Count -gt 0 -and $emptied.Count -eq $PerFile.Count
+}
+
+function Get-PSMutationNothingToMutateLine {
+    <#
+    .SYNOPSIS
+        The notice a passing run that mutated nothing prints, or nothing for any other run.
+    #>
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$FailureReason,
+        [Parameter(Mandatory)] [bool]$EmptyScope,
+        [Parameter(Mandatory)] [bool]$NoChangedMutant,
+        [Parameter(Mandatory)] [int]$ChangedCount
+    )
+    # It says "Passing", so it is said only when the run does: a stale declaration still fails a
+    # run whose changed lines hold no mutant.
+    if ($FailureReason -ne 'None') { return }
+    if ($EmptyScope) {
+        return New-PSMutationLine -Role 'Muted' -Text ("  None of the {0} changed file(s) is in mutate, so there was nothing to mutate. Passing." -f $ChangedCount)
+    }
+    if ($NoChangedMutant) {
+        return New-PSMutationLine -Role 'Muted' -Text '  No mutant is on a line -ChangedLine named, so there was nothing to mutate. Passing.'
+    }
 }
 
 function Get-PSMutationCoverageExclusion {
@@ -655,6 +714,9 @@ function Get-PSMutationFileWithNoCandidate {
 
         Both look identical in a score -- the file is still listed, still hashed into the report,
         and contributes 0 of 0 -- which is why they are named apart rather than counted together.
+
+        Not a file whose mutants are all on lines -ChangedLine did not name. An operator matched it,
+        and calling it the wrong file for `mutate` would send the reader to edit a correct config.
     #>
     # BOTH types, and the second is the price of the comma-wrap: `, $x` is statically an
     # Object[] wrapper that PowerShell unrolls on return, so PSUseOutputTypeCorrectly
@@ -667,7 +729,7 @@ function Get-PSMutationFileWithNoCandidate {
     # publish this: the result object promises an array so a consumer can iterate it without
     # first telling "none" from "the module stopped reporting it". `.Count -eq 0` cannot catch
     # the difference -- $null.Count is 0 too -- which is why it shipped.
-    $files = [string[]]@($PerFile | Where-Object { $_.Produced -eq 0 } | ForEach-Object { $_.File })
+    $files = [string[]]@($PerFile | Where-Object { $_.Produced -eq 0 -and -not $_.Unchanged } | ForEach-Object { $_.File })
     return , $files
 }
 
