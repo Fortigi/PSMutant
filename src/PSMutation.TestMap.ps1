@@ -62,7 +62,7 @@ function Invoke-PSMutationRecorder {
         # A value as a short text that is equal for equal values in two processes. The names that
         # differ in every run are taken out: this sandbox, the TestDrive, a GUID. The lines are sorted,
         # because a hashtable gives its keys in another order in another process. A value that cannot be
-        # read is equal to nothing.
+        # read is equal to nothing. An object of a class is written out as far as one inside it, for speed.
         # A module says no more than which one it is, and takes most of a second to write out.
         $Value = @(foreach ($v in $Value) { $v -is [System.Management.Automation.PSModuleInfo] ? $v.Path : (, $v) })
         try { $text = [System.Management.Automation.PSSerializer]::Serialize($Value, 2) }
@@ -70,7 +70,7 @@ function Invoke-PSMutationRecorder {
         foreach ($own in $global:PSMutantRecorder.Root, $global:PSMutantRecorder.Drive) { if ($own) { $text = $text.Replace($own, '') } }
         $lines = ($text -replace '[0-9a-fA-F]{8}-?([0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}|RefId="\d+"').Split("`n")
         [array]::Sort($lines, [System.StringComparer]::Ordinal)
-        return [System.BitConverter]::ToString($global:PSMutantRecorder.Hash.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($lines -join "`n")))
+        return [System.BitConverter]::ToString($global:PSMutantRecorder.Hash.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]::Join("`n", $lines))))
     }
     function Get-PSMutantRecorderFile {
         foreach ($f in [System.IO.DirectoryInfo]::new($global:PSMutantRecorder.Root).EnumerateFiles('*', 'AllDirectories')) { $f }
@@ -96,7 +96,7 @@ function Invoke-PSMutationRecorder {
             $psmFound[$psmName] = $psmVariables[0]
             $psmState[$psmName] = Get-PSMutantRecorderPrint -Value @(foreach ($psmV in $psmVariables) { , $psmV.Value })
         }
-        $psmState['<files>'] = Get-PSMutantRecorderPrint -Value (@(foreach ($psmF in Get-PSMutantRecorderFile) { "$($psmF.FullName) $($psmF.Length)" }) -join "`n")
+        $psmState['<files>'] = Get-PSMutantRecorderPrint -Value @(foreach ($psmF in Get-PSMutantRecorderFile) { "$($psmF.FullName) $($psmF.Length)" })
         $psmState['<location>'] = Get-PSMutantRecorderPrint -Value "$PWD"
         return @{ State = $psmState; Found = $psmFound }
     }
@@ -146,7 +146,7 @@ function Invoke-PSMutationRecorder {
             $psmX = $global:PSMutantRecorder
             $psmX.Open.Hit = Get-PSMutantRecorderHit
             # A table that holds something, so that a test that found nothing still asks for the script's.
-            $psmX.Open.End = (Get-PSMutantRecorderState -psmBefore ($psmX.Found + @{ '<left>' = $true })).State
+            $psmX.Open.End = (Get-PSMutantRecorderState -psmBefore ($psmX.Found + @{ '<left>' = '' })).State
             $psmX.Record.Add($psmX.Open)
             $null = Get-PSMutantRecorderHit
         }
@@ -178,7 +178,7 @@ function Invoke-PSMutationRecorder {
         $global:PSMutantRecorder.Point | Remove-PSBreakpoint
         Remove-Variable -Name PSMutantRecorder -Scope Global
     }
-    return [System.Management.Automation.PSSerializer]::Serialize([pscustomobject]@{ Command = $psmCommand; Run = @($psmRun) }, 8)
+    return [System.Management.Automation.PSSerializer]::Serialize([pscustomobject]@{ Command = $psmCommand; Run = @($psmRun) }, [int]::MaxValue)
 }
 
 # Recording a suite costs it whole once, slowed by the breakpoints, and each test that reaches a mutant
@@ -220,7 +220,7 @@ function Get-PSMutationMappedSuite {
                 Candidate = [System.Collections.Generic.List[object]]::new()
                 # Filled in as it is recorded.
                 Whole = $null; Alone = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal); Fault = ''
-                CandidateCommand = $null; FirstFunction = 0 }
+                CandidateCommand = $null; FirstFunction = $null }
         }
         $groups[$key].Candidate.Add($c)
     }
@@ -333,12 +333,11 @@ function Get-PSMutationCandidateCommand {
     $file = @{}
     $out = @{}
     foreach ($c in $Candidate) {
-        if (-not $file.ContainsKey($c.File)) {
-            $own = $byFile[(ConvertFrom-PSMutationSandboxPath -Path $c.File -SandboxRoot $SandboxRoot)]
-            $file[$c.File] = @{
-                Line = $own ? (Get-PSMutationLineCommand -Command $own.ToArray()) : @{}
-                Range = Get-PSMutationParamAttributeRange -Path $c.File
-            }
+        $own = $byFile[(ConvertFrom-PSMutationSandboxPath -Path $c.File -SandboxRoot $SandboxRoot)]
+        # Once for each file.
+        $file[$c.File] ??= @{
+            Line = $own ? (Get-PSMutationLineCommand -Command $own.ToArray()) : @{}
+            Range = Get-PSMutationParamAttributeRange -Path $c.File
         }
         $lines = Get-PSMutationDecidingLine -Candidate $c -AttributeRanges $file[$c.File].Range
         $out[$c] = [int[]]@(foreach ($l in $lines) { foreach ($k in $file[$c.File].Line[$l]) { $k.Index } })
@@ -384,7 +383,7 @@ function Get-PSMutationAloneWork {
     foreach ($g in @($Test | Group-Object -Property { $_.File -join "`n" } -CaseSensitive)) {
         for ($i = 0; $i -lt $g.Count; $i += $script:PSMutationAloneBatch) {
             $argument = $Suite.Argument.Clone()
-            $argument.psmTests = $g.Group[0].File
+            $argument.psmTests = [string[]]@($g.Group.File | Select-Object -Unique)
             $argument.psmCommand = $Command
             $argument.psmAlone = [string[]]@(foreach ($t in $g.Group | Select-Object -Skip $i -First $script:PSMutationAloneBatch) { $t.Name })
             [pscustomobject]@{ Suite = $Suite; Argument = $argument }
@@ -406,7 +405,7 @@ function Add-PSMutationSuiteUse {
         $own = @{}
         foreach ($f in Get-PSMutationBaselineTestFile -Path $s.Tests) {
             $label = ConvertFrom-PSMutationSandboxPath -Path $f -SandboxRoot $SandboxRoot
-            if (-not $test.ContainsKey($label)) { $test[$label] = Get-PSMutationFileRead -Path $f -Test }
+            $test[$label] ??= Get-PSMutationFileRead -Path $f -Test
             $own[$label] = $test[$label]
         }
         $use = Get-PSMutationStateUse -Source $source -Test $own
@@ -433,9 +432,11 @@ function Complete-PSMutationRecorderJob {
         foreach ($r in $got.Data.Run) { $suite.Alone[$r.Name] = $r }
         return
     }
-    $suite.Fault = $got.Data ? "$(Get-PSMutationWholeRunFault -Run $got.Data.Run[0])" : $got.Fault
+    # A job that runs the files whole gives one run.
+    $run, $null = $got.Data.Run
+    $suite.Fault = $run ? "$(Get-PSMutationWholeRunFault -Run $run)" : $got.Fault
     if ($suite.Fault) { return }
-    $suite.Whole = $got.Data.Run[0]
+    $suite.Whole = $run
     $suite.CandidateCommand = Get-PSMutationCandidateCommand -Candidate $suite.Candidate -Command $got.Data.Command -SandboxRoot $Schedule.SandboxRoot
     $suite.FirstFunction = $got.Data.Command.Count
     $tests = @(Get-PSMutationAloneTest -Suite $suite -Run $suite.Whole -CandidateCommand $suite.CandidateCommand)

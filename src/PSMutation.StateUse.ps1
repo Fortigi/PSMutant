@@ -33,9 +33,8 @@ function Get-PSMutationAssignedVariable {
     param([Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Target)
     if ($Target -is [System.Management.Automation.Language.VariableExpressionAst]) { return $Target }
     if ($Target -is [System.Management.Automation.Language.AttributedExpressionAst]) { return Get-PSMutationAssignedVariable -Target $Target.Child }
-    if ($Target -is [System.Management.Automation.Language.ArrayLiteralAst]) {
-        foreach ($e in $Target.Elements) { Get-PSMutationAssignedVariable -Target $e }
-    }
+    # Only a list has elements.
+    foreach ($e in $Target.Elements) { Get-PSMutationAssignedVariable -Target $e }
 }
 
 function Get-PSMutationVariableWrite {
@@ -156,7 +155,7 @@ function Get-PSMutationFileRead {
         # Once per body, because it is asked about for every variable in it. The kind too: a file and
         # its first function can start at the same offset.
         $key = "$($owner.Kind):$($owner.Body.Extent.StartOffset)"
-        if (-not $writes.ContainsKey($key)) { $writes[$key] = @(Get-PSMutationVariableWrite -Body $owner.Body) }
+        $writes[$key] ??= @(Get-PSMutationVariableWrite -Body $owner.Body)
         if (Test-PSMutationOutsideRead -Variable $v -Write $writes[$key]) {
             [pscustomobject]@{ Kind = $owner.Kind; Name = $owner.Name; State = $name }
         }

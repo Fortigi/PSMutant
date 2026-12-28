@@ -595,7 +595,7 @@ other test only means that the whole files run.
 
 - **What it does not see:** state that no variable, environment variable or file of the sandbox shows, left
   by a test that never reaches the mutated line. A value in a static property of a .NET class is one, and
-  so is a server or a file outside the sandbox. A mutant can then be counted as killed while the whole
+  so is a server, a file outside the sandbox, or a value more than two objects deep in a variable. A mutant can then be counted as killed while the whole
   files let it survive, and the score is too high.
 - **What it does about that:** one in twenty of these quick kills also runs the whole files. When they
   do not kill the mutant, PSMutant says so, stops trying tests first for those test files, and runs the

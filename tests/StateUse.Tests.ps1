@@ -24,6 +24,8 @@ Describe 'what a function reads from outside itself' {
         @{ Why = 'counts a read before the assignment'; Body = '$x; $x = 1'; Expected = 'Function F x' }
         @{ Why = 'counts a read in the assignment itself'; Body = '$x = $x'; Expected = 'Function F x' }
         @{ Why = 'counts a read after a block that may not have run'; Body = 'if ($true) { $x = 1; $x }; $x'; Expected = 'Function F x' }
+        @{ Why = 'does not count what it assigned before in the same inner block'; Body = 'if ($true) { $x = 1; $x }'; Expected = '' }
+        @{ Why = 'leaves an assignment in a condition out'; Body = 'if ($x = 1) { $x }'; Expected = 'Function F x' }
         @{ Why = 'does not take an assignment in a condition for one that always runs'; Body = 'if ($x = 1) { 2 }; $x'; Expected = 'Function F x' }
         @{ Why = 'knows += reads first'; Body = '$x += 1'; Expected = 'Function F x' }
         @{ Why = 'knows a member assignment changes what was there'; Body = '$x.Y = 1'; Expected = 'Function F x' }
@@ -42,6 +44,18 @@ Describe 'what a function reads from outside itself' {
         Reads 'function F($p) { $p; $q }' | Should-Be 'Function F q'
     }
 
+    It 'does not take the parameter of an inner function for a variable of the outer one' {
+        Reads 'function F { function G($p) { 1 }; $p }' | Should-Be 'Function F p'
+    }
+
+    It 'answers with a boolean for each kind of use' {
+        $uses = { $null; $x; $y }.Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)
+        $write = @([pscustomobject]@{ Name = 'x'; Start = 0; End = [int]::MaxValue })
+        Test-PSMutationOutsideRead -Variable $uses[0] -Write $write | Should-BeFalse
+        Test-PSMutationOutsideRead -Variable $uses[1] -Write $write | Should-BeFalse
+        Test-PSMutationOutsideRead -Variable $uses[2] -Write $write | Should-BeTrue
+    }
+
     It 'does not take a write in one function for one in the next' {
         Reads 'function F { $x = 1 }; function G { $x }' | Should-Be 'Function G x'
     }
@@ -55,6 +69,7 @@ Describe 'who reads it, outside a function' {
     It '<Why>' -ForEach @(
         @{ Why = 'any test, for the loose code of a source file'; Test = $false; Code = '$loose'; Expected = 'Always  loose' }
         @{ Why = 'any test, for a method of a class'; Test = $false; Code = 'class C { [int] M() { return $script:n } }'; Expected = 'Always  n' }
+        @{ Why = 'any test, for a class in a test file'; Test = $true; Code = 'class C { [int] M() { return $script:n } }'; Expected = 'Always  n' }
         @{ Why = 'the test, by the line of its It'; Test = $true; Code = "Describe 'd' {`n It 'a' { `$x }`n}"; Expected = 'Test 2 x' }
         @{ Why = 'the outer test, for one inside it'; Test = $true; Code = "It 'a' {`n It 'b' { `$x }`n}"; Expected = 'Test 1 x' }
         @{ Why = 'nobody, for setup'; Test = $true; Code = 'BeforeAll { $x }; Describe d { BeforeEach { $y }; Context c { $z } }'; Expected = '' }
@@ -115,6 +130,10 @@ Describe 'Get-PSMutationRecordHook' {
         @{ Why = 'leaves a test whose body is a variable alone'; Text = "`$b = { 3 }`nIt 'a' `$b"; Expected = '3' }
     ) {
         Recorded $Text | Should-Be $Expected
+    }
+
+    It 'puts the calls in the body, not in another script block of the same test' {
+        Get-PSMutationRecordHook -Text 'It { 5 } { 1 }' -Label 'l' | Should-BeLikeString 'It { 5 } { & $global:*'
     }
 
     It 'moves no line, and changes nothing in a file without a test' {

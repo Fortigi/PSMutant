@@ -69,7 +69,7 @@ Describe 'whether a test is trusted' {
         }
     }
     It 'is when it finds and runs the same alone' {
-        Why @((Rec 't:1'), (Rec 't:2' @{ 1 = 2 } @{ x = 'v' })) @(Rec 't:2' @{ 1 = 2 } @{ x = 'v' }) | Should-Be ''
+        Why @((Rec 't:1'), (Rec 't:2' @{ 1 = 2; 3 = 4 } @{ x = 'v' })) @(Rec 't:2' @{ 3 = 4; 1 = 2 } @{ x = 'v' }) | Should-Be ''
     }
     It 'is not when <Why>' -ForEach @(
         @{ Why = 'it fails alone'; Result = 'Failed'; Hit = @{ 1 = 2 }; Start = @{ x = 'v' }; Expected = 'fails alone' }
@@ -92,6 +92,11 @@ Describe 'whether a test is trusted' {
         # Put right again in between, which under a mutant may not happen.
         $changes = Rec 't:1' @{} @{ x = 'v' } @{ x = 'w' }
         Why @($changes, (Rec 't:2' @{} @{ x = 'v' })) @(Rec 't:2' @{} @{ x = 'v' }) | Should-Be 'an earlier test changes x'
+        $byCase = Rec 't:1' @{} @{ x = 'v' } @{ x = 'V' }
+        Why @($byCase, (Rec 't:2' @{} @{ x = 'v' })) @(Rec 't:2' @{} @{ x = 'v' }) | Should-Be 'an earlier test changes x'
+    }
+    It 'is when setup, and not an earlier test, gave the value it finds' {
+        Why @((Rec 't:1' @{} @{ x = 'old' }), (Rec 't:2' @{} @{ x = 'v' })) @(Rec 't:2' @{} @{ x = 'v' }) | Should-Be ''
     }
     It 'is when an earlier test only set the value it finds, or changed another one' {
         $sets = Rec 't:1' @{} @{ x = 'old'; y = '1' } @{ x = 'v'; y = '2' }
@@ -120,6 +125,14 @@ Describe 'whether a test is trusted' {
     ) {
         Why @((Rec $Earlier -Setup $Setup), (Rec 't:2' -Setup $Own)) @(Rec 't:2' -Setup @{ 5 = 1 }) | Should-Be $Expected
     }
+    It 'knows the first time that setup ran it' {
+        $place = Get-PSMutationSetupPlace -Record @((Rec 't:1' -Setup @{ 5 = 1 }), (Rec 't:2'), (Rec 't:3' -Setup @{ 5 = 1 }))
+        $place['t'][5] | Should-Be 0
+        $here = Rec 't:2' -Setup @{ 5 = 1 }
+        foreach ($c in @{ Place = 1; Differs = $false }, @{ Place = -1; Differs = $true }) {
+            Test-PSMutationSetupDifference -There ([pscustomobject]@{ Key = 't:2'; Place = $c.Place }) -Here $here -SetupPlace $place | Should-Be $c.Differs
+        }
+    }
     It 'is not when the setup that ran it came later' {
         $tests = @((Test 'd.a' 't:1'), (Test 'd.b' 't:2'))
         $got = Get-PSMutationSuiteSelection -Run (Run $tests @((Rec 't:1'), (Rec 't:2' -Setup @{ 5 = 1 }))) -Alone @{ 'd.a' = (Run @() @(Rec 't:1' -Setup @{ 5 = 1 })) } `
@@ -138,11 +151,13 @@ Describe 'whether a test is trusted' {
 
 Describe 'which commands a test reaches' {
     It 'is what ran in it, before it and after it, in both runs' {
-        $whole = Run @((Test 'd.a' 't:1'), (Test 'd.b' 't:2')) @((Rec 't:1' @{ 1 = 1 } -Setup @{ 2 = 1 }), (Rec 't:2' @{ 3 = 1 } -Setup @{ 4 = 1 })) -Tail @{ 5 = 1 }
+        $whole = Run @((Test 'd.a' 't:1'), (Test 'd.b' 't:2'), (Test 'd.c' 't:3')) `
+            @((Rec 't:1' @{ 1 = 1 } -Setup @{ 2 = 1 }), (Rec 't:2' @{ 3 = 1 } -Setup @{ 4 = 1 }), (Rec 't:3' -Setup @{ 8 = 1 })) -Tail @{ 5 = 1 }
         $alone = @{ 'd.b' = (Run @() @(Rec 't:2' @{ 6 = 1 } -Setup @{ 7 = 1 }) -Left @('f') -Seconds 3) }
         $got = @(Get-PSMutationSuiteSelection -Run $whole -Alone $alone -Reader @{ Use = @{ Test = @{}; Function = @{}; Always = @() }; Function = @(); FirstFunction = 100 })
         ($got[0].Reach | Sort-Object) -join ',' | Should-Be '1,2,4'
-        ($got[1].Reach | Sort-Object) -join ',' | Should-Be '3,4,5,6,7'
+        ($got[1].Reach | Sort-Object) -join ',' | Should-Be '3,4,6,7,8'
+        ($got[2].Reach | Sort-Object) -join ',' | Should-Be '5,8'
         "$($got[1].Leaves) $($got[1].AloneSeconds) $($got[1].Seconds) $($got[1].File)" | Should-Be 'True 3 1 t'
     }
 }

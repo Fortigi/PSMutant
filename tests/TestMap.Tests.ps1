@@ -14,8 +14,8 @@ Describe 'Invoke-PSMutationRecorder' {
         $script:root = New-Dir
         [void](New-Item -ItemType Directory -Path (Join-Path $script:root 'src'), (Join-Path $script:root 'tests [x]'))
         @'
-class Unreadable : System.Collections.IEnumerable { [System.Collections.IEnumerator] GetEnumerator() { throw 'no' } }
 $script:loaded = 1
+class Unreadable : System.Collections.IEnumerable { [System.Collections.IEnumerator] GetEnumerator() { throw 'no' } }; class Box { $In; Box($v) { $this.In = $v } }
 function Get-Double {
     param($n)
     return $n * 2
@@ -33,6 +33,7 @@ BeforeAll {
     Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'src/v.psm1')
     $script:drive = "$TestDrive/a"
     $script:own = "$PSScriptRoot [$([guid]::NewGuid())]"
+    $script:deep, $script:deeper = & (Get-Module v) { [Box]::new([Box]::new(1)); [Box]::new([Box]::new([Box]::new(1))) }
     $script:table = @{ one = 1; two = 2; three = 3 }
     $script:own_module = Get-Module v
     $script:module_path = "$((Get-Module v).Path)"
@@ -47,7 +48,7 @@ Describe 'd' {
     It 'leaves things' {
         $script:late = 'x'
         [System.IO.File]::WriteAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'left.txt'), 'x')
-        $env:PSMUT_RECORDER_FIXTURE = 'left'; $global:PSMutRecorderFixture = 'left'
+        $env:PSMUT_RECORDER_FIXTURE = 'left'; $env:PSMUT_RECORDER_CASE = 'CASE'; $script:deep.In.In = 2; $script:deeper.In.In.In = 2; $global:PSMutRecorderFixture = 'left'
         1 | Should -Be 1
     }
     It 'after it' { 1 | Should -Be 1 }
@@ -60,15 +61,18 @@ Describe 'd' {
         # Short names a test can use as well. The fixture sets none of them.
         $script:ordinary = 'x', 'm', 'v', 'i', 'key', 'state', 'found', 'before', 'variables', 'modules', 'setup', 'start', 'hit', 'times', 'value'
         $script:argument = @{ psmRoot = $script:root; psmTests = @($script:label); psmSource = @('src/v.psm1')
-            psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path') + $script:ordinary
-            psmGlobal = @('psmutrecorderfixture', 'lastexitcode'); psmFunction = @('Get-Double', 'Get-Never') }
+            psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper') + $script:ordinary
+            psmGlobal = @('psmutrecorderfixture', 'lastexitcode'); psmFunction = @('Get-Never', 'Get-Double') }
         function script:Clear-Left {
             Remove-Item (Join-Path $script:root 'left.txt') -ErrorAction Ignore
-            [System.Environment]::SetEnvironmentVariable('PSMUT_RECORDER_FIXTURE', $null)
+            foreach ($e in 'PSMUT_RECORDER_FIXTURE', 'PSMUT_RECORDER_CASE') { [System.Environment]::SetEnvironmentVariable($e, $null) }
             Remove-Variable -Name PSMutRecorderFixture -Scope Global -ErrorAction Ignore
         }
         function script:Record { param([hashtable]$Extra = @{})
+            # An error in the recorder has to be seen: CI runs under Stop as well.
+            $ErrorActionPreference = 'Stop'
             Clear-Left
+            [System.Environment]::SetEnvironmentVariable('PSMUT_RECORDER_CASE', 'case')
             $was = @(Get-PSBreakpoint).Count
             $global:LASTEXITCODE = 7
             $got = [System.Management.Automation.PSSerializer]::Deserialize((Invoke-PSMutationRecorder @script:argument @Extra))
@@ -77,8 +81,8 @@ Describe 'd' {
         }
         $script:whole = Record
         $script:run = $script:whole.Run[0]
-        $script:alone = Record @{ psmCommand = $script:whole.Command; psmAlone = @('d.reads the cache', 'd.fills [the] cache', 'd.leaves things') }
-        # Command -> its index, by the line it starts on. Line 2 is the module's own code.
+        $script:alone = Record @{ psmCommand = @($script:whole.Command | Select-Object -SkipLast 1); psmAlone = @('d.reads the cache', 'd.fills [the] cache', 'd.leaves things') }
+        # Command -> its index, by the line it starts on. Line 1 is the module's own code.
         $script:at = @{}
         for ($i = 0; $i -lt $script:whole.Command.Count; $i++) { $script:at[[int]$script:whole.Command[$i].StartLine] = $i }
         function script:Entry { param([string]$Line) , @($script:run.Record | Where-Object { $_.Key -eq "$($script:label):$Line" }) }
@@ -96,7 +100,7 @@ Describe 'd' {
     It 'names every test that ran, with its line, and none that did not' {
         "$($script:run.Result) $($script:run.Name)" | Should-Be 'Passed '
         @($script:run.Test | ForEach-Object { "$($_.Path)@$($_.Key.Split(':')[1])" } | Sort-Object) -join '|' |
-            Should-Be 'd.after it@22|d.case <n>@14|d.case <n>@14|d.fills [the] cache@13|d.leaves things@16|d.reads the cache@15'
+            Should-Be 'd.after it@23|d.case <n>@15|d.case <n>@15|d.fills [the] cache@14|d.leaves things@17|d.reads the cache@16'
         @($script:run.Test | Where-Object { $_.Key -notlike 'tests ?x]/v.Tests.ps1:*' }).Count | Should-Be 0
         @($script:run.Test | Where-Object { $_.Seconds -le 0 }).Count | Should-Be 0
         $script:run.Seconds | Should-BeGreaterThan 0
@@ -106,29 +110,29 @@ Describe 'd' {
     It 'counts what each test ran, and apart from it what ran before' {
         # The first call fills the cache, through Get-Double; the second only reads it.
         $double = $script:at[5]; $called = $script:whole.Command.Count
-        $first = (Entry 13)[0]
-        "$($first.Hit[$double]) $($first.Hit[$script:at[9]]) $($first.Hit[$script:at[11]]) $($first.Hit[$called])" | Should-Be '1 1 1 1'
+        $first = (Entry 14)[0]
+        "$($first.Hit[$double]) $($first.Hit[$script:at[9]]) $($first.Hit[$script:at[11]]) $($first.Hit[$called + 1])" | Should-Be '1 1 1 1'
         # The BeforeAll once and the BeforeEach once.
-        "$($first.Setup[$double]) $($first.Setup[$script:at[2]])" | Should-Be '2 1'
-        $second = (Entry 15)[0]
+        "$($first.Setup[$double]) $($first.Setup[$script:at[1]])" | Should-Be '2 1'
+        $second = (Entry 16)[0]
         $second.Hit.ContainsKey($script:at[9]) | Should-BeFalse
         $second.Hit[$script:at[11]] | Should-Be 1
         $second.Setup[$double] | Should-Be 1
-        $second.Setup.ContainsKey($script:at[2]) | Should-BeFalse
+        $second.Setup.ContainsKey($script:at[1]) | Should-BeFalse
         # A function nobody called counts nothing, and the AfterAll is in what is left over.
-        @($script:run.Record | Where-Object { $_.Hit.ContainsKey($called + 1) }).Count | Should-Be 0
+        @($script:run.Record | Where-Object { $_.Hit.ContainsKey($called) }).Count | Should-Be 0
         $script:run.Tail[$double] | Should-Be 1
-        (Entry 14).Count | Should-Be 2
+        (Entry 15).Count | Should-Be 2
     }
 
     It 'reads what a test finds, in the test file and in the module under test' {
-        $first = (Entry 13)[0]
+        $first = (Entry 14)[0]
         # Nothing has set the cache yet, which is a value of its own in the module.
         $first.Start['cache'] | Should-NotBe $first.End['cache']
-        (Entry 15)[0].Start['cache'] | Should-Be $first.End['cache']
+        (Entry 16)[0].Start['cache'] | Should-Be $first.End['cache']
         $first.Start.ContainsKey('nowhere') | Should-BeFalse
         # The data of a case, which is the test's own.
-        $cases = Entry 14
+        $cases = Entry 15
         $cases[0].Start['n'] | Should-NotBe $cases[1].Start['n']
     }
 
@@ -141,30 +145,36 @@ Describe 'd' {
 
     It 'takes a module for its path' {
         # Written out as an object, one module costs most of a second for every test.
-        $first = (Entry 13)[0]
+        $first = (Entry 14)[0]
         $first.Start['module_path'] | Should-NotBeNull
         $first.Start['own_module'] | Should-Be $first.Start['module_path']
     }
 
+    It 'looks into an object as far as one object in another' {
+        $entry = (Entry 17)[0]
+        # A value further down is not compared: writing out everything takes too long for each test.
+        "$($entry.Start['deep'] -ceq $entry.End['deep']) $($entry.Start['deeper'] -ceq $entry.End['deeper'])" | Should-Be 'False True'
+    }
+
     It 'sees what a test leaves in its file, and not its locals' {
-        (Entry 15)[0].End.ContainsKey('late') | Should-BeFalse
-        (Entry 16)[0].Start.ContainsKey('late') | Should-BeFalse
-        (Entry 16)[0].End.ContainsKey('late') | Should-BeTrue
-        (Entry 22)[0].Start['late'] | Should-Be (Entry 16)[0].End['late']
+        (Entry 16)[0].End.ContainsKey('late') | Should-BeFalse
+        (Entry 17)[0].Start.ContainsKey('late') | Should-BeFalse
+        (Entry 17)[0].End.ContainsKey('late') | Should-BeTrue
+        (Entry 23)[0].Start['late'] | Should-Be (Entry 17)[0].End['late']
         foreach ($name in 'env:PSMUT_RECORDER_FIXTURE', '<files>') {
-            (Entry 16)[0].Start[$name] | Should-NotBe (Entry 16)[0].End[$name]
-            (Entry 22)[0].Start[$name] | Should-Be (Entry 16)[0].End[$name]
+            (Entry 17)[0].Start[$name] | Should-NotBe (Entry 17)[0].End[$name]
+            (Entry 23)[0].Start[$name] | Should-Be (Entry 17)[0].End[$name]
         }
-        (Entry 16)[0].End['env:PSMUT_RECORDER_FIXTURE'] | Should-Be 'left'
-        (Entry 16)[0].Start['<location>'] | Should-Be (Entry 16)[0].End['<location>']
+        (Entry 17)[0].End['env:PSMUT_RECORDER_FIXTURE'] | Should-Be 'left'
+        (Entry 17)[0].Start['<location>'] | Should-Be (Entry 17)[0].End['<location>']
     }
 
     It 'gives equal values the same text in another run, and a value it cannot read never' {
         $other = $script:alone.Run[1].Record[0]
-        $other.Key | Should-Be "$($script:label):13"
+        $other.Key | Should-Be "$($script:label):14"
         # A folder of its own, a GUID and the order of a table differ in every run.
-        foreach ($name in 'drive', 'own', 'table', '<files>', '<location>') { $other.Start[$name] | Should-Be (Entry 13)[0].Start[$name] }
-        $other.Start['bad'] | Should-NotBe (Entry 13)[0].Start['bad']
+        foreach ($name in 'drive', 'own', 'table', '<files>', '<location>') { $other.Start[$name] | Should-Be (Entry 14)[0].Start[$name] }
+        $other.Start['bad'] | Should-NotBe (Entry 14)[0].Start['bad']
         $other.Start['drive'] | Should-NotBe $other.Start['own']
     }
 
@@ -174,13 +184,13 @@ Describe 'd' {
         # Alone it has to fill the cache itself: the module of the run before it is gone.
         foreach ($i in 0, 1) { $script:alone.Run[$i].Record[0].Hit[$script:at[9]] | Should-Be 1 }
         # The commands it was given are the ones it counts, and gives back.
-        $script:alone.Command.Count | Should-Be $script:whole.Command.Count
+        $script:alone.Command.Count | Should-Be ($script:whole.Command.Count - 1)
     }
 
     It 'says what a run left behind, by name, and nothing for one that left nothing' {
-        (@($script:run.Left) | Sort-Object) -join '|' | Should-Be 'env:PSMUT_RECORDER_FIXTURE|global:psmutrecorderfixture|left.txt'
+        (@($script:run.Left) | Sort-Object) -join '|' | Should-Be 'env:PSMUT_RECORDER_CASE|env:PSMUT_RECORDER_FIXTURE|global:psmutrecorderfixture|left.txt'
         @($script:alone.Run[0].Left).Count | Should-Be 0
-        @($script:alone.Run[2].Left).Count | Should-Be 3
+        @($script:alone.Run[2].Left).Count | Should-Be 4
     }
 
     It 'leaves no breakpoint and no variable of its own' {
@@ -227,6 +237,10 @@ Describe 'New-PSMutationRecorderSandbox' {
 }
 
 Describe 'one recording job' {
+    It 'has a number no worker of the mutants can have' {
+        $script:PSMutationRecorderWorker | Should-Be 100000
+    }
+
     It 'runs the recorder in a worker process, over that worker''s copy' {
         $shell = [powershell]::Create()
         try {
@@ -273,6 +287,7 @@ Describe 'Get-PSMutationWholeRunFault' {
     It 'is [<Expected>] for <Result> and <Left>' -ForEach @(
         @{ Result = 'Passed'; Left = @(); Expected = '' }
         @{ Result = 'Failed'; Left = @(); Expected = 'its tests do not pass while they are recorded' }
+        @{ Result = 'Passed'; Left = @('c'); Expected = 'its tests leave something behind: c' }
         @{ Result = 'Passed'; Left = @('env:A', 'b.txt'); Expected = 'its tests leave something behind: env:A; b.txt' }
     ) {
         "$(Get-PSMutationWholeRunFault -Run ([pscustomobject]@{ Result = $Result; Left = $Left }))" | Should-Be $Expected
@@ -325,9 +340,10 @@ Describe 'which tests run alone' {
     }
     It 'is none when that takes more than half of what the mutants would take' {
         # Two tests of a second and a quarter each take 2.5: worth it from 5 seconds of mutants on.
+        # The mutants take 2 seconds each.
         $reach = @{ x = [int[]]@(1, 2) }
-        @(Get-PSMutationAloneTest -Suite (Suite 5) -Run (Whole) -CandidateCommand $reach).Count | Should-Be 2
-        @(Get-PSMutationAloneTest -Suite (Suite 4) -Run (Whole) -CandidateCommand $reach).Count | Should-Be 0
+        @(Get-PSMutationAloneTest -Suite (Suite 3 2) -Run (Whole) -CandidateCommand $reach).Count | Should-Be 2
+        @(Get-PSMutationAloneTest -Suite (Suite 2 2) -Run (Whole) -CandidateCommand $reach).Count | Should-Be 0
     }
     It 'is none when none reaches a mutant' {
         @(Get-PSMutationAloneTest -Suite (Suite) -Run (Whole) -CandidateCommand @{ x = [int[]]@(9) }).Count | Should-Be 0
@@ -416,15 +432,21 @@ Describe 'Invoke-PSMutationRecording' {
         }
         Mock Complete-PSMutationRecorderJob {
             $script:ended.Add("$($Job.Work.Suite) $State")
-            if ("$($Job.Work.Suite)" -eq 's1') { $Schedule.Queue.Enqueue([pscustomobject]@{ Suite = 'more'; Argument = 'x'; Limit = 0.3 }) }
+            if ("$($Job.Work.Suite)" -ne 's1') { return }
+            $Schedule.Queue.Enqueue([pscustomobject]@{ Suite = 'more'; Argument = 'x'; Limit = 0.3 })
+            $Schedule.Queue.Enqueue([pscustomobject]@{ Suite = 'slow'; Argument = 'x'; Limit = 0.9 })
         }
         Mock Stop-PSMutationWarmRunspace { }
+        $script:realWait = ${function:Wait-PSMutationWorker}
+        Mock Wait-PSMutationWorker { & $script:realWait -Schedule $Schedule -Context $Context }
         $script:suites = @(foreach ($n in 1..3) { [pscustomobject]@{ Argument = "a$n" } | Add-Member -MemberType ScriptMethod -Name ToString -Value { "s$($this.Argument[1])" } -Force -PassThru })
     }
     It 'runs every job, the ones a job adds too, and no more at once than there are copies' {
         Invoke-PSMutationRecording -Suite $script:suites -Root @('r0', 'r1') -SandboxRoot 'sb' -TimeoutSeconds 9
         ($script:started | Select-Object -First 2) -join '|' | Should-Be '0 r0 s1 a1 9|1 r1 s2 a2 9'
-        ($script:ended | Sort-Object) -join '|' | Should-Be 'more Expired|s1 Complete|s2 Complete|s3 Complete'
+        ($script:ended | Sort-Object) -join '|' | Should-Be 'more Expired|s1 Complete|s2 Complete|s3 Complete|slow Expired'
+        # Its workers are processes, which can die without completing their job.
+        Should-Invoke Wait-PSMutationWorker -Exactly 0 -ParameterFilter { -not $Context.Process }
     }
     It 'ends its own workers, also when it throws, and no other' {
         Mock Complete-PSMutationRecorderJob { throw 'broken' }
@@ -438,29 +460,29 @@ Describe 'Invoke-PSMutationRecording' {
 
 Describe 'Get-PSMutationFirstPassMap' {
     BeforeEach {
-        $script:map = @{ TestsByFile = @{ a = @('/sb/ta'); b = @('/sb/tb') }; AllTests = @('/sb/ta', '/sb/tb'); FileSeconds = @{ a = 2; b = 1 }; SandboxRoot = '/sb'; Subtrees = @('src'); Workers = 2; TimeoutSeconds = 6 }
-        $script:cands = @(foreach ($f in @('a') * 10 + @('b') * 10 + 'c') { [pscustomobject]@{ File = $f } })
+        $script:map = @{ TestsByFile = @{ a = @('/sb/ta'); b = @('/sb/tb', '/sb/tc') }; AllTests = @('/sb/ta', '/sb/tb'); FileSeconds = @{ a = 2; b = 1 }; SandboxRoot = '/sb'; Subtrees = @('src'); Workers = 2; TimeoutSeconds = 6 }
+        $script:cands = @(foreach ($f in @('a') * 9 + @('b') * 10 + 'c' + 'a') { [pscustomobject]@{ File = $f } })
         Mock Add-PSMutationSuiteUse { }
         Mock Get-PSMutationBaselineTestFile { $Path }
         Mock New-PSMutationRecorderSandbox { 'copy1', 'copy2' }
         Mock Remove-PSMutationSandbox { }
         Mock Invoke-PSMutationRecording { $Suite[0].Whole = 'run'; $Suite[1].Fault = 'why not' }
         Mock Get-PSMutationSuiteSelection { 'tests' }
-        # The first mutant of the suite has a command that no test reaches.
+        # The second mutant of the suite has a command that no test reaches.
         Mock Get-PSMutationFirstPass { if ($Command[0] -eq 1) { [pscustomobject]@{ Name = @('n') } } }
     }
     It 'gives a pass to each mutant that has one, by its place, and says what it did' {
         Mock Invoke-PSMutationRecording {
             $Suite[0].Whole = 'run'; $Suite[1].Fault = 'why not'
             $Suite[0].CandidateCommand = @{}
-            for ($i = 0; $i -lt 10; $i++) { $Suite[0].CandidateCommand[$Suite[0].Candidate[$i]] = [int[]]@([int]($i -gt 0)) }
+            for ($i = 0; $i -lt 10; $i++) { $Suite[0].CandidateCommand[$Suite[0].Candidate[$i]] = [int[]]@([int]($i -ne 1)) }
         }
         $got = Get-PSMutationFirstPassMap @script:map -Candidates $script:cands
-        ($got.FirstPass.Keys | Sort-Object) -join ',' | Should-Be '1,2,3,4,5,6,7,8,9'
-        $got.FirstPass[1].Suite | Should-Be '/sb/ta'
+        ($got.FirstPass.Keys | Sort-Object) -join ',' | Should-Be '0,2,3,4,5,6,7,8,20'
+        $got.FirstPass[20].Suite | Should-Be '/sb/ta'
         ($got.Lines | ForEach-Object Text) -join '|' |
-            Should-Be '  Selected tests: 9 of 21 mutant(s) try the tests that reach their line first.|  Every mutant of tb runs the whole files: why not'
-        Should-Invoke New-PSMutationRecorderSandbox -Exactly 1 -ParameterFilter { $Count -eq 2 -and ($TestFile -join ',') -eq '/sb/ta,/sb/tb' }
+            Should-Be '  Selected tests: 9 of 21 mutant(s) try the tests that reach their line first.|  Every mutant of tb, tc runs the whole files: why not'
+        Should-Invoke New-PSMutationRecorderSandbox -Exactly 1 -ParameterFilter { $Count -eq 2 -and ($TestFile -join ',') -eq '/sb/ta,/sb/tb,/sb/tc' }
         # Ten times one mutant's deadline.
         Should-Invoke Invoke-PSMutationRecording -Exactly 1 -ParameterFilter { $TimeoutSeconds -eq 60 -and ($Root -join ',') -eq 'copy1,copy2' }
         Should-Invoke Remove-PSMutationSandbox -Exactly 2

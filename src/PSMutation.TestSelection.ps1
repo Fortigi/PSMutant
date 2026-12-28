@@ -94,7 +94,7 @@ function Get-PSMutationStateChange {
         $r = $Record[$i]
         foreach ($name in @(@($r.Start.Keys) + @($r.End.Keys) | Select-Object -Unique)) {
             if ($r.Start[$name] -ceq $r.End[$name]) { continue }
-            if (-not $change.ContainsKey($name)) { $change[$name] = [System.Collections.Generic.List[object]]::new() }
+            $change[$name] ??= [System.Collections.Generic.List[object]]::new()
             $change[$name].Add([pscustomobject]@{ Place = $i; End = $r.End[$name] })
         }
     }
@@ -160,9 +160,9 @@ function Get-PSMutationDistrustReason {
     if ($Alone.Result -ne 'Passed') { return 'fails alone' }
     if ($Alone.Record.Count -ne $Test.Record.Count) { return 'runs another number of times alone' }
     $used = @(Get-PSMutationUsedState -Record @(@($Test.Record) + @($Alone.Record)) @Reader)
-    for ($i = 0; $i -lt $Test.Record.Count; $i++) {
-        $there = $Test.Record[$i]
-        $here = $Alone.Record[$i]
+    $i = 0
+    foreach ($there in $Test.Record) {
+        $here = $Alone.Record[$i++]
         if ((Get-PSMutationHitText -Hit $there.Hit) -ne (Get-PSMutationHitText -Hit $here.Hit)) { return 'runs other code alone' }
         if (Test-PSMutationSetupDifference -There $there -Here $here -SetupPlace $SetupPlace) { return 'its setup runs other code alone' }
         foreach ($name in $used) {
