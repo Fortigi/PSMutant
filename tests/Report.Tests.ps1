@@ -1656,6 +1656,35 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
         $f | Should-BeLikeString 'src/a.ps1:Get-Other:+ -> - is accepted in the baseline but no longer survives*'
     }
 
+    It 'does not call a recorded survivor fixed when its file was outside a -ChangedFile run' {
+        # b.ps1 was not mutated, so its entry says nothing about whether the mutant still survives.
+        # a.ps1 was, and its mutant was killed: letting that entry off too would give the ratchet
+        # slack in exactly the file the change touched.
+        $both = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/b.ps1:Get-Other:+ -> -": "" }' | ConvertFrom-Json
+        $f = Get-PSMutationSurvivorBaselineFault -Baseline $both -MutateFiles @('src/a.ps1', 'src/b.ps1') `
+            -InScopeFile @('src/a.ps1') `
+            -Results @(script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc '-gt -> -le' -Status 'Killed')
+        @($f).Count | Should-Be 1
+        $f | Should-BeLikeString 'src/a.ps1:Get-Thing:-gt -> -le is accepted in the baseline but no longer survives*'
+    }
+
+    It 'calls nothing fixed when a -ChangedFile run had no file to mutate, unlike a whole run' {
+        # Empty and absent are different answers: a docs-only change examined no file, while a run
+        # without -ChangedFile examined every file in `mutate`.
+        $f = Get-PSMutationSurvivorBaselineFault -Results @() -Baseline $script:base -MutateFiles $script:mutate -InScopeFile @()
+        @($f).Count | Should-Be 0
+        $whole = Get-PSMutationSurvivorBaselineFault -Results @() -Baseline $script:base -MutateFiles $script:mutate
+        ($whole -join ' ') | Should-MatchString 'no longer survives'
+    }
+
+    It 'still reports a file that left the mutate list on a -ChangedFile run' {
+        # Being outside the run excuses "no longer survives" only. A pull request that drops the
+        # weak file from `mutate` is the one that has to fail.
+        $f = Get-PSMutationSurvivorBaselineFault -Results @() -Baseline $script:base `
+            -MutateFiles @('src/other.ps1') -InScopeFile @('src/other.ps1')
+        ($f -join ' ') | Should-MatchString 'no longer in mutate'
+    }
+
     It 'reports a recorded survivor whose file has left the mutate list' {
         # THE GAMING VECTOR. Dropping the weak file hides its survivors rather than fixing them,
         # and the blended score goes up while less of the project is measured.
@@ -1794,6 +1823,14 @@ Describe 'Invoke-PSMutationSurvivorBaseline' {
             Set-Content -LiteralPath $script:bPath -Encoding utf8
         $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor `
             -MutateFiles @('src/a.ps1') -Quiet
+        @($f).Count | Should-Be 0
+    }
+
+    It 'hands the scope of a -ChangedFile run to the check' {
+        '{ "schemaVersion": 1, "survivors": { "src/a.ps1:F:d": "", "src/b.ps1:G:d": "" } }' |
+            Set-Content -LiteralPath $script:bPath -Encoding utf8
+        $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor `
+            -MutateFiles @('src/a.ps1', 'src/b.ps1') -InScopeFile @('src/a.ps1') -Quiet
         @($f).Count | Should-Be 0
     }
 

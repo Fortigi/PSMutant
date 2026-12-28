@@ -55,6 +55,7 @@
 - A suite that fails only in a worker gives the error of each failed test.
 - A kill that no test made says what failed.
 - -ChangedLine narrows a -ChangedFile run to the lines a pull request changed.
+- A -ChangedFile run no longer fails on accepted survivors in files it did not mutate.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.0'
         }

@@ -1065,6 +1065,34 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         Should-Invoke Write-PSMutationOutput -Exactly 0 -ParameterFilter { $Lines.Text -match 'nothing to mutate' }
     }
 
+    It 'does not call an accepted survivor fixed in a file the run left out, and does on a whole run' {
+        # The scope has to reach the survivor baseline, and it must not on a whole-tree run: there
+        # b.ps1 WAS mutated and its entry matches no survivor, which is the ratchet's own finding.
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'baseline.json'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        '{ "schemaVersion": 1, "survivors": { "src/b.ps1:G:d": "" } }' |
+            Set-Content (Join-Path $script:root 'baseline.json') -Encoding utf8
+        (Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
+                -ChangedFile @('src/a.ps1') -Quiet).FailureReason | Should-Be 'None'
+        (Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet).FailureReason |
+            Should-Be 'SurvivorBaseline'
+    }
+
+    It 'prints no fixed survivor on a run that touched no mutable file' {
+        # Such a run passes whatever the baseline says, so only the console shows the difference: a
+        # red line per accepted survivor above a pass.
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'baseline.json'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        '{ "schemaVersion": 1, "survivors": { "src/b.ps1:G:d": "" } }' |
+            Set-Content (Join-Path $script:root 'baseline.json') -Encoding utf8
+        Mock Write-PSMutationOutput { }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -ChangedFile @('README.md') | Out-Null
+        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Lines.Text -match 'nothing to mutate' }
+        Should-Invoke Write-PSMutationOutput -Exactly 0 -ParameterFilter { $Lines.Text -match 'no longer survives' }
+    }
+
     It 'does not instrument coverage when the scope matched nothing' {
         # Nothing to instrument, and Pester would be handed an empty coverage target.
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `

@@ -487,7 +487,7 @@ function Invoke-PSMutationRun {
         $baselinePath = Get-PSMutationSurvivorBaselinePath -Cfg $cfg -SourceRoot $root
         $baselineFault = $baselinePath ?
             @(Invoke-PSMutationSurvivorBaseline -BaselinePath $baselinePath -Results $results `
-                -MutateFiles @($cfg.mutate) -Equivalents $cfg.equivalents -Unexamined $ctx.Unexamined `
+                -MutateFiles @($cfg.mutate) -Equivalents $cfg.equivalents -InScopeFile $ctx.InScopeFile -Unexamined $ctx.Unexamined `
                 -Update:$UpdateBaseline -Quiet:$Quiet) : @()
 
         # The reason first, and the exit code derived from it, so the two cannot disagree about
