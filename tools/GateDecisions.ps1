@@ -1095,3 +1095,48 @@ function Get-PSMutantGatePlan {
     $reason.Add($reuse.Reason)
     return [pscustomobject]@{ SelfMutation = $plan.SelfMutation; Compatibility = $plan.Compatibility; Reuse = $reuse.Reuse; Reason = $reason.ToArray() }
 }
+
+function Get-PSMutantUngatedJobFault {
+    <#
+    .SYNOPSIS
+        The jobs in a workflow that its aggregate check does not wait for.
+    .DESCRIPTION
+        The branch ruleset and publish.yml both read ONE check, so a job the aggregate does not
+        name in `needs` can go red while the merge and the release go through. Nothing else would
+        notice: the workflow is valid and the check is green.
+
+        A workflow without the aggregate, or without any other job, is a fault as well. Either
+        way there was nothing to compare, and an empty comparison passes.
+    .OUTPUTS
+        [string[]] one message per fault, empty when the aggregate waits for every other job.
+    #>
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line,
+        [string]$Aggregate = 'test'
+    )
+    $faults = [System.Collections.Generic.List[string]]::new()
+    $needs = @{}
+    $job = $null
+    $inJobs = $false
+    foreach ($l in $Line) {
+        if ($l -match '^\S' -and $l -notmatch '^#') { $inJobs = $l -match '^jobs:'; $job = $null }
+        elseif ($inJobs -and $l -match '^  ([\w-]+):') { $job = $Matches[1]; $needs[$job] = @() }
+        elseif ($job -and $l -match '^    needs:\s*\[?([^\]#]*)') {
+            $needs[$job] = @($Matches[1] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+    }
+    if (-not $needs.ContainsKey($Aggregate)) {
+        $faults.Add("No job named '$Aggregate' was found. The branch ruleset and publish.yml wait for that check, so without it nothing merges and nothing ships.")
+        return $faults.ToArray()
+    }
+    $others = @($needs.Keys | Where-Object { $_ -ne $Aggregate } | Sort-Object)
+    if ($others.Count -eq 0) { $faults.Add("'$Aggregate' is the only job found, so there was nothing for it to wait for.") }
+    foreach ($o in $others) {
+        if ($o -notin $needs[$Aggregate]) {
+            $faults.Add("'$Aggregate' does not wait for the job '$o', so '$o' can fail while the merge and the release go through. Add it to needs.")
+        }
+    }
+    return $faults.ToArray()
+}

@@ -27,7 +27,10 @@ them have already turned out to describe something other than what was really go
 
 ## Gates
 
-CI (`.github/workflows/ci.yml`) runs, in order:
+CI (`.github/workflows/ci.yml`) runs these. Self-mutation has a job of its own, `mutation`, beside
+the others in `gates`, because it takes three times as long as all of them together. Everything
+that asks "did CI pass" -- the branch ruleset, `publish.yml` -- reads the one check `test`, so a new
+job has to be in that job's `needs`; `Get-PSMutantUngatedJobFault` fails the suite when it is not.
 
 | Gate | What it is |
 |---|---|

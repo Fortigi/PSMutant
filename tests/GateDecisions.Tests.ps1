@@ -858,6 +858,43 @@ Describe 'Get-PSMutantGatePlan' {
     }
 }
 
+Describe 'Get-PSMutantUngatedJobFault' {
+    BeforeAll {
+        # `on:` holds an indented key before the jobs and a comment sits at column 0 between them:
+        # read as a job, the first is a false alarm; read as the end of the jobs, the second hides one.
+        function script:JobList {
+            param([string]$Needs)
+            return @('on:', '  push:', 'jobs:', '  gates:', '    runs-on: x', '# a note', '  mutation:', '    runs-on: x',
+                '  test:', "    needs: $Needs", '    runs-on: x')
+        }
+    }
+
+    It 'accepts an aggregate that waits for every other job' {
+        @(Get-PSMutantUngatedJobFault -Line (JobList '[gates, mutation]')) -join ' ' | Should-Be ''
+    }
+
+    It 'names the job that can fail unseen, and only that one' {
+        # The single-value spelling too, because that is what a workflow with one job has.
+        foreach ($n in 'gates', '[gates]') {
+            $f = @(Get-PSMutantUngatedJobFault -Line (JobList $n))
+            $f.Count | Should-Be 1
+            $f[0] | Should-BeLikeString "*does not wait for the job 'mutation'*"
+        }
+    }
+
+    It 'refuses a workflow without the aggregate, or with nothing beside it' {
+        @(Get-PSMutantUngatedJobFault -Line @('jobs:', '  gates:', '    runs-on: x')) -join ' ' |
+            Should-BeLikeString "*No job named 'test'*"
+        @(Get-PSMutantUngatedJobFault -Line @('jobs:', '  test:', '    runs-on: x')) -join ' ' |
+            Should-BeLikeString '*is the only job*'
+    }
+
+    It 'holds for ci.yml as shipped' {
+        $ci = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'
+        @(Get-PSMutantUngatedJobFault -Line @(Get-Content -LiteralPath $ci)) -join "`n" | Should-Be ''
+    }
+}
+
 Describe 'the README tells a contributor to run the gates CI runs' {
     BeforeAll {
         $script:repoRoot = Split-Path -Parent $PSScriptRoot
