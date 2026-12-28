@@ -2421,6 +2421,45 @@ Describe 'V' {
         Invoke-Hidden -Name 'first' -Extra @{ killersFirst = $true } |
             Should-Be '2 + -> - Killed|3 -eq -> -ne Killed|3 + -> - Killed|4 + -> - Killed'
     }
+
+    It 'is evaluated again by -Incremental after a recheck with killersFirst was merged in' {
+        $null = Invoke-Hidden -Name 'inc' -Extra @{}
+        $null = Invoke-Hidden -Name 'incfirst' -Extra @{ killersFirst = $true }
+        $report = Join-Path $script:hd 'reports/inc.json'
+        $plain = @{ ConfigFile = Join-Path $script:hd 'inc.json'; SourceRoot = $script:hd; Quiet = $true }
+        $null = Invoke-PSMutation @plain -Incremental
+        # Unchanged, the report is reused whole, so it is the merge that stops it below.
+        $null = Invoke-PSMutation @plain -Incremental
+        (Get-Content $report -Raw | ConvertFrom-Json).reused | Should-Be 4
+        $null = Invoke-PSMutation -ConfigFile (Join-Path $script:hd 'incfirst.json') -SourceRoot $script:hd -Quiet `
+            -RecheckFrom $report -MergeIntoBaseline
+        Should-BeTrue -Actual (Get-Content $report -Raw | ConvertFrom-Json).killersFirst
+        $null = Invoke-PSMutation @plain -Incremental
+        $after = Get-Content $report -Raw | ConvertFrom-Json
+        $after.reused | Should-Be 0
+        $after.killed | Should-Be 2
+        Should-BeFalse -Actual $after.killersFirst
+    }
+
+    It 'does not carry those kills into a run without killersFirst, by merging or by resuming' {
+        $null = Invoke-Hidden -Name 'plain' -Extra @{}
+        $null = Invoke-Hidden -Name 'shortcut' -Extra @{ killersFirst = $true }
+        $plain = Join-Path $script:hd 'reports/plain.json'
+        $shortcut = Join-Path $script:hd 'reports/shortcut.json'
+        $before = Get-Content $shortcut -Raw
+        $run = @{ ConfigFile = Join-Path $script:hd 'plain.json'; SourceRoot = $script:hd; Quiet = $true }
+        # The report of the plain run merges, so it is the setting that refuses the other one.
+        (Invoke-PSMutation @run -RecheckFrom $plain -MergeIntoBaseline).Rechecked | Should-Be 2
+        { Invoke-PSMutation @run -RecheckFrom $shortcut -MergeIntoBaseline } |
+            Should-Throw -ExceptionMessage 'Cannot merge into*made with killersFirst on*'
+        Get-Content $shortcut -Raw | Should-Be $before
+        # The same verdicts as an interrupted run would have left them.
+        $doc = $before | ConvertFrom-Json
+        $doc | Add-Member -NotePropertyName mode -NotePropertyValue 'Partial'
+        $partial = Join-Path $script:hd 'reports/partial.json'
+        $doc | ConvertTo-Json -Depth 8 | Set-Content $partial -Encoding utf8
+        { Invoke-PSMutation @run -ResumeFrom $partial } | Should-Throw -ExceptionMessage 'Cannot resume from*made with killersFirst on*'
+    }
 }
 
 Describe 'a test file listed last that leaves state behind for an earlier one' {

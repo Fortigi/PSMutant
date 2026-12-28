@@ -644,7 +644,7 @@ Describe 'the contract a consumer actually depends on' {
                 Should-BeCollection @(
                     'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
                     'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
-                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
                     'filesWithNoCandidate', 'filesWithoutTestMapping',
                     'staleEquivalents', 'thresholds', 'operators',
                     'sourceHashes', 'survivors', 'mutants')
@@ -661,7 +661,7 @@ Describe 'the contract a consumer actually depends on' {
                 Should-BeCollection @(
                     'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
                     'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
-                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
                     'filesWithNoCandidate', 'filesWithoutTestMapping',
                     'staleEquivalents', 'thresholds', 'operators',
                     'sourceHashes', 'survivors', 'mutants', 'mode', 'changedFiles', 'changedLines', 'skippedAsUnchanged')
@@ -1319,7 +1319,7 @@ Describe 'Write-PSMutationPartialReport' {
             $path = Join-Path $script:pRoot "p-$([System.Guid]::NewGuid().ToString('N')).json"
             $null = Write-PSMutationPartialReport -Results $Results -Planned $Planned -ReportPath $path `
                 -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
+                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -KillersFirst $true -Provenance $script:pProv
             return (Get-Content $path -Raw | ConvertFrom-Json)
         }
     }
@@ -1387,6 +1387,8 @@ Describe 'Write-PSMutationPartialReport' {
         @($doc.operators)         | Should-ContainCollection 'BinaryOperator'
         # And whether its rows name every killing test, which a resume cannot work out.
         $doc.killersComplete      | Should-BeTrue
+        # And whether killersFirst decided them, without which a resume is refused.
+        $doc.killersFirst         | Should-BeTrue
     }
 
     It 'returns the path it wrote, so the caller can name it' {
@@ -1396,7 +1398,7 @@ Describe 'Write-PSMutationPartialReport' {
         $path = Join-Path $script:pRoot "ret-$([System.Guid]::NewGuid().ToString('N')).json"
         $returned = Write-PSMutationPartialReport -Results @() -Planned 3 -ReportPath $path `
             -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
+            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -KillersFirst $true -Provenance $script:pProv
         $returned | Should-Be $path
     }
 

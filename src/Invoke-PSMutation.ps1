@@ -234,6 +234,8 @@ function Get-PSMutationRunContext {
         # not do is pay for the complete list, because its report carries no killersComplete
         # disclosure to make one readable.
         RecordAllKillers = Get-PSMutationRecordEveryKiller -Cfg $Cfg
+        # Whether the mutant loop really tries killers first: recordAllKillers runs every test anyway.
+        KillersFirst     = (Get-PSMutationKillersFirst -Cfg $Cfg) -and -not (Get-PSMutationRecordEveryKiller -Cfg $Cfg)
         # The provenance values that are known NOW. The scriptblock stays with the caller --
         # see the comment at its call site -- because a scriptblock built here and invoked
         # after this function returns would read $null for every one of these.
@@ -338,7 +340,7 @@ function Invoke-PSMutationRun {
         # candidate count and a resume has fewer. Branch-free: an ordinary run gets its candidates
         # back unchanged, no prior rows and no notice.
         $resume = Get-PSMutationResumeState -ResumeFrom $ResumeFrom -Candidates $cands -Plan $t `
-            -SandboxRoot $sandbox -SourceHashes $ctx.SourceHashes -Operators $ctx.Operators
+            -SandboxRoot $sandbox -SourceHashes $ctx.SourceHashes -Operators $ctx.Operators -KillersFirst $ctx.KillersFirst
         # Then the incremental narrowing (#255), branch-free the same way: an ordinary run gets its
         # candidates back. The two never both narrow -- they are refused together.
         $all = $cands
@@ -426,7 +428,7 @@ function Invoke-PSMutationRun {
         $partial = [System.Collections.Generic.List[object]]::new()
         $done = $false
         try {
-            $results = Invoke-PSMutationLoop @exec -TimeoutByFile $timeoutByFile -TestsByFile $t.TestsByFile -AllTests $t.AllTests -Sink $partial -RecordAllKillers:$($ctx.RecordAllKillers) -KillersFirst (Get-PSMutationKillersFirst -Cfg $cfg) -TimeoutRule (Get-PSMutationTimeoutRule -Cfg $cfg) -WorkerSandbox $workerSandbox -DeadlineSeconds (Get-PSMutationRunDeadlineBudget -Cfg $cfg -CandidateCount $cands.Count -TimeoutSeconds $ctx.TimeoutSeconds -BaselineSeconds $ctx.Baseline.DurationSeconds -Workers $ctx.Workers)
+            $results = Invoke-PSMutationLoop @exec -TimeoutByFile $timeoutByFile -TestsByFile $t.TestsByFile -AllTests $t.AllTests -Sink $partial -RecordAllKillers:$($ctx.RecordAllKillers) -KillersFirst $ctx.KillersFirst -TimeoutRule (Get-PSMutationTimeoutRule -Cfg $cfg) -WorkerSandbox $workerSandbox -DeadlineSeconds (Get-PSMutationRunDeadlineBudget -Cfg $cfg -CandidateCount $cands.Count -TimeoutSeconds $ctx.TimeoutSeconds -BaselineSeconds $ctx.Baseline.DurationSeconds -Workers $ctx.Workers)
             $done = $true
         }
         finally {
@@ -438,7 +440,7 @@ function Invoke-PSMutationRun {
                 $written = Write-PSMutationPartialReport -Results @($partial) -Planned $cands.Count `
                     -ReportPath $ctx.ReportPath -Operators $ctx.Operators -SourceHashes $ctx.SourceHashes `
                     -TestFileLength (Get-PSMutationTestFileLength -Path $t.AllTests -SandboxRoot $sandbox) `
-                    -KillersComplete $ctx.RecordAllKillers -Provenance (& $provenance)
+                    -KillersComplete $ctx.RecordAllKillers -KillersFirst $ctx.KillersFirst -Provenance (& $provenance)
                 # Printed rather than returned: the run is being torn down, so there is no caller
                 # left to hand a value to, and a file written where nobody was told about it is
                 # only marginally better than no file.
@@ -453,7 +455,7 @@ function Invoke-PSMutationRun {
         # finished mutants are retired in candidate order, so this restores the order a single
         # uninterrupted run would have produced. Empty on an ordinary run.
         $results = Join-PSMutationIncrementalRow -Candidates $all -Reused $inc.Reused -Results (@($resume.PriorRows) + @($results)) -SandboxRoot $sandbox
-        $summary = Write-PSMutationReport @doc -Incremental $inc.Record -Resumed:$resume.IsResume -CarriedOverUnverified @($resume.PriorRows).Count -Results $results -Thresholds $cfg.thresholds -Provenance (& $provenance) -Exclusion $ctx.Exclusion -UnmappedFiles $unmapped -MutateFiles $t.Mutate -KillersComplete ($ctx.RecordAllKillers -and $resume.KillersComplete) `
+        $summary = Write-PSMutationReport @doc -Incremental $inc.Record -Resumed:$resume.IsResume -CarriedOverUnverified @($resume.PriorRows).Count -Results $results -Thresholds $cfg.thresholds -Provenance (& $provenance) -Exclusion $ctx.Exclusion -UnmappedFiles $unmapped -MutateFiles $t.Mutate -KillersComplete ($ctx.RecordAllKillers -and $resume.KillersComplete) -KillersFirst $ctx.KillersFirst `
             -TestsWithoutKills (Get-PSMutationTestWithoutKill -Results $results -TestsByFile $t.TestsByFile -AllTests $t.AllTests -SandboxRoot $sandbox) `
             -TestFileLength (Get-PSMutationTestFileLength -Path $t.AllTests -SandboxRoot $sandbox) `
             -ChangedFiles $ctx.ChangedFiles -ChangedLines $ctx.ChangedLineRecord -InScopeFile $ctx.InScopeFile -Unexamined $ctx.Unexamined
@@ -589,7 +591,9 @@ function Invoke-PSMutation {
         terms -MergeIntoBaseline uses: the report must be numbered against the same source and
         the same operator set, and no mapped test file may have SHRUNK or disappeared. Adding a
         test cannot revive a mutant the earlier run killed; editing or deleting one can, and a
-        resume never looks at it again.
+        resume never looks at it again. A report that killersFirst can have decided is refused too,
+        unless this run has it on: that setting can count a surviving mutant as killed. Reports
+        written before 0.10.1 do not record the setting, so they are refused as well.
 
         Up to one worker-count's worth of mutants may be re-evaluated, because a mutant can finish
         without being recorded -- the run is retired in candidate order, so anything past the last

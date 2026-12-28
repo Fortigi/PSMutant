@@ -4,9 +4,10 @@
   `-ResumeFrom` carries over every verdict a partial report holds, so it has exactly the staleness
   hazard `-MergeIntoBaseline` guards: adding a test cannot revive a mutant the earlier run killed,
   but editing or deleting one can, and a resume never re-looks. `Get-PSMutationResumeFault` asks
-  three questions in order -- is it a Partial report, was it numbered against this source
-  (`Test-PSMutationRecheckCompatible`), could the verdicts have gone stale
-  (`Get-PSMutationMergeFault`) -- and only the first is new.
+  four questions in order -- is it a Partial report, was it numbered against this source
+  (`Test-PSMutationRecheckCompatible`), can `killersFirst` have decided its kills
+  (`Get-PSMutationShortcutFault`), could the verdicts have gone stale (`Get-PSMutationMergeFault`) --
+  and only the first is its own.
 
   The issue described "a JSONL sidecar and -ResumeFrom" as one piece of work. It was two, and the
   second is #219: the partial report already survives Ctrl-C and a cancelled CI job, because a
@@ -21,6 +22,20 @@
   What DID have to land first was `testFiles` on the partial report. Without it
   `Get-PSMutationMergeFault` refuses outright -- correctly, since it cannot tell -- and every
   resume there could ever be would be refused.
+
+- **A merge or a resume asks the report whether `killersFirst` was on, not which version wrote it.**
+  That setting can count a survivor as killed, and a carried-over kill is never run again. 0.10.0 turned
+  it off by default, so a version check would still let through a 0.10.0 report made with it on, and
+  would refuse a reader's next report for no reason. The report records the setting as the loop used it:
+  false under `recordAllKillers`, which runs every test. A report without the field is refused. That
+  includes 0.10.0, and versions before 0.8.0 that never had the setting: one full run is the price.
+
+  `killersComplete` is not accepted as proof instead. A merge by 0.9.2 left it true on a report it had
+  added a recheck's kills to, and a recheck uses `killersFirst` even under `recordAllKillers`.
+
+  A run that has the setting on is not refused: its own kills carry the same risk, and "run the full
+  set" would give it the same report again. What it writes then says `killersFirst: true`, whatever the
+  earlier report said, so a later run without the setting refuses it.
 
 - **An incremental run's key is the files a covering suite EXECUTED, measured, not guessed**
   (#255). The two cheaper keys were measured over this repo's history first and both are wrong in

@@ -388,7 +388,11 @@ terms `-MergeIntoBaseline` uses:
 - it must be numbered against the **same source and operator set**, because mutant ids are AST-walk
   positions and an edit renumbers them;
 - **no mapped test file may have shrunk or disappeared.** Adding a test cannot revive a mutant the
-  earlier run killed; editing or deleting one can, and a resume never looks at it again.
+  earlier run killed; editing or deleting one can, and a resume never looks at it again;
+- **its kills must not come from `killersFirst`**, unless this run has that setting on too. It
+  [can count a surviving mutant as killed](#tests-that-killed-a-neighbour-run-first), and a resume would
+  keep that kill. The report records the setting since 0.10.1. An older report does not say, and
+  before 0.10.0 the setting was on by default, so run the full set once.
 
 Up to one worker-count's worth of mutants may be re-evaluated, because a mutant can finish without
 being recorded. That is harmless — they simply run again.
@@ -592,6 +596,10 @@ one leaves behind, and run without it when the exact score matters.
 that always fails alone would kill every mutant it was tried on. Each learned test is run once on its
 own, on an idle worker between mutants. That does not catch the example above, where `reads` passes
 alone as well.
+
+The report records the setting in `killersFirst`. `-ResumeFrom` and `-MergeIntoBaseline` refuse a report
+that was made with it on, or that does not say, unless the run has it on itself. Don't merge into the same
+report with an older PSMutant: it leaves the field as it was, so the report no longer tells the truth.
 
 The first pass has its own deadline, by the same rule as each file's -- `max(floor, seconds × factor)`
 -- with `seconds` the slowest of its tests run alone, and never longer than the whole files' deadline.
