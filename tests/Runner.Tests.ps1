@@ -1141,6 +1141,20 @@ Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
         $r.Passed | Should-BeTrue
     }
 
+    It 'covers a source file with [ ] in its name, and not the one its wildcard would match' {
+        $dir = Join-Path $TestDrive 'oddsource'
+        [void][System.IO.Directory]::CreateDirectory($dir)
+        $odd = Join-Path $dir 'a[1].ps1'
+        $decoy = Join-Path $dir 'a1.ps1'
+        foreach ($f in $odd, $decoy) { [System.IO.File]::WriteAllText($f, "function Get-It {`n    'it'`n}") }
+        $test = Join-Path $dir 'a.Tests.ps1'
+        [System.IO.File]::WriteAllText($test, "Describe 'd' { It 'i' { . '$odd'; Get-It | Should -Be 'it' } }")
+        $r = Invoke-PSMutationBaseline -TestPath $test -MutateFiles @($odd, $decoy) -SandboxRoot $script:coverageDir -Coverage
+        $r.Passed | Should-BeTrue
+        @($r.CoveredLines[$odd]) -join ',' | Should-Be '2'
+        @($r.CoveredLines[$decoy] | Where-Object { $_ }).Count | Should-Be 0
+    }
+
     It 'runs them here, one after another, when it has no worker sandbox' {
         Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
         Mock Invoke-PSMutationParallelBaseline { throw 'a serial baseline started worker processes' }
