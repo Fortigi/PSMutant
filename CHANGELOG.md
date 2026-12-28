@@ -39,6 +39,30 @@ failed without a failed test, such as one that did not load. It is truncated as 
 `killersComplete` is true, and absent when no file is known. The field is optional in the report
 schema, so `schemaVersion` stays 3.
 
+**A report that a recheck was merged into now matches the report schema.** With `-RecheckFrom` and
+`-MergeIntoBaseline`, PSMutant records `mergedFrom` and `carriedOverUnverified` in the full report.
+The schema knew the second only beside `resumed`, which a merge does not write, so it refused every
+merged report. It now describes `mergedFrom` and accepts either field beside the count.
+`schemaVersion` stays 3, and a report merged by an earlier version is valid too. Merging into an
+interrupted run's report or a recheck report is now refused before a mutant runs. Such a report
+never carries a score, and a merge wrote one into an interrupted run's report.
+
+**A report that a recheck was merged into no longer keeps old numbers.** `-MergeIntoBaseline`
+updated `mutationScore` and its counts and left the rest as the earlier run wrote it. It now also
+updates `totalMutationScore`, `perFile`, `compileErrors`, `runtimeErrors`, `staleEquivalents`,
+`reused` and `testFiles`. When the recheck killed a mutant, `killersComplete` becomes `false` and
+`testsWithoutKills` is removed: a recheck stops at the first failing test, so its killer lists are
+not complete, and a full run with `recordAllKillers` gives both back. A recheck that ended in a
+timeout removes `testsWithoutKills` too, because which test ran into it is not known. A rechecked file also loses
+its `-Incremental` key, so the next such run evaluates it. Before, deleting the test that made the
+new kill again went unnoticed, by the next merge and by the next `-Incremental` run, and the mutant
+stayed killed.
+
+**A merged verdict no longer reaches another mutant with the same description.** When one function
+held two mutants that read the same, such as two `$true -> $false`, `-MergeIntoBaseline` gave the
+verdict on one to both. A killed mutant could become a survivor in the report, or a survivor a
+killed one, and the score moved with it. Rows are now matched on the file and the mutant's `Id`.
+
 **An argument of `[Parameter()]` or `[CmdletBinding()]` is no longer always uncovered.** Pester's coverage counts
 commands, and `Mandatory = $true` in a `[Parameter()]` attribute is not one, so its mutant was
 skipped as uncovered on every run, however well the function was tested, and no test could change

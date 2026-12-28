@@ -46,6 +46,9 @@
 - The report says where each uncovered mutant is.
 - testsWithoutKills no longer lists test files that killed mutants.
 - A killed mutant names the test files that killed it.
+- A report that a recheck was merged into now matches the report schema.
+- A report that a recheck was merged into no longer keeps old numbers.
+- A merged verdict no longer reaches another mutant with the same description.
 - An argument of [Parameter()] or [CmdletBinding()] is no longer always uncovered.
 - A suite that fails only in a worker, with no failed test, is refused with what failed.
 - A suite that fails only in a worker gives the error of each failed test.

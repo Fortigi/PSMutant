@@ -304,7 +304,12 @@
     "carriedOverUnverified": {
       "type": "integer",
       "minimum": 0,
-      "description": "How many of the mutants below were evaluated by an EARLIER run and carried over unchanged. Zero is a real value -- an interruption before the first mutant finished -- so read `resumed` to tell a resumed run from an ordinary one, never this."
+      "description": "How many of the mutants below were evaluated by an EARLIER run and carried over unchanged, by -ResumeFrom or by -MergeIntoBaseline. Zero is a real value -- an interruption before the first mutant finished -- so read `resumed` or `mergedFrom` to tell such a report from an ordinary one, never this."
+    },
+    "mergedFrom": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Present only on a report that -MergeIntoBaseline folded a recheck into: how many of the mutants below carry the last recheck's verdict. carriedOverUnverified counts the others."
     },
     "incremental": {
       "type": "object",
@@ -468,15 +473,24 @@
       }
     },
     {
-      "description": "carriedOverUnverified is meaningless without the flag that says this run continued another, so the schema refuses one without the other. Spelled as a `false` property rather than with `not`, because Test-Json silently ignores `not` and the obvious spelling would be a rule that can never fire.",
+      "description": "carriedOverUnverified is meaningless without the field that says where the other verdicts came from: resumed on a run that continued an interrupted one, mergedFrom on a report a recheck was merged into. Both may be present, because a resumed report can be merged into later.",
       "if": {
         "required": [
           "carriedOverUnverified"
         ]
       },
       "then": {
-        "required": [
-          "resumed"
+        "anyOf": [
+          {
+            "required": [
+              "resumed"
+            ]
+          },
+          {
+            "required": [
+              "mergedFrom"
+            ]
+          }
         ]
       }
     }
