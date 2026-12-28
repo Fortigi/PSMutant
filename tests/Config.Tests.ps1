@@ -1589,6 +1589,8 @@ Describe 'Get-PSMutationDamagedNameFault' {
     It 'refuses a name outside ASCII that matches no file, and says how to have git escape it' -ForEach @(
         @{ Extension = '.ps1' }
         @{ Extension = '.psm1' }
+        @{ Extension = '.PS1' }
+        @{ Extension = '.PSM1' }
     ) {
         # The bytes of a real name, read in code page 850. Taken for a file outside mutate, it
         # would pass over the file that did change.
@@ -1615,6 +1617,8 @@ Describe 'Get-PSMutationDamagedNameFault' {
     It 'accepts <Why>' -ForEach @(
         @{ Why = 'a deleted file with an ordinary name'; Name = 'src/gone.ps1' }
         @{ Why = 'a deleted file whose name git escaped'; Name = '"src/gon\303\251.ps1"' }
+        # Ignoring case, .NET matches these letters with the Kelvin sign and the dotted capital I.
+        @{ Why = 'a deleted file with a k or an i in its name'; Name = 'pkg/src/kiKI.ps1' }
         @{ Why = 'a missing file that is not PowerShell'; Name = "docs/caf$([char]0xE9).md" }
         @{ Why = 'a name that only contains the extension'; Name = "docs/caf$([char]0xE9).ps1.md" }
         @{ Why = 'a changed file outside ASCII that is there'; Name = "src/caf$([char]0xE9).ps1" }

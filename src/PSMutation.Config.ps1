@@ -747,7 +747,9 @@ function Get-PSMutationDamagedNameFault {
     $root = (Resolve-Path -LiteralPath $SourceRoot).Path
     $repo = Get-PSMutationRepositoryRoot -SourceRoot $root
     foreach ($f in $ChangedFile) {
-        if ($f -notmatch '[?\u0080-\uFFFF].*\.psm?1"?$') { continue }
+        # Case-sensitive, with the extension in both cases. Ignoring case, a plain k or i matches a
+        # character in this range too, and an ordinary deleted file would be called damaged.
+        if ($f -cnotmatch '[?\u0080-\uFFFF].*\.[pP][sS][mM]?1"?$') { continue }
         $name = ConvertFrom-PSMutationGitPath -Path $f
         if ((Test-Path -LiteralPath (Join-Path $root $name), (Join-Path $repo $name)) -contains $true) { continue }
         return ("-ChangedFile names '{0}', and there is no such file under '{1}'. Its name holds " +
