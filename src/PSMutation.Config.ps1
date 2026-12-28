@@ -558,6 +558,8 @@ function Get-PSMutationInputFault {
     if ($fault) { return $fault }
     $fault = $Changed ? (Get-PSMutationChangedFileFault -ChangedFile $ChangedFile) : ''
     if ($fault) { return $fault }
+    $fault = Get-PSMutationDamagedNameFault -ChangedFile $ChangedFile -SourceRoot $SourceRoot
+    if ($fault) { return $fault }
     return Get-PSMutationChangedLineFault -ChangedLine $ChangedLine -Changed $Changed -ChangedFile $ChangedFile -SourceRoot $SourceRoot
 }
 
@@ -718,6 +720,39 @@ function Get-PSMutationChangedFileFault {
         'broken pipeline than a pull request that changed nothing -- `git diff --name-only` against ' +
         'a ref that was never fetched prints nothing and exits 0 -- so this is refused rather than ' +
         'read as a pass over zero mutants. Omit -ChangedFile to mutate everything in `mutate`.')
+}
+
+function Get-PSMutationDamagedNameFault {
+    <#
+    .SYNOPSIS
+        The message refusing a -ChangedFile entry whose name was damaged on its way here, or empty.
+    .DESCRIPTION
+        With core.quotepath off, git prints a name outside ASCII as plain UTF-8, and a console with
+        another code page turns that into different characters. The result names no file, which
+        reads as a file outside `mutate`: a pass over a file nothing looked at.
+
+        Only an entry holding characters outside ASCII is refused, and only when no such file
+        exists. A missing file is otherwise ordinary, because the diff lists deleted files too, and
+        a name git quoted is ASCII and cannot be damaged this way. So with git's own default a
+        deleted file passes whatever its name.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        # $null when -ChangedFile was omitted, which names nothing to check.
+        [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$ChangedFile = @(),
+        [Parameter(Mandatory)] [string]$SourceRoot
+    )
+    $root = (Resolve-Path -LiteralPath $SourceRoot).Path
+    foreach ($f in $ChangedFile) {
+        if ($f -notmatch '[^\x00-\x7F].*\.psm?1"?$') { continue }
+        if (Test-Path -LiteralPath (ConvertTo-PSMutationChangedPath -Path $f -SourceRoot $root -SandboxRoot $root)) { continue }
+        return ("-ChangedFile names '{0}', and there is no such file under '{1}'. Its name holds " +
+            'characters outside ASCII, which a console with another code page changes on the way here, ' +
+            'so the file that did change would pass unchecked. Let git escape such names, with ' +
+            '`git -c core.quotepath=on diff --name-only`; a file the change deleted then passes too.') -f $f, $root
+    }
+    return ''
 }
 
 function Select-PSMutationScopedMutateFile {

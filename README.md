@@ -116,6 +116,10 @@ nothing and exits 0 — and read as a pass, that is a green gate that measured n
 list that *holds* files, none of which are in `mutate`, is a different situation: an ordinary
 documentation change, which passes and says so.
 
+**Leave git's `core.quotepath` on**, which is its default. Turned off, a console with another code
+page can damage a name such as `src/café.ps1`. A PowerShell name outside ASCII that arrives without
+git's escapes and matches no file is refused, because the file it stood for would go unchecked.
+
 The score is real — every mutant in those files was evaluated — but it is not the project's. So the
 report goes to `<report>.changed.json` and never the project's file, `mode` is `"Changed"`, and
 `changedFiles` sits beside the score in both the document and the result object. The schema

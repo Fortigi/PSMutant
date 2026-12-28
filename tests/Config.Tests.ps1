@@ -1566,6 +1566,54 @@ Describe 'Get-PSMutationChangedFileFault' {
     }
 }
 
+Describe 'Get-PSMutationDamagedNameFault' {
+    BeforeAll {
+        $script:dnRoot = Join-Path $TestDrive 'dn'
+        New-Item -ItemType Directory -Path (Join-Path $script:dnRoot 'src') -Force | Out-Null
+        # Built from code points, because this file holds ASCII only.
+        $script:dnReal = 'src/caf{0}.ps1' -f [char]0xE9
+        $script:dnDamaged = 'src/caf{0}{1}' -f [char]0x251C, [char]0xAE
+        '1' | Set-Content -LiteralPath (Join-Path $script:dnRoot $script:dnReal)
+        function script:NameFault {
+            param([string[]]$Files)
+            Get-PSMutationDamagedNameFault -ChangedFile $Files -SourceRoot $script:dnRoot
+        }
+    }
+
+    It 'refuses a name outside ASCII that matches no file, and says how to have git escape it' -ForEach @(
+        @{ Extension = '.ps1' }
+        @{ Extension = '.psm1' }
+    ) {
+        # The bytes of a real name, read in code page 850. Taken for a file outside mutate, it
+        # would pass over the file that did change.
+        $name = "$script:dnDamaged$Extension"
+        $f = NameFault -Files @($name)
+        $f | Should-BeLikeString "-ChangedFile names '$name', and there is no such file under '$script:dnRoot'. Its name holds*"
+        $f | Should-BeLikeString '*changes on the way here, so the file*pass unchecked. Let git escape such names, with*a file the change deleted then passes too.'
+    }
+
+    It 'refuses a damaged name that git quoted for another reason' {
+        # With core.quotepath off, a quote in the name is escaped and the rest is left as it is.
+        NameFault -Files @("`"$script:dnDamaged\`"x.ps1`"") | Should-BeLikeString '-ChangedFile names*'
+    }
+
+    It 'finds the damaged name behind entries that are fine' {
+        NameFault -Files @('', 'src/gone.ps1', $script:dnReal, "$script:dnDamaged.ps1") |
+            Should-BeLikeString "-ChangedFile names '$script:dnDamaged.ps1'*"
+    }
+
+    It 'accepts <Why>' -ForEach @(
+        @{ Why = 'a deleted file with an ordinary name'; Name = 'src/gone.ps1' }
+        @{ Why = 'a deleted file whose name git escaped'; Name = '"src/gon\303\251.ps1"' }
+        @{ Why = 'a missing file that is not PowerShell'; Name = "docs/caf$([char]0xE9).md" }
+        @{ Why = 'a name that only contains the extension'; Name = "docs/caf$([char]0xE9).ps1.md" }
+        @{ Why = 'a changed file outside ASCII that is there'; Name = "src/caf$([char]0xE9).ps1" }
+    ) {
+        # The diff in the documented command lists deleted files, so a missing file is ordinary.
+        NameFault -Files @($Name) | Should-Be ''
+    }
+}
+
 Describe 'Select-PSMutationScopedMutateFile' {
     BeforeAll {
         $script:sbRootScope = Join-Path $TestDrive 'sb'
@@ -1775,6 +1823,14 @@ Describe 'Get-PSMutationInputFault' {
         Get-PSMutationInputFault -SourceRoot $script:ifRoot -ListOnly $false -Recheck $false -UpdateBaseline $false `
             -MergeIntoBaseline $false -Changed $true -ChangedFile @() -ChangedLine @{ 'src/a.ps1' = @(1) } |
             Should-MatchString 'empty list'
+    }
+
+    It 'reports a damaged -ChangedFile name before the -ChangedLine key that differs from it' {
+        # Only one of the two arrived damaged. The key is right, so naming it would mislead.
+        $name = 'src/caf{0}{1}.ps1' -f [char]0x251C, [char]0xAE
+        Get-PSMutationInputFault -SourceRoot $script:ifRoot -ListOnly $false -Recheck $false -UpdateBaseline $false `
+            -MergeIntoBaseline $false -Changed $true -ChangedFile @($name) -ChangedLine @{ 'src/b.ps1' = @(1) } |
+            Should-BeLikeString "-ChangedFile names '$name'*"
     }
 
     It 'reports a -ChangedLine fault when nothing else is wrong' {

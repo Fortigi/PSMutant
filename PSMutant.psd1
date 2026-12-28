@@ -43,6 +43,7 @@
             ReleaseNotes = 'PSMutant 0.10.1
 
 - A changed file with a special character in its name is no longer skipped.
+- A changed PowerShell file whose name arrives damaged stops the run.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.1'
         }

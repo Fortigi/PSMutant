@@ -9,6 +9,12 @@ file passed with no mutant. Such names are now read as git means them, in `-Chan
 keys of `-ChangedLine`, and `changedFiles` in the report holds the real name. A gate on changed files
 can fail on a file it passed over before.
 
+**A changed PowerShell file whose name arrives damaged stops the run.** With `core.quotepath` off, git
+prints `src/café.ps1` as it is, and a Windows console with another code page turns that into a name no
+file has. The run passed without looking at the file. It now stops, and asks you to let git escape
+such names with `git -c core.quotepath=on diff --name-only`. A deleted file still passes, unless its
+name holds a special character that git did not escape.
+
 ## [0.10.0] - 2026-12-28
 
 ### For consumers
