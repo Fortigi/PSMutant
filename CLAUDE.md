@@ -40,7 +40,11 @@ More: [developing](docs/decisions/developing.md), [gates and CI](docs/decisions/
   `### For consumers` entry is a paragraph that opens with a bold sentence. Edit the changelog only,
   and don't paste pull request summaries together.
 - Before adding under `[Unreleased]`, check that the version below it is on the gallery.
-- A published gallery version cannot be withdrawn. `publish.yml` never cancels a run in progress.
+- **A published gallery version cannot be withdrawn, so `publish.yml` keeps every gate before it**: the
+  suite, CI passed for that exact commit, tag equals `ModuleVersion`, release consistency, and a real
+  mutation run of the staged package that must leave survivors. A version already on the gallery is
+  skipped with a warning. It never cancels a run in progress.
+- The bump rules and `-ChangedFile` (never a git ref) are the same in PSComplexity. Change both or none.
 
 More: [releases](docs/decisions/releases.md).
 
@@ -53,7 +57,10 @@ More: [releases](docs/decisions/releases.md).
   **manifest** path of that one. Never list Pester in the manifest's `RequiredModules`.
 - Detect a Pester feature by its presence, never by version.
 - Coverage keeps `UseBreakpoints = $true`; a nested Pester run destroys the default tracer.
-- No verdict from a child is an error, never a kill.
+- A child that gives no verdict or cannot load Pester is an error, never a kill. The
+  compatibility gate proves it with a fixture that **must** leave survivors; keep that.
+- **Never change the Pester in the caller's session.** Only a Pester that PSMutant starts itself may be
+  adjusted.
 
 More: [Pester versions](docs/decisions/pester-versions.md).
 
@@ -69,15 +76,16 @@ More: [Pester versions](docs/decisions/pester-versions.md).
   code follows from that reason.
 - A new `src/*.ps1` goes in the list in `PSMutant.psm1`, in dependency order. Keep that list: no
   `NestedModules`, no classes. A new call between two files needs an entry in
-  `tests/Layering.Tests.ps1`, and the graph has no cycles.
+  `tests/Layering.Tests.ps1`, one per pair of files, and the graph has no cycles.
 - A `$script:` value is read only in the file that writes it. A function lives with its subject, not
   its form; if the file's docstring no longer fits, fix it.
 - ASCII only in `src/`, `tests/` and `tools/`. A ternary only when it fits on one line.
 - File headers in `src/` are `#` lines: a `<# #>` block above a function becomes its help. Help names
   only topics that ship; there is no `about_` topic, the schema describes the config.
-- A comment says which failure the line prevents, in the present tense, with no history and no issue
-  numbers. History goes in the changelog or the issue; why a file exists goes in `docs/decisions/`.
-  A corrected reason there or in the self config says what it used to claim.
+- A comment says which failure the line prevents, in the present tense, with no history and no issue numbers.
+  History goes in the changelog or the issue; why a file exists goes in `docs/decisions/`. Where a wrong
+  assumption is tempting (the sandbox name, Pester not in `RequiredModules`), the whole argument stays beside
+  the code. A corrected reason there or in the self config says what it used to claim.
 - Test a claim about PowerShell or .NET before designing around it. When a check finds nothing,
   first prove that it can find something, then record the result. Review with a new question, not by
   rereading the same files.
@@ -103,24 +111,32 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 
 - One execution path: a serial run is a pool of one. One sandbox per worker, with **both** source and
   tests taken from that copy, and a copied candidate.
+- `workers` is opt-in and defaults to 1. More than one is only right when the tests touch nothing
+  outside their sandbox: no fixed port, no absolute temp path. Otherwise verdicts are wrong without
+  an error.
 - Results are recorded in candidate order into a list the caller owns. The partial report is written
   from a `finally` (`catch` misses Ctrl-C) and never has a score.
 - Close a worker by **removing** its key, over a snapshot of the keys. A timeout discards only that
   worker, without waiting. A process worker that died is released through its process, never by
   disposing its runspace.
 - The renewal counts (50 per runspace, 500 per process) are decisions; don't raise them.
-- The baseline runs each test file alone, in a clean runspace or in processes with their own sandbox
-  copies, never in this module's scope. A file that only passes after another is refused, with a
-  clear message. Close those processes before the first mutant; map their covered lines to the primary
-  sandbox. A folder with a hidden test file runs whole.
-- Before the loop, not inside it, every worker proves each covering suite green.
-- Escape every path given to Pester in all three places. For source files, also keep
-  `Use-PSMutationLiteralBreakpoint`.
+- The baseline gives each test file its own Pester run, never in this module's scope: one after another in a
+  clean runspace, or **side by side only in separate processes**, each with its own sandbox copy. Side by side
+  in one process they fill its script cache, and covered lines go missing. A file that only passes after
+  another is refused, with a clear message. Close those processes before the first mutant; map their covered
+  lines to the primary sandbox. A folder with a hidden test file runs whole.
+- Before the loop, not inside it, every worker proves each covering suite green, through the same shell
+  preparation a mutant uses (`Get-PSMutationSuiteShell`).
+- Escape every path given to Pester in all three places. For source files, `Use-PSMutationLiteralBreakpoint`
+  is needed too: only in the baseline's own Pester, and only when a path needs it.
 - Code under test is read afresh: remove the sandbox's modules before each run, refuse what cannot be
-  reloaded, and mark the tests per mutant when the source has a class or enum.
+  reloaded, and mark the tests per mutant when the source has a class or enum,
+  restoring their exact bytes.
 - The child body is a script block with parameters, never a string or lines added to it.
-- Timeouts: scale by workers only a time measured **alone**, and never scale the floor. A limit below
-  the unmutated suite's own time is refused, not raised. The run has a loose limit too, checked
+- A mutant that runs out of time counts as killed, so a limit that is too short makes the score too good.
+  Scale by workers only a time measured **alone**, and never scale the floor. The limit per mutant comes from
+  the baseline's `WallSeconds`, not from the sum of the files. The run limit is divided by the workers. A
+  limit below the unmutated suite's own time is refused, not raised. The run limit is loose and checked
   between mutants. The scheduler waits for the soonest deadline; it does not poll.
 - `killersFirst` stays off, by default and in the self config: only the whole covering files give the
   exact verdict. A killer list is complete only when `killersComplete` says so; only then may
@@ -142,8 +158,9 @@ Every temp file goes in the sandbox or deletes itself: the sweep only finds know
 
 ## Sandbox and paths
 
-- The sandbox name has 128 random bits. An existing path is refused, never cleared. After creation it
-  must be a plain directory. The sweep skips links and still accepts the old name form.
+- The sandbox name has 128 bits from `RandomNumberGenerator`, not `Get-Random` and not a GUID: nobody may be
+  able to predict it. An existing path is refused, never cleared. After creation it must be a plain directory.
+  The sweep skips links and sandboxes of a running process, and still accepts the old name form.
 - Every config path goes through the mapper, which checks that the **result** is inside the sandbox.
 - Convert sandbox paths to repository paths at one point, before they reach a report. Compare paths
   only in the same form.
@@ -155,7 +172,8 @@ More: [sandbox and paths](docs/decisions/sandbox-and-paths.md).
 - Functions return lines with a **role**, never a colour. `src/PSMutation.Output.ps1` holds the only
   `Write-Host`. An unknown role throws; a new role is a promise to every renderer.
 - `-Quiet` is handled only in `Write-PSMutationOutput`; callers pass it on. Annotations are the one
-  exception: they are not silenced. They have no colour and read `-Data`, never the text.
+  exception: they are not silenced. They have no colour and read `-Data`, never the text. The renderer gets
+  its format passed in and never reads the environment.
 
 More: [output](docs/decisions/output.md).
 
@@ -177,8 +195,8 @@ More: [operators](docs/decisions/operators.md).
 - `schemas/v1/config.schema.json` **is** the config format, read at run time. A new key goes there and
   in the README table, with no copy in code. A missing schema throws. Check in this order: key name,
   missing or empty, schema.
-- An unknown key is an error that names the key. A `tests` key must name a file in `mutate`;
-  `_` comments are allowed only at the top level.
+- An unknown key or operator is an error that names it, never a warning. A `tests` key must name a file in
+  `mutate`; `_` comments are allowed only at the top level.
 - Compare resolved values, never raw ones. Each value has a resolver with a documented default and a
   test for it; test `$null -ne` where `0` or `''` is valid. `thresholds.break` may be absent. A default
   of `$false` needs no guard for an absent key.
@@ -196,7 +214,7 @@ More: [operators](docs/decisions/operators.md).
   report impossible in the schema, such as a partial one with a score.
 - Schemas: validate the report **file**, not a parsed object. Test that a new rule can fail:
   `Test-Json` ignores `not`. Prefer a type union to `oneOf`, and key a condition on the common shape.
-  A description says what the field is.
+  Validate a document with every value the writer can produce. A description says what the field is.
 
 More: [config and commands](docs/decisions/config-and-commands.md),
 [schemas](docs/decisions/schemas.md).
@@ -209,6 +227,7 @@ More: [config and commands](docs/decisions/config-and-commands.md),
   one mutant cannot be in both. A fixed entry or a file that left the scope is a fault.
   `-UpdateBaseline` writes on a failing run too.
 - A scoped run judges only declarations in its scope. Per-file scores call `Get-PSMutationScore`.
+- A stale equivalent is reported before a missed threshold.
 - A recheck applies no threshold: its exit code is always 0.
 - Resume and merge share one staleness guard. Check compatibility in both directions.
 - An incremental key covers the files a suite really ran, as measured.
@@ -225,11 +244,14 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
 - Versions and lint paths come from `.github/pins.env`, never inline. Action SHAs are pinned per
   workflow. Install a pinned module only if missing, assert it is there, and
   import it with `-RequiredVersion`.
+- The lint gate refuses to run over nothing; empty input must never look like a pass.
 - Exclude a lint rule by name with a reason, never by severity.
 - Don't write a count that changes into prose; let a script print it.
 - Every workflow has a concurrency group and `timeout-minutes`.
 - The gate plan lists **safe** paths; an unknown path or empty list runs everything. Only pull requests
-  are planned or reuse `main`'s verdicts. Skip with `if:` in the job, never with `paths:`.
+  are planned or reuse `main`'s verdicts. A pull request that changes a data file
+  in a sandboxed folder reuses nothing. Skip with `if:` in the job, never with `paths:`.
+- The order gate runs the suite reversed **and** compares the environment before and after.
 - Failure messages name environment variables, never their values.
 - A compatibility leg is the newest patch of its minor. An exemption carries a reason that is checked.
 - GitHub release lists are paged, `@(Invoke-RestMethod ...)` nests, and `Find-Module` versions are
