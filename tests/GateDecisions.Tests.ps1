@@ -887,6 +887,18 @@ Describe 'Get-PSMutantUngatedJobFault' {
         @(Get-PSMutantUngatedJobFault -Line (JobList '[gates, mutation]')) -join ' ' | Should-Be ''
     }
 
+    It 'reads a list over several lines, and still names what is missing from it' {
+        $block = @("", '      - gates', '      # why', '      - mutation')
+        $flow = @("[", '      gates,', '      mutation # why', '    ]')
+        foreach ($n in $block, $flow) {
+            $lines = @(foreach ($l in (JobList 'HERE')) { if ($l -eq '    needs: HERE') { "    needs: $($n[0])".TrimEnd(); $n | Select-Object -Skip 1 } else { $l } })
+            @(Get-PSMutantUngatedJobFault -Line $lines) -join ' ' | Should-Be ''
+            $f = @(Get-PSMutantUngatedJobFault -Line @($lines | Where-Object { $_ -notmatch '^      (- )?mutation' }))
+            $f.Count | Should-Be 1
+            $f[0] | Should-BeLikeString "*does not wait for the job 'mutation'*"
+        }
+    }
+
     It 'names the job that can fail unseen, and only that one' {
         # The single-value spelling too, because that is what a workflow with one job has.
         foreach ($n in 'gates', '[gates]') {
@@ -978,6 +990,16 @@ Describe 'Get-PSMutantSwallowedFailureFault' {
         $f[0] | Should-BeLikeString "The job 'gates' has 'exclude'*"
     }
 
+    It 'leaves the word exclude alone in <_>' -ForEach '          Get-ChildItem ./src -Exclude x | exclude', '        shell: pwsh # exclude: nothing' {
+        @(EditedFault -After '      - name: Unit tests' -Add $_) -join ' ' | Should-Be ''
+    }
+
+    It 'reads if: always() inside an expression too' {
+        $lines = @(foreach ($l in $script:ciLine) { if ($l -eq '    if: always()') { '    if: ${{ always() }}' } else { $l } })
+        $lines -contains '    if: ${{ always() }}' | Should-BeTrue
+        @(Get-PSMutantSwallowedFailureFault -Line $lines) -join ' ' | Should-Be ''
+    }
+
     It 'catches an aggregate that a failed job would skip' {
         $f = @(EditedFault -Drop '    if: always()')
         $f -join ' ' | Should-BeLikeString "'test' has no 'if: always()'*"
@@ -1009,7 +1031,7 @@ Describe 'Get-PSMutantStepConditionFault' {
 
     It 'catches a misspelled plan output' {
         # GitHub reads an output that does not exist as empty, so the step is skipped on every run.
-        $f = @(ConditionFault -Find "        if: steps.plan.outputs.selfmutation == 'true'" -Replace "        if: steps.plan.outputs.selfmutations == 'true'")
+        $f = @(ConditionFault -Find "        if: steps.plan.outputs.selfmutation != 'false'" -Replace "        if: steps.plan.outputs.selfmutations != 'false'")
         $f.Count | Should-Be 1
         $f[0] | Should-BeLikeString "The step 'Mutation test PSMutant against itself (gated)' has the condition*"
     }
@@ -1024,6 +1046,48 @@ Describe 'Get-PSMutantStepConditionFault' {
         $f = @(ConditionFault -Find $script:suite -Replace '      - if: false', $script:suite.Replace('- name', '  name'))
         $f.Count | Should-Be 1
         $f[0] | Should-BeLikeString "The step '' has the condition 'false'*"
+    }
+}
+
+Describe 'Get-PSMutantMissingCheckFault' {
+    BeforeAll {
+        $script:ciLine = @(Get-Content -LiteralPath (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'))
+        function script:MissingFault {
+            # ci.yml with one line, which must be there, replaced by others.
+            param([string]$Find, [string[]]$Replace = @())
+            $script:ciLine -ccontains $Find | Should-BeTrue -Because "'$Find' must be a line of ci.yml"
+            return @(Get-PSMutantMissingCheckFault -Line @(foreach ($l in $script:ciLine) { if ($l -ceq $Find) { $Replace } else { $l } }))
+        }
+    }
+
+    It 'holds for ci.yml as shipped' {
+        @(Get-PSMutantMissingCheckFault -Line $script:ciLine) -join "`n" | Should-Be ''
+    }
+
+    It 'catches a plan step whose id is <Case>' -ForEach @{ Case = 'renamed'; To = @('        id: gateplan') }, @{ Case = 'removed'; To = @() } {
+        $f = @(MissingFault -Find '        id: plan' -Replace $To)
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "ci.yml reads steps.plan, but no step has 'id: plan'*"
+    }
+
+    It 'catches both legs of the matrix running on Linux' {
+        $f = @(MissingFault -Find '    runs-on: ${{ matrix.os }}' -Replace '    runs-on: ubuntu-latest')
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The job 'gates' has a matrix over os but runs on 'ubuntu-latest'*"
+    }
+
+    It 'catches a step that is gone from the job <Job>: <Step>' -ForEach @(
+        @{ Job = 'gates'; Step = 'Unit tests'; Line = '      - name: Unit tests' }
+        @{ Job = 'mutation'; Step = '*plan'; Line = '      - *plan' }
+        @{ Job = 'test'; Step = 'Every job passed'; Line = '      - name: Every job passed' }
+    ) {
+        $f = @(MissingFault -Find $Line -Replace "      # $($Line.Trim())")
+        $f.Count | Should-Be 1
+        $f[0].StartsWith("The job '$Job' has no step '$Step',") | Should-BeTrue -Because $f[0]
+    }
+
+    It 'allows a step nobody listed' {
+        @(MissingFault -Find '      - name: Unit tests' -Replace '      - name: Something new', '        run: x', '      - name: Unit tests') -join ' ' | Should-Be ''
     }
 }
 
@@ -1063,7 +1127,8 @@ Describe 'Test-PSMutantJobResult.ps1' {
             foreach ($e in @(
                     @{ At = '  gates:'; Add = '  gates:', '    continue-on-error: true'; Say = "*'gates' has continue-on-error*" }
                     @{ At = '    needs: [gates, mutation]'; Add = @('    needs: [mutation]'); Say = "*does not wait for the job 'gates'*" }
-                    @{ At = "        if: steps.plan.outputs.selfmutation == 'true'"; Add = @('        if: false'); Say = "*has the condition 'false'*" })) {
+                    @{ At = "        if: steps.plan.outputs.selfmutation != 'false'"; Add = @('        if: false'); Say = "*has the condition 'false'*" }
+                    @{ At = '        id: plan'; Add = @(); Say = '*reads steps.plan*' })) {
                 @(foreach ($l in $lines) { if ($l -eq $e.At) { $e.Add } else { $l } }) | Set-Content -LiteralPath $file
                 { & $script:tool -NeedsJson $script:good -WorkflowFile $file } | Should-Throw -ExceptionMessage $e.Say
             }

@@ -1097,6 +1097,14 @@ function Get-PSMutantGatePlan {
     return [pscustomobject]@{ SelfMutation = $plan.SelfMutation; Compatibility = $plan.Compatibility; Reuse = $reuse.Reuse; Reason = $reason.ToArray() }
 }
 
+function Get-PSMutantNeedName {
+    # The job names in one line of a `needs` value, whichever way the list is written.
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyString()] [string]$Text)
+    return [string[]]@([regex]::Matches(($Text -replace '#.*$', ''), '[\w-]+').Value | Where-Object { $_ })
+}
+
 function Get-PSMutantUngatedJobFault {
     <#
     .SYNOPSIS
@@ -1124,16 +1132,18 @@ function Get-PSMutantUngatedJobFault {
     $needs = @{}
     $job = $null
     $inJobs = $false
+    $inNeeds = $false
     foreach ($l in $Line) {
         if ($l -match '^\S' -and $l -notmatch '^#') { $inJobs = $l -match '^jobs:'; $job = $null }
-        elseif ($inJobs -and $l -match '^  ([\w-]+):\s*(#.*)?$') { $job = $Matches[1]; $needs[$job] = @() }
+        elseif ($inJobs -and $l -match '^  ([\w-]+):\s*(#.*)?$') { $job = $Matches[1]; $needs[$job] = @(); $inNeeds = $false }
         elseif ($inJobs -and $l -match '^ {1,3}[^\s#]') {
             $faults.Add("The line '$($l.Trim())' stands where a job name does and cannot be read as one, so nothing checks that '$Aggregate' waits for that job. Write the name plain: 'lint:'.")
             $job = $null
         }
-        elseif ($job -and $l -match '^    needs:\s*\[?([^\]#]*)') {
-            $needs[$job] = @($Matches[1] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-        }
+        # A list may go on over the next lines, as `- gates` or inside the brackets.
+        elseif ($job -and $l -match '^    needs:(.*)$') { $needs[$job] = @(Get-PSMutantNeedName -Text $Matches[1]); $inNeeds = $true }
+        elseif ($inNeeds -and $l -match '^ {4,}[-\]\s]\s*(.*)$') { $needs[$job] += @(Get-PSMutantNeedName -Text $Matches[1]) }
+        elseif ($l -match '^    [^\s#]') { $inNeeds = $false }
     }
     if (-not $needs.ContainsKey($Aggregate)) {
         $faults.Add("No job named '$Aggregate' was found. The branch ruleset and publish.yml wait for that check, so without it nothing merges and nothing ships.")
@@ -1167,7 +1177,7 @@ function Get-PSMutantSwallowedFailureFault {
           skipped required check as passed.
 
         - `exclude` in a matrix. The leg it drops, such as all of Windows, never runs, and the other
-          legs still count as success. Refused by its word, wherever it stands outside a comment.
+          legs still count as success.
 
         `continue-on-error` in any other spelling or place is a fault too, -MayFail or not. YAML has
         more spellings than a pattern here would know, and one it missed would pass.
@@ -1190,7 +1200,7 @@ function Get-PSMutantSwallowedFailureFault {
         # A new step forgets the last one's name, so an unnamed step cannot borrow an allowed one.
         if ($l -match '^      - ') { $step = '' }
         if ($l -match '^      (?:- |  )name:\s*(.+?)\s*$') { $step = $Matches[1] }
-        if ($job -eq $Aggregate -and $l -match '^    if:\s*always\(\)\s*$') { $always = $true }
+        if ($job -eq $Aggregate -and $l -match '^    if:\s*(always\(\)|\$\{\{\s*always\(\)\s*\}\})\s*(#.*)?$') { $always = $true }
         if ($l -match '^    continue-on-error:') {
             $faults.Add("The job '$job' has continue-on-error, so it counts as success when it fails.")
         }
@@ -1200,7 +1210,9 @@ function Get-PSMutantSwallowedFailureFault {
         elseif ($l -match 'continue-on-error' -and $l -notmatch '^\s*#' -and $l -notmatch '^      (?:- |  )continue-on-error:') {
             $faults.Add("The line '$($l.Trim())' mentions continue-on-error in a form this check does not read. Write it plain, on a line of its own under the step.")
         }
-        if ($l -cmatch '\bexclude\b' -and $l -notmatch '^\s*#') {
+        # The key in any spelling, and not the word in a command or a comment. A hash after a quote may
+        # be text, so there the whole line is read.
+        if (($l -replace '^([^"'']*?)(^|\s)#.*$', '$1') -cmatch '(^|[\s{,])["'']?exclude["'']?\s*:|\?\s+["'']?exclude\b') {
             $faults.Add("The job '$job' has 'exclude', so a leg of its matrix can disappear while the job still counts as success. Take the value out of the matrix list instead.")
         }
     }
@@ -1213,12 +1225,12 @@ function Get-PSMutantSwallowedFailureFault {
 # The steps of ci.yml that may be skipped, and the exact condition each may have.
 $script:PSMutantStepCondition = @{
     'Block isolation (every Describe/Context passes alone)'                         = "matrix.os == 'ubuntu-latest'"
-    'Cache downloaded PowerShell runtimes'                                          = "matrix.os == 'windows-latest' && steps.plan.outputs.compatibility == 'true'"
-    'PowerShell compatibility (every supported PowerShell, one leg per minor)'      = "matrix.os == 'windows-latest' && steps.plan.outputs.compatibility == 'true'"
-    'Pester compatibility guard (runs under the version the suite does not use)'    = "steps.plan.outputs.compatibility == 'true'"
-    "Main's self-mutation report, for reuse"                                        = "steps.plan.outputs.selfmutation == 'true' && steps.plan.outputs.reuse == 'true'"
-    'Mutation test PSMutant against itself (gated)'                                 = "steps.plan.outputs.selfmutation == 'true'"
-    'Keep the self-mutation report'                                                 = "always() && steps.plan.outputs.selfmutation == 'true'"
+    'Cache downloaded PowerShell runtimes'                                          = "matrix.os == 'windows-latest' && steps.plan.outputs.compatibility != 'false'"
+    'PowerShell compatibility (every supported PowerShell, one leg per minor)'      = "matrix.os == 'windows-latest' && steps.plan.outputs.compatibility != 'false'"
+    'Pester compatibility guard (runs under the version the suite does not use)'    = "steps.plan.outputs.compatibility != 'false'"
+    "Main's self-mutation report, for reuse"                                        = "steps.plan.outputs.selfmutation != 'false' && steps.plan.outputs.reuse == 'true'"
+    'Mutation test PSMutant against itself (gated)'                                 = "steps.plan.outputs.selfmutation != 'false'"
+    'Keep the self-mutation report'                                                 = "always() && steps.plan.outputs.selfmutation != 'false'"
 }
 
 function Get-PSMutantStepConditionFault {
@@ -1239,9 +1251,81 @@ function Get-PSMutantStepConditionFault {
             if ($l -match '^      (?:- |  )name:\s*(.+?)\s*$') { $step = $Matches[1] }
             # Any spelling of the key at a step's own depth, or inside `- { ... }`.
             if ($l -match '^      (?:- |  )\s*(?:\{.*)?["'']?\bif\b["'']?\s*:\s*(.*?)\s*$' -and ($step -eq '' -or $Allowed[$step] -cne $Matches[1])) {
-                "The step '$step' has the condition '$($Matches[1])', which tools/GateDecisions.ps1 does not list for it. A skipped step leaves its job green."
+                "The step '$step' has the condition '$($Matches[1])', which is not the one listed for it. A skipped step leaves its job green. If the condition is right, put it in PSMutantStepCondition in tools/GateDecisions.ps1."
             }
         })
+}
+
+# The steps each job of ci.yml must have, by name, or by anchor or alias for a step without one. A step
+# may be added without listing it; one listed here cannot go without this list changing too.
+$script:PSMutantJobStep = @{
+    gates    = @(
+        '&checkout'
+        'Gate plan (which expensive gates this change can affect)'
+        'Load pinned versions'
+        'Install pinned modules'
+        'Module manifest is valid + imports'
+        'CI parity (the capabilities both repos share)'
+        'Release consistency (ModuleVersion, CHANGELOG, ReleaseNotes)'
+        'Lint (PSScriptAnalyzer)'
+        'Unit tests'
+        'Order independence (the suite, reversed)'
+        'Block isolation (every Describe/Context passes alone)'
+        'Coverage gate (100%)'
+        'Complexity gate (PSComplexity)'
+        'PowerShell compatibility (every supported PowerShell, one leg per minor)'
+        'Pester compatibility guard (runs under the version the suite does not use)'
+    )
+    mutation = @('*checkout', '*plan', '*pins', '*modules', 'Mutation test PSMutant against itself (gated)')
+    test     = @('*checkout', 'Every job passed')
+}
+
+function Get-PSMutantMissingCheckFault {
+    <#
+    .SYNOPSIS
+        The checks in a workflow that no longer run, or not where they seem to, with every job green.
+    .DESCRIPTION
+        - A step on the list that its job does not have.
+        - `steps.<id>` for an id no step has. GitHub reads its outputs as empty and reports nothing.
+        - A matrix over `os` whose job does not run on `matrix.os`: every leg is then the same system.
+
+        A step whose `run` is emptied is NOT seen. That takes reading what each command does.
+    #>
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line,
+        [hashtable]$Required = $script:PSMutantJobStep
+    )
+    $job = ''
+    $steps = @{}
+    $runsOn = @{}
+    $overOs = [System.Collections.Generic.List[string]]::new()
+    $ids = [System.Collections.Generic.List[string]]::new()
+    $used = [System.Collections.Generic.List[string]]::new()
+    foreach ($l in $Line) {
+        if ($l -match '^\s*#') { continue }
+        if ($l -match '^  ([\w-]+):') { $job = $Matches[1]; $steps[$job] = @() }
+        elseif ($l -match '^    runs-on:\s*(.+?)\s*(\s#.*)?$') { $runsOn[$job] = $Matches[1] }
+        elseif ($l -match '^        os:') { $overOs.Add($job) }
+        elseif ($l -match '^      - ([&*][\w-]+)\s*$') { $steps[$job] += $Matches[1] }
+        elseif ($l -match '^      (?:- |  )name:\s*(.+?)\s*$') { $steps[$job] += $Matches[1] }
+        elseif ($l -match '^      (?:- |  )id:\s*([\w-]+)') { $ids.Add($Matches[1]) }
+        foreach ($m in [regex]::Matches($l, '\bsteps\.([\w-]+)\.')) { $used.Add($m.Groups[1].Value) }
+    }
+    return [string[]]@(
+        foreach ($j in $Required.Keys | Sort-Object) {
+            foreach ($n in $Required[$j]) {
+                if ($steps[$j] -cnotcontains $n) { "The job '$j' has no step '$n', so that check does not run. If that is right, take it out of PSMutantJobStep in tools/GateDecisions.ps1." }
+            }
+        }
+        foreach ($u in $used | Sort-Object -Unique) {
+            if ($ids -cnotcontains $u) { "ci.yml reads steps.$u, but no step has 'id: $u'. Its outputs are then empty, without an error." }
+        }
+        foreach ($j in $overOs) {
+            if ($runsOn[$j] -notmatch '^\$\{\{\s*matrix\.os\s*\}\}$') { "The job '$j' has a matrix over os but runs on '$($runsOn[$j])', so every leg runs on the same system. Use runs-on: `${{ matrix.os }}." }
+        }
+    )
 }
 
 function Get-PSMutantJobResultFault {
