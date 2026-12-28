@@ -21,6 +21,12 @@ file from the repository root, as `pkg/src/a.ps1`. With `-SourceRoot ./pkg`, `-C
 from the repository root as well as from `-SourceRoot`, and so do the keys of `-ChangedLine`. A list
 made with `git diff --relative` keeps working. A gate on such a package can fail where it passed before.
 
+**Merging or resuming no longer takes over kills that can be wrong.** With `killersFirst`, on by default
+from 0.8.0 to 0.9.2, a surviving mutant could count as killed, and `-MergeIntoBaseline` and
+`-ResumeFrom` copied that kill into the new score. The report now records the setting in
+`killersFirst`. Both options refuse a report made with it on, or one that does not say, unless the run
+has it on too. No report from before 0.10.1 says it, so run the full set once.
+
 ## [0.10.0] - 2026-12-28
 
 ### For consumers

@@ -2421,4 +2421,24 @@ Describe 'V' {
         Invoke-Hidden -Name 'first' -Extra @{ killersFirst = $true } |
             Should-Be '2 + -> - Killed|3 -eq -> -ne Killed|3 + -> - Killed|4 + -> - Killed'
     }
+
+    It 'does not carry those kills into a run without killersFirst, by merging or by resuming' {
+        $null = Invoke-Hidden -Name 'plain' -Extra @{}
+        $null = Invoke-Hidden -Name 'shortcut' -Extra @{ killersFirst = $true }
+        $plain = Join-Path $script:hd 'reports/plain.json'
+        $shortcut = Join-Path $script:hd 'reports/shortcut.json'
+        $before = Get-Content $shortcut -Raw
+        $run = @{ ConfigFile = Join-Path $script:hd 'plain.json'; SourceRoot = $script:hd; Quiet = $true }
+        # The report of the plain run merges, so it is the setting that refuses the other one.
+        (Invoke-PSMutation @run -RecheckFrom $plain -MergeIntoBaseline).Rechecked | Should-Be 2
+        { Invoke-PSMutation @run -RecheckFrom $shortcut -MergeIntoBaseline } |
+            Should-Throw -ExceptionMessage 'Cannot merge into*made with killersFirst on*'
+        Get-Content $shortcut -Raw | Should-Be $before
+        # The same verdicts as an interrupted run would have left them.
+        $doc = $before | ConvertFrom-Json
+        $doc | Add-Member -NotePropertyName mode -NotePropertyValue 'Partial'
+        $partial = Join-Path $script:hd 'reports/partial.json'
+        $doc | ConvertTo-Json -Depth 8 | Set-Content $partial -Encoding utf8
+        { Invoke-PSMutation @run -ResumeFrom $partial } | Should-Throw -ExceptionMessage 'Cannot resume from*made with killersFirst on*'
+    }
 }
