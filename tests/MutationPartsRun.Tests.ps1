@@ -115,7 +115,7 @@ Describe 'Invoke-PSMutantMutationPart.ps1 beside a whole run' {
         $exe = (Get-Process -Id $PID).Path
         # The CI variables are cleared in the child, because PSMutant annotates the pull request when
         # they are set, about files that are not in the repository.
-        $done = $jobs | ForEach-Object -ThrottleLimit 4 -Parallel {
+        $child = {
             $quiet = '$env:GITHUB_ACTIONS = $null; $env:TF_BUILD = $null; '
             $command = $_.Part -eq 'whole' ?
                 "Import-Module '$using:module'; exit (Invoke-PSMutation -ConfigFile '$($_.Root)/psmutant.self.config.json' -SourceRoot '$($_.Root)' -Quiet).ExitCode" :
@@ -123,7 +123,11 @@ Describe 'Invoke-PSMutantMutationPart.ps1 beside a whole run' {
             $text = & $using:exe -NoProfile -NonInteractive -Command ($quiet + $command) 2>&1 | Out-String
             [pscustomobject]@{ Key = $_.Key; ExitCode = $LASTEXITCODE; Text = $text }
         }
-        foreach ($d in $done) { $script:run[$d.Key] = $d }
+        foreach ($d in ($jobs | ForEach-Object -ThrottleLimit 4 -Parallel $child)) { $script:run[$d.Key] = $d }
+        # The same part once more, now that its report exists: a pull request starts from main's.
+        $again = [pscustomobject]@{ Key = 'Good/again'; Root = $script:project.Good; Part = 'other-files' }
+        $script:first = Get-Content -LiteralPath (Join-Path $again.Root 'reports/ps-mutation-self-other-files.json') -Raw | ConvertFrom-Json
+        $script:run['Good/again'] = $again | ForEach-Object -Parallel $child
 
         function Get-Verdict {
             # One string per mutant, over one report or several. A mutant spanning lines of two
@@ -152,6 +156,14 @@ Describe 'Invoke-PSMutantMutationPart.ps1 beside a whole run' {
         # The default in Get-Label, or the check on uncovered mutants would fail every real part.
         $left = foreach ($i in 1..3) { (Get-Content -LiteralPath (Join-Path $script:project.Good "reports/ps-mutation-self-runner-$i.changed.json") -Raw | ConvertFrom-Json).uncoveredMutants }
         (@($left.Description) -join ',') | Should-Be '2 -> 3'
+    }
+
+    It 'gives the same verdicts when it starts from an earlier report' {
+        $script:run['Good/again'].ExitCode | Should-Be 0 -Because $script:run['Good/again'].Text
+        $second = Get-Content -LiteralPath (Join-Path $script:project.Good 'reports/ps-mutation-self-other-files.json') -Raw | ConvertFrom-Json
+        # Reuse has to have happened, or this is the first run twice.
+        @($second.mutants | Where-Object Reused).Count | Should-Be $script:first.total
+        ($second.mutants | ForEach-Object { "$($_.Id) $($_.Status)" }) -join ',' | Should-Be (($script:first.mutants | ForEach-Object { "$($_.Id) $($_.Status)" }) -join ',')
     }
 
     It 'refuses a declaration that matches one mutant in each of two slices' {
