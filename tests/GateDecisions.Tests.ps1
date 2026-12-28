@@ -768,7 +768,7 @@ Describe 'Get-PSMutantGatePlan' {
 
     It 'skips self-mutation, and only it, for a test file that covers nothing' {
         # The two gates read different things, so one plan answers each separately.
-        $p = Plan @('tests/GateDecisions.Tests.ps1', 'tools/Get-PSMutantGatePlan.ps1')
+        $p = Plan @('tests/GateDecisions.Tests.ps1', 'tools/Test-PSMutantPackage.ps1')
         Should-BeFalse -Actual $p.SelfMutation
         Should-BeFalse -Actual $p.Compatibility
         $p = Plan @('tests/Runner.Tests.ps1')
@@ -790,6 +790,12 @@ Describe 'Get-PSMutantGatePlan' {
             Should-BeTrue -Actual (Plan @($f)).SelfMutation -Because $f
         }
         Should-BeTrue -Actual (Plan @('tools/GateDecisions.ps1')).Compatibility
+    }
+
+    It 'runs both for the script that decides whether they run' {
+        $p = Plan @('tools/Get-PSMutantGatePlan.ps1')
+        Should-BeTrue -Actual $p.SelfMutation
+        Should-BeTrue -Actual $p.Compatibility
     }
 
     It 'runs a gate for a path nobody listed' {
@@ -890,6 +896,13 @@ Describe 'Get-PSMutantUngatedJobFault' {
         }
     }
 
+    It 'refuses a job name it cannot read: <_>' -ForEach '  "lint":', "  'lint':", '  lint :', '  li.nt:', '  ? lint', '  lint: { runs-on: x }', '   lint:' {
+        # Unread, the job would be missing from needs without anybody noticing.
+        $f = @(Get-PSMutantUngatedJobFault -Line (@(JobList '[gates, mutation]') + $_ + '    runs-on: x'))
+        $f.Count | Should-Be 1
+        $f[0] | Should-MatchString "^The line '$([regex]::Escape($_.Trim()))' stands where a job name does"
+    }
+
     It 'refuses a workflow without the aggregate, or with nothing beside it' {
         @(Get-PSMutantUngatedJobFault -Line @('jobs:', '  gates:', '    runs-on: x')) -join ' ' |
             Should-BeLikeString "*No job named 'test'*"
@@ -907,8 +920,6 @@ Describe 'Get-PSMutantSwallowedFailureFault' {
     BeforeAll {
         # The real workflow, so each case is one edit away from what ships.
         $script:ciLine = @(Get-Content -LiteralPath (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'))
-        # Losing main's report only means that every mutant is evaluated.
-        $script:mayFail = @("Main's self-mutation report, for reuse")
         function script:EditedFault {
             param([string]$After, [string]$Add, [string]$Drop)
             $out = @(foreach ($l in $script:ciLine) {
@@ -916,17 +927,17 @@ Describe 'Get-PSMutantSwallowedFailureFault' {
                     if ($After -and $l -eq $After) { $Add }
                 })
             $out.Count | Should-NotBe $script:ciLine.Count -Because 'the edit must have changed the file'
-            return @(Get-PSMutantSwallowedFailureFault -Line $out -MayFail $script:mayFail)
+            return @(Get-PSMutantSwallowedFailureFault -Line $out)
         }
     }
 
     It 'holds for ci.yml as shipped' {
-        @(Get-PSMutantSwallowedFailureFault -Line $script:ciLine -MayFail $script:mayFail) -join "`n" | Should-Be ''
+        @(Get-PSMutantSwallowedFailureFault -Line $script:ciLine) -join "`n" | Should-Be ''
     }
 
     It 'names a step that may fail once nothing allows it' {
         # Without this the case above could pass because no step was ever read.
-        $f = @(Get-PSMutantSwallowedFailureFault -Line $script:ciLine)
+        $f = @(Get-PSMutantSwallowedFailureFault -Line $script:ciLine -MayFail @())
         $f.Count | Should-Be 1
         $f[0] | Should-BeLikeString "The step 'Main's self-mutation report, for reuse' in the job 'mutation'*"
     }
@@ -946,9 +957,118 @@ Describe 'Get-PSMutantSwallowedFailureFault' {
         $f -join ' ' | Should-BeLikeString "The step '' in the job 'mutation'*"
     }
 
+    It 'refuses a spelling of continue-on-error it does not read: <_>' -ForEach @(
+        '    "continue-on-error": true', '    continue-on-error : true', "        'continue-on-error': true"
+        '        continue-on-error : true', '      - { run: exit 1, continue-on-error: true }'
+    ) {
+        # Inside the step that may fail, so that its name cannot excuse a spelling nobody read.
+        $f = @(EditedFault -After '        continue-on-error: true' -Add $_)
+        $f.Count | Should-Be 1
+        $f[0] | Should-MatchString "^The line '$([regex]::Escape($_.Trim()))' mentions continue-on-error"
+    }
+
+    It 'leaves a comment about continue-on-error alone' {
+        @(EditedFault -After '  mutation:' -Add '    # no continue-on-error: here') -join ' ' | Should-Be ''
+    }
+
+    It 'catches a matrix leg left out by <_>' -ForEach '        exclude: [{ os: windows-latest }]', '        "exclude" : [{ os: windows-latest }]' {
+        # The remaining legs succeed, so the job does too, and Windows was never tested.
+        $f = @(EditedFault -After '        os: [ubuntu-latest, windows-latest]' -Add $_)
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The job 'gates' has 'exclude'*"
+    }
+
     It 'catches an aggregate that a failed job would skip' {
         $f = @(EditedFault -Drop '    if: always()')
         $f -join ' ' | Should-BeLikeString "'test' has no 'if: always()'*"
+    }
+}
+
+Describe 'Get-PSMutantStepConditionFault' {
+    BeforeAll {
+        $script:ciLine = @(Get-Content -LiteralPath (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'))
+        function script:ConditionFault {
+            # ci.yml with one line, which must occur once, replaced by others.
+            param([string]$Find, [string[]]$Replace)
+            @($script:ciLine | Where-Object { $_ -eq $Find }).Count | Should-Be 1 -Because "'$Find' must be one line of ci.yml"
+            return @(Get-PSMutantStepConditionFault -Line @(foreach ($l in $script:ciLine) { if ($l -eq $Find) { $Replace } else { $l } }))
+        }
+        $script:suite = @($script:ciLine | Where-Object { $_ -like '      - name: Unit tests*' })[0]
+    }
+
+    It 'holds for ci.yml as shipped' {
+        @(Get-PSMutantStepConditionFault -Line $script:ciLine) -join "`n" | Should-Be ''
+    }
+
+    It 'lists only steps ci.yml has, each with its condition' {
+        # With nothing allowed every condition is named, which also shows that they are all read.
+        $f = @(Get-PSMutantStepConditionFault -Line $script:ciLine -Allowed @{})
+        $f.Count | Should-Be $script:PSMutantStepCondition.Count
+        foreach ($name in $script:PSMutantStepCondition.Keys) { ($f -join "`n").Contains("'$name'") | Should-BeTrue -Because $name }
+    }
+
+    It 'catches a misspelled plan output' {
+        # GitHub reads an output that does not exist as empty, so the step is skipped on every run.
+        $f = @(ConditionFault -Find "        if: steps.plan.outputs.selfmutation == 'true'" -Replace "        if: steps.plan.outputs.selfmutations == 'true'")
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The step 'Mutation test PSMutant against itself (gated)' has the condition*"
+    }
+
+    It 'catches a condition on the unit tests, written as <_>' -ForEach "        if: matrix.os == 'ubuntu-latest'", '        "if" : false' {
+        $f = @(ConditionFault -Find $script:suite -Replace $script:suite, $_)
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The step 'Unit tests*"
+    }
+
+    It 'catches a condition that comes before the name' {
+        $f = @(ConditionFault -Find $script:suite -Replace '      - if: false', $script:suite.Replace('- name', '  name'))
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The step '' has the condition 'false'*"
+    }
+}
+
+Describe 'Get-PSMutantJobResultFault' {
+    It 'names a job that was <_>, and only that one' -ForEach 'failure', 'cancelled', 'skipped', '' {
+        $f = @(Get-PSMutantJobResultFault -Result @{ gates = 'success'; mutation = $_ })
+        $f.Count | Should-Be 1
+        $f[0] | Should-Be "The job 'mutation' did not succeed: its result is '$_'."
+    }
+
+    It 'refuses an empty list, which has no failure in it either' {
+        @(Get-PSMutantJobResultFault -Result @{}) -join ' ' | Should-BeLikeString 'No job results*'
+    }
+}
+
+Describe 'Test-PSMutantJobResult.ps1' {
+    BeforeAll {
+        $script:tool = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'tools/Test-PSMutantJobResult.ps1'
+        $script:good = '{"gates":{"result":"success","outputs":{}},"mutation":{"result":"success","outputs":{}}}'
+    }
+
+    It 'passes when every job succeeded' {
+        (& $script:tool -NeedsJson $script:good) -join ' ' | Should-BeLikeString '*Every job succeeded.'
+    }
+
+    It 'fails when one job did not, or when it is told nothing' {
+        { & $script:tool -NeedsJson $script:good.Replace('"mutation":{"result":"success"', '"mutation":{"result":"skipped"') } |
+            Should-Throw -ExceptionMessage "The job 'mutation' did not succeed: its result is 'skipped'."
+        { & $script:tool -NeedsJson '' } | Should-Throw -ExceptionMessage 'No job results*'
+    }
+
+    It 'fails on a workflow that hides a failure, although every job it was told about succeeded' {
+        # The tests above run inside `gates`, so they cannot report an edit that hides `gates`.
+        $file = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-ci-$([guid]::NewGuid().ToString('N')).yml"
+        $lines = @(Get-Content -LiteralPath (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'))
+        try {
+            foreach ($e in @(
+                    @{ At = '  gates:'; Add = '  gates:', '    continue-on-error: true'; Say = "*'gates' has continue-on-error*" }
+                    @{ At = '    needs: [gates, mutation]'; Add = @('    needs: [mutation]'); Say = "*does not wait for the job 'gates'*" }
+                    @{ At = "        if: steps.plan.outputs.selfmutation == 'true'"; Add = @('        if: false'); Say = "*has the condition 'false'*" })) {
+                @(foreach ($l in $lines) { if ($l -eq $e.At) { $e.Add } else { $l } }) | Set-Content -LiteralPath $file
+                { & $script:tool -NeedsJson $script:good -WorkflowFile $file } | Should-Throw -ExceptionMessage $e.Say
+            }
+        }
+        finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
     }
 }
 

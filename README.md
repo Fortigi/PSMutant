@@ -889,7 +889,8 @@ Invoke-PSMutation -ConfigFile ./psmutant.self.config.json -SourceRoot .   # dogf
 ```
 
 CI divides the self-mutation line over several machines with
-`./tools/Invoke-PSMutantMutationPart.ps1`; by hand, the one command above is the same gate.
+`./tools/Invoke-PSMutantMutationPart.ps1`; by hand, the one command above is the same gate. Its last
+job runs `./tools/Test-PSMutantJobResult.ps1`, which has nothing to check outside CI.
 
 Two more run outside the merge gate: `./tools/Test-PSMutantPackage.ps1 -Path <staged package>` when
 publishing, and `./tools/Test-PSMutantPinFreshness.ps1` weekly, which needs network access.
