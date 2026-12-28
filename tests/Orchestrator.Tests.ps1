@@ -970,6 +970,27 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         $r.Mode | Should-Be 'Changed'
     }
 
+    It 'mutates a file whose name git quoted, and records the name it has on disk' {
+        # Unread, the quoted name matches nothing and the run passes over the file. \141 is an a:
+        # escaped as git escapes a letter outside ASCII, which this file cannot hold.
+        $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
+            -ChangedFile @('"src/\141.ps1"') -Quiet
+        $r.Total | Should-Be 1
+        $r.ChangedFiles | Should-BeCollection @('src/a.ps1')
+    }
+
+    It 'mutates a file git named from the repository root, when the source root is a folder in it' {
+        # Matched against the source root alone, the name selects nothing and the run passes.
+        $package = Split-Path -Leaf $script:root
+        $git = Join-Path $TestDrive '.git'
+        New-Item -ItemType Directory -Path $git | Out-Null
+        try {
+            $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet `
+                -ChangedFile @("$package/src/a.ps1", 'other/src/b.ps1') -ChangedLine @{ "$package/src/a.ps1" = @(1) }
+        } finally { Remove-Item -LiteralPath $git -Force }
+        $r.Total | Should-Be 1
+    }
+
     It 'mutates everything when -ChangedFile is omitted' {
         # The other arm, so the scoping cannot pass by the fixture only ever producing one.
         $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet

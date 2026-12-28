@@ -1,3 +1,26 @@
+## [0.10.1] - 2026-12-28
+
+### For consumers
+
+**A changed file with a special character in its name is no longer skipped.** `git diff --name-only`
+quotes such a name: `src/café.ps1` arrives as `"src/caf\303\251.ps1"`. `-ChangedFile` matched that to no
+file in `mutate`, so the file was left out without a message, and a run whose only change was that
+file passed with no mutant. Such names are now read as git means them, in `-ChangedFile` and in the
+keys of `-ChangedLine`, and `changedFiles` in the report holds the real name. A gate on changed files
+can fail on a file it passed over before.
+
+**A changed PowerShell file whose name arrives damaged stops the run.** With `core.quotepath` off, git
+prints `src/café.ps1` as it is, and a Windows console with another code page turns that into a name no
+file has. The run passed without looking at the file. It now stops, and asks you to let git escape
+such names with `git -c core.quotepath=on diff --name-only`. A deleted file still passes, unless its
+name holds a special character that git did not escape.
+
+**A run on changed files now checks a package in a subfolder of the repository.** git names a changed
+file from the repository root, as `pkg/src/a.ps1`. With `-SourceRoot ./pkg`, `-ChangedFile` looked for
+`pkg/pkg/src/a.ps1`, found nothing in `mutate`, and the run passed with no mutant. It now reads each name
+from the repository root as well as from `-SourceRoot`, and so do the keys of `-ChangedLine`. A list
+made with `git diff --relative` keeps working. A gate on such a package can fail where it passed before.
+
 ## [0.10.0] - 2026-12-28
 
 ### For consumers
