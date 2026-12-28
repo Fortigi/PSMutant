@@ -38,12 +38,15 @@ function New-PSMutationIncrementalBasis {
         [Parameter(Mandatory)] [string]$PowerShellVersion,
         # { Factor; Floor }: the run's timeoutFactor and timeoutFloorSeconds.
         [Parameter(Mandatory)] $TimeoutRule,
-        [Parameter(Mandatory)] [bool]$RecordAllKillers
+        [Parameter(Mandatory)] [bool]$RecordAllKillers,
+        # A run with it on can hold kills the whole files would not give, so a run without it must
+        # not take them over.
+        [Parameter(Mandatory)] [bool]$KillersFirst
     )
     return [ordered]@{
         psmutant = $ModuleVersion; pester = $PesterVersion; powershell = $PowerShellVersion
         timeoutFactor = [double]$TimeoutRule.Factor; timeoutFloorSeconds = [double]$TimeoutRule.Floor
-        recordAllKillers = $RecordAllKillers
+        recordAllKillers = $RecordAllKillers; killersFirst = $KillersFirst
     }
 }
 

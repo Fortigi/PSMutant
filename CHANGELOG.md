@@ -2,6 +2,13 @@
 
 ### For consumers
 
+**`killersFirst` is now off by default, because it could count a surviving mutant as killed.** Tests
+that killed a neighbouring mutant ran first, alone, and a failure there was final. When an earlier
+test of the file leaves state behind, such as a filled cache, the whole file can pass where that one
+test fails. The whole files now decide every verdict, as before 0.8.0. A score can drop, and a run
+with a slow test file takes longer. Kills in older reports can be wrong: run the full set once
+before `-ResumeFrom` or `-MergeIntoBaseline`. `true` turns it back on.
+
 **A run with a survivor no longer scores 100%, so it no longer passes `thresholds.break: 100`.** The
 threshold was compared with a score rounded to one decimal, so from 2000 mutants on a single survivor
 could disappear: 2460 killed of 2461 passed as 100%. A score, also `totalMutationScore` and the score
@@ -18,17 +25,15 @@ and no score. After a worker process ended, on Windows another process could sti
 file for a moment, and writing it back failed with "The process cannot access the file ... because it
 is being used by another process". PSMutant now waits for the file, up to thirty seconds, and stops
 the run only when it stays held. A new worker could also open without a debugger ("You cannot call a
-method on a null-valued expression"), or end or give no answer for a minute before it opened ("An
-error has occurred which PowerShell cannot handle. A remote session might have ended"). PSMutant now
-starts another process, up to three times, and writes a warning for each with the exit code and the
+method on a null-valued expression"), or end or give no answer for a minute before it opened.
+PSMutant now starts another process, up to three times, and writes a warning for each with the exit code and the
 error output of the process that ended.
 
 **On Linux, a damaged PowerShell startup cache no longer stops a run with workers.** PowerShell keeps
 a startup profile in the user's cache folder. Once that file was damaged, each new process on Linux
-ended while it started, with exit code 134 and "The given assembly name was invalid", and the run
-stopped with "Worker N could not start 3 times in a row" and no score. Workers now start with the
-.NET setting `MultiCoreJitMinNumCpus` at a value that leaves the profile alone, on every platform.
-Processes that your tests start in a worker inherit it. A worker starts slightly slower.
+ended while it started, with exit code 134, and the run stopped with "Worker N could not start 3
+times in a row". Workers now start with the .NET setting `MultiCoreJitMinNumCpus` at a value that
+leaves the profile alone, and processes that your tests start in a worker inherit it.
 
 **The report says where each uncovered mutant is.** A full report counted the mutants the
 covered-lines filter removed as `skippedAsUncovered` and named only the files that lost all of
@@ -67,8 +72,7 @@ kill went unnoticed.
 
 **A merged verdict no longer reaches another mutant with the same description.** When one function
 held two mutants that read the same, such as two `$true -> $false`, `-MergeIntoBaseline` gave the
-verdict on one to both. A killed mutant could become a survivor in the report, or a survivor a
-killed one, and the score moved with it. Rows are now matched on the file and the mutant's `Id`.
+verdict on one to both, and the score moved with it. Rows are now matched on the file and the mutant's `Id`.
 
 **An argument of `[Parameter()]` or `[CmdletBinding()]` is no longer always uncovered.** Pester's coverage counts
 commands, and `Mandatory = $true` in a `[Parameter()]` attribute is not one, so its mutant was
@@ -97,17 +101,15 @@ optional in the report schema, so `schemaVersion` stays 3.
 
 **`-ChangedLine` narrows a `-ChangedFile` run to the lines a pull request changed.** It takes a
 hashtable: each key a file named the way `-ChangedFile` names it, each value the changed line
-numbers, counted from 1. A file of `-ChangedFile`
-with no key is mutated whole, and one with an empty list yields no mutant. `-ChangedLine` without
-`-ChangedFile`, a key that names no file of `-ChangedFile`, and a line number that is not a whole
-number from 1 up are refused before anything is built, and so are the switches `-ChangedFile`
-refuses. A mutant is kept when any changed line lies between the first and the last line of the code
-it replaces, with the id a full run gives it. The others are counted per file as `Unchanged`, on the
-`-ListOnly` result too, and the scoped report records the lines as `changedLines` and the count as
-`skippedAsUnchanged`, both optional fields of the report schema. When no mutant is on a named line,
-as after a changed comment or a pure deletion, the run passes whatever `thresholds.break` says. A
-declared equivalent or an accepted survivor on a line that was not named is not evaluated, so it is
-not called stale or fixed; a declaration that matches no mutant at all still fails the run.
+numbers, counted from 1. A file of `-ChangedFile` with no key is mutated whole, and one with an
+empty list yields no mutant. A mutant is kept when any changed line lies between the first and the
+last line of the code it replaces, with the id a full run gives it. The others are counted per file
+as `Unchanged`, on the `-ListOnly` result too, and the scoped report records the lines as
+`changedLines` and the count as `skippedAsUnchanged`, both optional fields of the report schema.
+When no mutant is on a named line, as after a changed comment or a pure deletion, the run passes
+whatever `thresholds.break` says. A declared equivalent or an accepted survivor on a line that was
+not named is not evaluated, so it is not called stale or fixed; a declaration that matches no mutant
+at all still fails the run.
 
 **A `-ChangedFile` run no longer fails on accepted survivors in files it did not mutate.** With a
 `survivorBaseline`, every accepted survivor outside the changed files was reported as "accepted in the

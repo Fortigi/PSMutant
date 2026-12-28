@@ -161,6 +161,7 @@ Describe 'Invoke-PSMutation' {
         $b.timeoutFactor | Should-Be 4.0
         $b.timeoutFloorSeconds | Should-Be 15.0
         Should-BeFalse -Actual $b.recordAllKillers
+        Should-BeFalse -Actual $b.killersFirst
     }
 
     It 'asks for no reuse on an ordinary run, and writes no incremental record' {

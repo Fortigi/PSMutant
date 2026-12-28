@@ -1180,6 +1180,17 @@ lose in a hurry and expensive to rebuild, and because each one has already earne
 - **Every gate is a committed script, not a snippet inside a workflow.** `tools/` exists so
   that measuring by hand and measuring in CI cannot drift. Numbers that live only in
   `ci.yml` become folklore -- that is exactly how the coverage figures here went wrong.
+- **`killersFirst` is off by default and stays off in the self config, because only the whole
+  covering files give the exact verdict.** A test that passed alone on unmutated source can still fail
+  alone on a mutant the whole file lets survive: an earlier test filled a cache, so the mutated line
+  never ran there. `EndToEnd.Tests.ps1` pins that example both ways.
+
+  Three ways to keep it on were weighed. Confirming each kill with the whole file costs more than not
+  trying first at all. Calling a test that fails alone a kill makes the score depend on which mutant
+  finished first. Finding the tests that share state, by comparing each test alone and in its file, was
+  built and tried: it runs unmutated source, so it misses state that only the mutant leaves behind and
+  state in a .NET static. A way back needs to run, in file order, every test that reaches the line.
+
 - **A new operator is a function plus a map entry.** `Get-PSMutation*Candidate` +
   `$script:PSMutationOperatorMap`, with `New-PSMutationCandidate` as the only place a
   candidate is shaped. Three operators were added without touching the dispatcher. Keep
