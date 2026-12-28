@@ -2009,7 +2009,7 @@ Describe 'Get-Band' {
 }
 
 Describe 'covered lines against a REAL Pester coverage run' {
-    # The covering suite for the rule (Runner.Tests.ps1) feeds it hand-built command records, which
+    # The covering suite for the rule (Coverage.Tests.ps1) feeds it hand-built command records, which
     # is what makes it cheap enough to pay for once per mutant -- and also what makes it a claim
     # about records Pester never produced. This runs Pester's own tracer over a file holding each
     # shape the rule distinguishes, so the extents it reasons about are the ones Pester reports.
@@ -2018,7 +2018,7 @@ Describe 'covered lines against a REAL Pester coverage run' {
     # minutes on the self-mutation gate for a fact that does not change between mutants.
     BeforeAll {
         $srcDir = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'src'
-        . (Join-Path -Path $srcDir -ChildPath 'PSMutation.Runner.ps1')
+        foreach ($f in 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Preparation.ps1') { . (Join-Path -Path $srcDir -ChildPath $f) }
         # The baseline runs the suite through Invoke-PSMutationIsolatedPester, which lives here.
         . (Join-Path -Path $srcDir -ChildPath 'PSMutation.Pester.ps1')
         $script:covDir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -2183,7 +2183,7 @@ Describe 'Get-Probe' { It 'answers' { Get-Probe $true | Should -Be 42 } }
         Set-Content -LiteralPath $driver -Encoding utf8 -Value @'
 param($Pester, $Src, $Fill, $Probe, $Code, $Dir, [string[]]$Copy = @())
 Import-Module $Pester -Force
-foreach ($f in 'PSMutation.Runner.ps1', 'PSMutation.Pester.ps1', 'PSMutation.Sandbox.ps1') { . (Join-Path $Src $f) }
+foreach ($f in 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1', 'PSMutation.Pester.ps1', 'PSMutation.Sandbox.ps1') { . (Join-Path $Src $f) }
 $b = Invoke-PSMutationBaseline -TestPath $Fill, $Probe -MutateFiles $Code -SandboxRoot $Dir -WorkerRoot $Copy -Coverage
 @{ Passed = $b.Passed; Processes = $b.Processes; Lines = @($b.CoveredLines[[System.IO.Path]::GetFullPath($Code)]) } | ConvertTo-Json -Compress
 '@

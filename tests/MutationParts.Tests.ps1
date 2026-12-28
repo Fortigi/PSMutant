@@ -9,33 +9,36 @@ BeforeAll {
 }
 
 Describe 'Get-PSMutantMutationPart' {
-    It 'puts every file of the self config in the parts, once for each slice of it' {
-        $parts = @(Get-PSMutantMutationPart -Mutate @($script:base.mutate))
-        foreach ($f in $script:base.mutate) {
-            $holds = @($parts | Where-Object { $f -in $_.File })
-            $holds.Count | Should-Be $holds[0].SliceCount -Because "$f must be whole over the parts that hold it"
-            (@($holds.Slice | Sort-Object) -join ',') | Should-Be ((0..($holds.Count - 1)) -join ',') -Because "each slice of $f must be a different one"
-        }
+    It 'puts every file of the self config in exactly one part' {
+        # In none, its mutants never run; in two, they run twice.
+        $files = @(Get-PSMutantMutationPart -Mutate @($script:base.mutate) | ForEach-Object { $_.File })
+        (@($files | Sort-Object) -join "`n") | Should-Be (@($script:base.mutate | Sort-Object) -join "`n")
     }
 
     It 'puts a file nobody named in the last part' {
         # What a new source file is until somebody rebalances: it must be mutated without anyone
         # remembering this list.
-        $p = @(Get-PSMutantMutationPart -Mutate 'big', 'named', 'new' -SlicedFile 'big' -SliceCount 2 -NamedFile 'named')
-        ($p.Name -join ',') | Should-Be 'runner-1,runner-2,report-config-operators,other-files'
-        ($p[-1].File -join ',') | Should-Be 'new'
-        ($p[2].File -join ',') | Should-Be 'named'
+        $p = @(Get-PSMutantMutationPart -Mutate 'big', 'one', 'two', 'new' -NamedPart ([ordered]@{ alone = @('big'); pair = @('one', 'two') }))
+        ($p.Name -join ',') | Should-Be 'alone,pair,other-files'
+        ($p[0].File -join ',') | Should-Be 'big'
+        ($p[1].File -join ',') | Should-Be 'one,two'
+        ($p[2].File -join ',') | Should-Be 'new'
     }
 
     It 'makes no empty part when every file is named' {
         # A mutation config refuses an empty mutate list, so the part would fail over nothing.
-        $p = @(Get-PSMutantMutationPart -Mutate 'big', 'named' -SlicedFile 'big' -SliceCount 1 -NamedFile 'named')
-        ($p.Name -join ',') | Should-Be 'runner-1,report-config-operators'
+        $p = @(Get-PSMutantMutationPart -Mutate 'big' -NamedPart ([ordered]@{ alone = @('big') }))
+        ($p.Name -join ',') | Should-Be 'alone'
     }
 
     It 'refuses a name the self config does not mutate' {
-        { Get-PSMutantMutationPart -Mutate 'big', 'new' -SlicedFile 'big' -NamedFile 'gone' } |
+        { Get-PSMutantMutationPart -Mutate 'big', 'new' -NamedPart ([ordered]@{ alone = @('gone') }) } |
             Should-Throw -ExceptionMessage "*names 'gone', which the self config does not mutate*"
+    }
+
+    It 'refuses a file named in two parts' {
+        { Get-PSMutantMutationPart -Mutate 'big', 'new' -NamedPart ([ordered]@{ alone = @('big'); again = @('big') }) } |
+            Should-Throw -ExceptionMessage "*names 'big' twice*"
     }
 }
 
@@ -47,15 +50,6 @@ Describe 'The files the self config mutates' {
         $src.Count | Should-BeGreaterThan 0
         (@($script:base.mutate | Sort-Object) -join "`n") | Should-Be ($src -join "`n")
         (@($script:base.tests.PSObject.Properties.Name | Sort-Object) -join "`n") | Should-Be ($src -join "`n")
-    }
-}
-
-Describe 'Get-PSMutantMutationSliceLine' {
-    It 'gives every line to exactly one slice' {
-        # Eight lines over three slices, so the slices cannot all be the same length.
-        $all = @(foreach ($i in 0..2) { Get-PSMutantMutationSliceLine -LineCount 8 -Slice $i -SliceCount 3 })
-        (@($all | Sort-Object) -join ',') | Should-Be '1,2,3,4,5,6,7,8'
-        ((Get-PSMutantMutationSliceLine -LineCount 8 -Slice 0 -SliceCount 3) -join ',') | Should-Be '3,6'
     }
 }
 

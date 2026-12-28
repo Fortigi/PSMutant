@@ -8,65 +8,47 @@
     at it. Three choices make that impossible rather than unlikely:
 
       * The files nobody named form a part of their own, so a new source file is always in one.
-      * A sliced file is divided by line NUMBER, line n going to slice n mod the slice count. Every
-        line is then in exactly one slice, whatever is added to or removed from the file.
+      * A part mutates its files whole, and a file named twice is refused, so every mutant is
+        evaluated exactly once.
       * An equivalence declaration about a file in no part is refused, because no part would judge it.
-
-    A mutant spanning several lines is kept by every slice that owns one of them, so it can be
-    evaluated twice. That costs seconds; the other rounding would lose it.
 #>
 
 # How the work is divided. Only the balance depends on this, never what is covered: a file left out
-# is in the last part. Runner.ps1 is sliced because it is more than half of all the time, so no
-# division by whole files can get below it.
-$script:PSMutantMutationSlicedFile = 'src/PSMutation.Runner.ps1'
-$script:PSMutantMutationSliceCount = 3
-$script:PSMutantMutationNamedFile = @(
-    'src/PSMutation.Report.ps1'
-    'src/PSMutation.Config.ps1'
-    'src/PSMutation.Operators.ps1'
-)
+# is in the last part. The files that take the most time come first, each on a machine of its own.
+$script:PSMutantMutationNamedPart = [ordered]@{
+    'runner'                  = @('src/PSMutation.Runner.ps1')
+    'preparation'             = @('src/PSMutation.Preparation.ps1')
+    'pester'                  = @('src/PSMutation.Pester.ps1')
+    'report-config-operators' = @('src/PSMutation.Report.ps1', 'src/PSMutation.Config.ps1', 'src/PSMutation.Operators.ps1')
+}
 
 function Get-PSMutantMutationPart {
     <#
     .SYNOPSIS
-        Every part of the self-mutation run: its name, its files, and which slice of them.
+        Every part of the self-mutation run: its name and the files it mutates.
     .PARAMETER Mutate
         The self config's whole mutate list.
     .OUTPUTS
-        [pscustomobject] per part: Name; File, the files it mutates; Slice and SliceCount, 0 of 1
-        for a part that mutates its files whole.
+        [pscustomobject] per part: Name, File.
     #>
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string[]]$Mutate,
-        [string]$SlicedFile = $script:PSMutantMutationSlicedFile,
-        [int]$SliceCount = $script:PSMutantMutationSliceCount,
-        [string[]]$NamedFile = $script:PSMutantMutationNamedFile
+        # Part name -> its files.
+        [System.Collections.Specialized.OrderedDictionary]$NamedPart = $script:PSMutantMutationNamedPart
     )
-    foreach ($f in @($SlicedFile) + $NamedFile) {
-        if ($f -notin $Mutate) { throw "tools/MutationParts.ps1 names '$f', which the self config does not mutate. Correct the name, or take it out." }
+    $named = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($name in $NamedPart.Keys) {
+        foreach ($f in $NamedPart[$name]) {
+            if ($f -notin $Mutate) { throw "tools/MutationParts.ps1 names '$f', which the self config does not mutate. Correct the name, or take it out." }
+            if (-not $named.Add($f)) { throw "tools/MutationParts.ps1 names '$f' twice, so its mutants would run twice. Leave it in one part." }
+        }
+        [pscustomobject]@{ Name = $name; File = [string[]]$NamedPart[$name] }
     }
-    for ($i = 0; $i -lt $SliceCount; $i++) {
-        [pscustomobject]@{ Name = "runner-$($i + 1)"; File = [string[]]@($SlicedFile); Slice = $i; SliceCount = $SliceCount }
-    }
-    [pscustomobject]@{ Name = 'report-config-operators'; File = [string[]]$NamedFile; Slice = 0; SliceCount = 1 }
-    $rest = [string[]]@($Mutate | Where-Object { $_ -ne $SlicedFile -and $_ -notin $NamedFile })
+    $rest = [string[]]@($Mutate | Where-Object { -not $named.Contains($_) })
     # A part with nothing in it has nothing to run, and a mutation config refuses an empty list.
-    if ($rest.Count -gt 0) { [pscustomobject]@{ Name = 'other-files'; File = $rest; Slice = 0; SliceCount = 1 } }
-}
-
-function Get-PSMutantMutationSliceLine {
-    # The line numbers one slice owns, of a file with this many lines.
-    [OutputType([int[]])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [int]$LineCount,
-        [Parameter(Mandatory)] [int]$Slice,
-        [Parameter(Mandatory)] [int]$SliceCount
-    )
-    return [int[]]@(1..$LineCount | Where-Object { $_ % $SliceCount -eq $Slice })
+    if ($rest.Count -gt 0) { [pscustomobject]@{ Name = 'other-files'; File = $rest } }
 }
 
 function Get-PSMutantMutationPartConfig {
@@ -115,22 +97,18 @@ function Get-PSMutantMutationPartConfig {
     return $out
 }
 
-function Get-PSMutantWholeFileFact {
+function Get-PSMutantUnreachableMutant {
     <#
     .SYNOPSIS
-        What one part cannot tell from its own run, asked of its files whole. PSMutant must be loaded.
+        The mutants of a part's files that stay uncovered even when every command has run, such as a
+        param() default. No test can change that, so a run may leave them out. PSMutant must be loaded.
     .DESCRIPTION
-        PSMutant's own private functions answer both questions, so a part is judged by the rules a
-        whole run uses rather than by a copy of them that could drift.
+        PSMutant's own private functions answer it, so a part is judged by the rules a whole run uses
+        rather than by a copy of them that could drift.
     .OUTPUTS
-        DeclarationFault: every equivalence declaration that matches no mutant or several, counted
-        over all mutants of the files. A slice counts only its own, so a declaration matching one
-        mutant in each of two slices looks right in both.
-
-        Unreachable: the mutants that stay uncovered even when every command has run, such as a
-        param() default. No test can change that, so a run may leave them out.
+        One row for each such mutant, in the shape of the report's uncoveredMutants.
     #>
-    [OutputType([pscustomobject])]
+    [OutputType([object[]])]
     [CmdletBinding()]
     param(
         # The part's config, parsed from JSON.
@@ -160,11 +138,8 @@ function Get-PSMutantWholeFileFact {
         $selection = Select-PSMutationCandidate -MutateFiles $files -Operators (Get-PSMutationOperatorList -Cfg $Cfg) `
             -IgnoreCall (Get-PSMutationIgnoreCall -Cfg $Cfg) -CoveredLinesOnly $true `
             -CoveredLines (Get-PSMutationCoveredLine -Executed @($commands) -Missed @())
-        $rows = ConvertTo-PSMutationUncoveredRow -Candidates $selection.Candidates -SandboxRoot $Root
-        [pscustomobject]@{
-            DeclarationFault = [string[]]@(Get-PSMutationDeclarationCoverageFault -Results $rows `
-                    -Equivalents (Get-PSMutationAllEquivalent -Cfg $Cfg -SourceRoot $Root))
-            Unreachable      = [object[]](ConvertTo-PSMutationUncoveredRow -Candidates $selection.Uncovered -SandboxRoot $Root)
-        }
+        # Assigned first: it hands its list back as one object, and the caller wants the rows.
+        $rows = ConvertTo-PSMutationUncoveredRow -Candidates $selection.Uncovered -SandboxRoot $Root
+        $rows
     } $Config $Root
 }

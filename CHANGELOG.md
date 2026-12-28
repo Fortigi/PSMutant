@@ -1,3 +1,18 @@
+## [0.10.2] - 2026-12-28
+
+### For consumers
+
+**Nothing changes in how PSMutant runs or scores.** Its largest source file is divided into four, which
+makes the next changes smaller and easier to check. Every mutant keeps the verdict it had, and existing
+configurations and baselines keep working.
+
+### Internal
+
+- `PSMutation.Runner.ps1` keeps the workers and the mutant loop. What comes before the first mutant is in
+  `PSMutation.Preparation.ps1`, the covered lines and the choice of mutants in `PSMutation.Coverage.ps1`,
+  and what an outcome means in `PSMutation.Verdict.ps1`. Each has its own covering suite.
+- The self-mutation run on GitHub is divided by whole files and no longer cuts a file by line number.
+
 ## [0.10.1] - 2026-12-28
 
 ### For consumers

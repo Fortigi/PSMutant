@@ -5,7 +5,8 @@
 BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     foreach ($f in 'PSMutation.Operators.ps1', 'PSMutation.Sandbox.ps1', 'PSMutation.Pester.ps1',
-        'PSMutation.Output.ps1', 'PSMutation.Killers.ps1', 'PSMutation.Runner.ps1') { . (Join-Path $src $f) }
+        'PSMutation.Output.ps1', 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Killers.ps1',
+        'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1') { . (Join-Path $src $f) }
 
     # A tiny fixture "project": a module function + a covering test that dot-sources it.
     $script:proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-mut-$([System.Guid]::NewGuid().ToString('N'))"

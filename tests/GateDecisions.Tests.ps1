@@ -1177,17 +1177,6 @@ Describe 'the README tells a contributor to run the gates CI runs' {
     }
 }
 
-Describe 'Get-PSMutantPartDeclarationFault' {
-    It 'says nothing when every declaration matches one mutant' {
-        $null -eq (Get-PSMutantPartDeclarationFault -Fault @()) | Should-BeTrue
-    }
-
-    It 'names every declaration that does not' {
-        Get-PSMutantPartDeclarationFault -Fault 'a.ps1:F:x -- one', 'a.ps1:G:y -- two' |
-            Should-MatchString '^Equivalence declarations do not.*a\.ps1:F:x -- one; a\.ps1:G:y -- two'
-    }
-}
-
 Describe 'Get-PSMutantUncoveredMutantFault' {
     BeforeAll {
         function Get-UncoveredRow { param($File, $Id) [pscustomobject]@{ File = $File; Id = $Id; Line = 10 + $Id; Description = "d$Id" } }

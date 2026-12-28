@@ -303,7 +303,7 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   **A test that runs two workers now starts two processes, and every mutant of the file it covers
   pays for them.** The first full self-run after the change took 2140s against 1328s, and the
   instrumented run that found why counted only 18 process starts in the whole run: the cost was the
-  TESTS. `Runner.Tests.ps1`'s green-check block closed the pool after every test and so started two
+  TESTS. `Preparation.Tests.ps1`'s green-check block closed the pool after every test and so started two
   processes per test, 20.7s where it had been 6.7s. It closes the pool once, after the block, now
   (7.7s), and the process tests in `Pester.Tests.ps1` share processes where one test can say several
   things. The self-run is 1442s. Before adding a test that starts a worker process, see whether an

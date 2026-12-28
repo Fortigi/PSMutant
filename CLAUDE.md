@@ -252,6 +252,7 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
 - Every workflow has a concurrency group and `timeout-minutes`.
 - The branch ruleset and `publish.yml` read one check, `test`. A new job in `ci.yml` goes in its `needs`.
 - CI divides self-mutation into the parts of `tools/MutationParts.ps1`. All parts together are the gate.
+  A part mutates its files whole, and a file is in exactly one.
 - The gate plan lists **safe** paths; an unknown path or empty list runs everything. Only pull requests
   are planned or reuse `main`'s verdicts. A pull request that changes a data file
   in a sandboxed folder reuses nothing. Skip with `if:` in the job, never with `paths:`.
@@ -297,7 +298,10 @@ More: [writing tests](docs/decisions/writing-tests.md).
 | `PSMutation.Config`, `.Glob`, `.Inline` | config, path patterns, equivalents written in the code |
 | `PSMutation.Sandbox` | create, map, sweep |
 | `PSMutation.Pester` | which Pester, and the child's contract |
-| `PSMutation.Runner`, `.Killers` | baseline, workers, mutant loop; likely tests first |
+| `PSMutation.Coverage` | covered lines, the mutants on them, which tests cover a file |
+| `PSMutation.Verdict` | what an outcome says about a mutant, and its row. Pure |
+| `PSMutation.Runner`, `.Killers` | workers, mutant loop; likely tests first |
+| `PSMutation.Preparation` | before the first mutant: baseline, check of every worker, reload refusal |
 | `PSMutation.Recheck`, `.Incremental` | `-RecheckFrom`; reuse of earlier verdicts |
 | `PSMutation.Report`, `.Sarif`, `.MutationTestingReport` | scoring and the published formats |
 | `PSMutation.Output` | the console, and the only `Write-Host` |

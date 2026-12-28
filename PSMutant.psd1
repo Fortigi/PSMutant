@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PSMutant.psm1'
-    ModuleVersion     = '0.10.1'
+    ModuleVersion     = '0.10.2'
     GUID              = '9c19f399-e58d-4087-829a-22e5a7ec3282'
     Author            = 'Fortigi'
     CompanyName       = 'Fortigi'
@@ -40,16 +40,11 @@
             Tags         = @('mutation-testing', 'testing', 'pester', 'ast', 'quality', 'test-quality', 'coverage')
             LicenseUri   = 'https://github.com/Fortigi/PSMutant/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
-            ReleaseNotes = 'PSMutant 0.10.1
+            ReleaseNotes = 'PSMutant 0.10.2
 
-- A changed file with a special character in its name is no longer skipped.
-- A changed PowerShell file whose name arrives damaged stops the run.
-- A run on changed files now checks a package in a subfolder of the repository.
-- Merging or resuming no longer takes over kills that can be wrong.
-- A test file that leaves something behind now stops the run, also when it comes last.
-- Two workers that need the same port or file are noticed more reliably.
+- Nothing changes in how PSMutant runs or scores.
 
-Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.1'
+Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.2'
         }
     }
 }
