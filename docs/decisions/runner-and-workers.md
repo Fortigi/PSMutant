@@ -1,0 +1,455 @@
+# Runspaces, worker processes, the baseline, timeouts and concurrency
+
+## The mutant runspaces are warm and KEYED BY WORKER, and what that costs to keep true
+
+Every mutant used to get a fresh `[PowerShell]` and its own `Import-Module Pester`. Measured with
+a real consumer repo as the target, which is a better subject than this module's own
+source and is also the consumer-shaped fixture #35 asks for -- that floor is about **396 ms**, and
+over an 801 s run it was **219 s, 27%**, re-importing a module that does not change between mutants.
+
+The runspace is now built once and reused, and the covering suite stops at the first failure. End to
+end, interleaved, two pairs: **221 s -> 71 s** over 225 mutants, 225 killed both sides, every
+per-mutant verdict identical.
+
+**It is a POOL now, one runspace per worker, and that is what #1 needed from this file.** A
+singleton would hand the same `[PowerShell]` instance to two workers at once, and a second
+`BeginInvoke` on a busy instance throws -- so the failure would not be a subtle wrong answer but a
+run that dies depending on scheduling. Three tables keyed by worker id replaced three scalars, and
+the per-worker recycle and the post-timeout discard now mean for one worker what they used to mean
+for the process. Two things that only bite once there is more than one worker:
+
+- **A key is REMOVED on close, never set to `$null`.** A key whose value is `$null` still answers
+  `ContainsKey`, so the close guard fires again and disposes `$null`, and the getter hands back
+  nothing while believing it has a shell.
+- **`Close-PSMutationWarmRunspacePool` snapshots `.Keys` with `@()`.** A hashtable being enumerated
+  cannot be modified, and the per-worker close removes the key it is given -- so iterating `.Keys`
+  directly throws on the second worker, which is a failure that appears only once somebody runs in
+  parallel.
+
+Four things about it are easy to undo:
+
+- **Reuse is safe because nothing about a mutant is cached.** The covering suite dot-sources the
+  file under test, so each run reads the spliced source afresh. What COULD travel is state a suite
+  leaves behind, which is why the runspace is retired after a fixed number of uses. Fifty is a
+  decision, not a constant to tune upward: the saving is already ~93% of the floor there, so a
+  larger number buys almost nothing and widens the window in which a leak goes unnoticed. A test
+  pins the number for exactly that reason -- the boundary test is written in terms of the constant,
+  so changing it would otherwise slide past.
+- **A timeout discards THAT WORKER'S runspace.** `Stop()` leaves it unusable, so handing it to the
+  next mutant would fail every subsequent one. And it is discarded WITHOUT WAITING (#250): `Stop()`
+  is synchronous and waits for a blocking .NET call to return -- 7.4s for an 8s `Thread.Sleep` --
+  while the single-threaded scheduler, and so every worker, waited with it. `BeginStop` parks the
+  runspace on a retired list that is disposed once its stop completes; one still stuck at the end of
+  the run is left for the process, because waiting for it is the thing this avoids. Discarding the pool instead would make every other
+  worker pay a cold start for one mutant's overrun.
+- **A failed Pester import throws rather than yielding a shell.** A shell without Pester runs every
+  covering suite into a command-not-found and returns no verdict -- which `Get-PSMutationVerdict`
+  reads as a KILL. Same shape as the version collision this file already documents at length, reached through
+  a different door. There is deliberately no `HadErrors` check beside the `catch`: the child's
+  `-ErrorAction Stop` makes a failed import terminating, so that branch could never fire.
+- **`SkipRemainingOnFailure` is feature-detected, never version-compared.** It arrived in **Pester
+  5.3.0** -- measured, not looked up: 5.2.0 does not carry the property and 5.3.0 does. So the guard
+  exists for 5.0.0 to 5.2.x and nothing else. It is kept because the module promises to run under
+  whatever Pester >= 5 the consumer already has, and assigning a missing property would fail the
+  whole run for a speed optimisation. The comment beside it said 5.5 until the versions were
+  actually installed and checked, which is why it now says how it was measured.
+
+  Both arms are pinned by tests against stand-in objects, because every Pester CI installs -- the
+  estate pin and every compatibility leg -- has the property, so the false arm would otherwise
+  never execute.
+
+**The baseline proves the suite green in a fresh runspace over the primary sandbox;
+`Assert-PSMutationWorkerGreen` proves it green where the mutants run** (#248, #322). They are
+different places: each worker has its own sandbox copy and its own runspace or process. A
+suite green in the first and red in the second scores every mutant Killed. So before the loop, each
+distinct covering suite runs once unmutated in every worker -- through `Get-PSMutationSuiteShell`, the
+same shell preparation a mutant uses, so the two cannot drift. Three things about it:
+
+- **It is called BEFORE the loop, by both callers, not from inside it.** A throw inside the loop is an
+  interruption to `Invoke-PSMutationRun`, which writes a partial report saying "Interrupted after 0 of
+  N" -- the wrong account of a run that was refused.
+- **Every worker, not one.** Each has its own sandbox copy, and a suite red in one copy kills that
+  worker's mutants only. The workers check in parallel, so it costs one pass, not one per worker.
+- **The baseline runs in a runspace of its own, never through `Invoke-Pester` in this module** (#322).
+  Pester runs a suite in its CALLER'S session state, and called from here that is PSMutant's: a
+  consumer's `Mock Write-Host -ModuleName $null` captured nothing, and a parameter filter reading an
+  unbound `$ConfigFile` found `Invoke-PSMutation`'s own. Both suites were green under Invoke-Pester and
+  red under PSMutant. `Invoke-PSMutationIsolatedPester` costs one runspace and one Pester import,
+  about 0.4s, and coverage still works there -- the end-to-end exact mutant counts under
+  `coveredLinesOnly` say so. `Get-PSMutationSuiteDependency` still calls Pester in the session; it
+  only reads which files a suite touched, and moving it is a separate change.
+- **Pester is handed over by its MANIFEST** (#322). `Get-Module`'s `.Path` names `Pester.psm1`, and
+  imported by that Pester reports version 0.0, so a test file opening with a versioned
+  `#Requires -Modules Pester` cannot load -- 82 of 85 files in one consumer did. Before #248 every such
+  mutant was scored Killed with no killer named, which is the shape to look for in an old report.
+
+**The baseline gives each test file a Pester run of its own, and with `workers` above one it runs
+them side by side in worker PROCESSES, over copies of the sandbox that are its own.** One run per
+file exists because PowerShell clears its compiled-script cache at about 1024 entries, and a line
+breakpoint does not bind to a compile made after the clear. That cache is the PROCESS's, which is why
+the parallel runs are processes and not runspaces of this one: side by side in one process they
+would fill it as fast as the serial runs do. Eight things about it are easy to undo:
+
+- **A test file must pass on its own, and the refusal says so.** One that passes only after another file
+  is green in the consumer's CI and red here. Running the files together as a second try was considered
+  and declined: refusing with a clear message was chosen over it.
+- **Every path handed to Pester is escaped, in every run and not only here.** Pester reads `Run.Path`
+  as a wildcard. Escaped in the baseline alone, a test file with `[ ]` in its name was green there and
+  skipped for the mutants, which then survived. The three places are `New-PSMutationBaselineConfiguration`,
+  `Invoke-PSMutationChild` and `Get-PSMutationSuiteDependency`.
+- **For a SOURCE file, escaping `CodeCoverage.Path` is only half.** Pester then passes the plain path to
+  `Set-PSBreakpoint -Script`, a wildcard too, so `a[1].ps1` got its breakpoints in `a1.ps1` or nowhere,
+  without an error. `Use-PSMutationLiteralBreakpoint` replaces that command in the baseline's own Pester,
+  and only when a path needs it, because it reaches inside Pester. `Get-PSMutationSuiteDependency` runs
+  the session's Pester, which must not be changed, so there such a file always counts as a dependency.
+- **The copies belong to the baseline** (`Get-PSMutationRunBaseline` makes and removes them, red or
+  green). Two test files running at once in one tree can meet in a file they both write, and a red
+  baseline for that reason is not one the consumer's CI ever shows. A copy costs about 1.5s on a
+  52-file consumer; the mutants make their own afterwards.
+- **The baseline's worker processes are closed before the mutants start**, so no mutant runs in a
+  process a baseline run has been in.
+- **A worker's covered lines are re-keyed to the primary sandbox** in `Receive-PSMutationBaselineJob`.
+  Keyed by the copy, every candidate of the primary would read as uncovered, and `coveredLinesOnly`
+  would drop it in silence. The cache-clear test in `EndToEnd.Tests.ps1` runs both arms for real.
+- **`DurationSeconds` is the larger of the wall clock and the SUM of the per-file times, and the
+  per-mutant timeout is sized on `WallSeconds` instead.** The sum was measured with the other files
+  running, so multiplied by the workers it counts the load twice. Divided by the number of processes
+  first, it is too short for one long file among short ones. The wall clock times the workers is never
+  less than the sum, and needs neither correction.
+- **A folder with a hidden test file is run whole.** Pester runs such a file through its folder and
+  refuses its own path. Every other folder is split.
+
+**Reuse is safe only for code read from disk afresh, and the child makes it so** (#249). The claim
+above -- "the covering suite dot-sources the file under test" -- was an assumption about the
+consumer. A suite that imports a module got the cached one back, so the child now removes every
+module loaded from its own sandbox before each run. What that cannot fix is refused up front by
+`Get-PSMutationReloadFault`, and both were measured, not assumed: `using module <path>` stays at its
+first version through `Remove-Module`, a fresh runspace and a touched test file, and an `Add-Type`
+type cannot be compiled twice in the process. A fresh runspace per mutant was the obvious answer and
+is wrong for both -- the cache is the PROCESS's, which is what separate worker processes would buy.
+
+**A type literal is bound by a TEXT-keyed, process-wide cache, so class code needs its tests marked**
+(#270). `ScriptBlock.s_cachedScripts` keeps a compiled script by its text, and `[MyClass]` in it stays
+bound to the first class it saw -- measured: the same command text after redefining a class used the
+old one, the same text plus a comment used the new one. The consumer's test file never changes and the
+baseline compiles it first, so every class mutant survived. `Set-PSMutationTestMarker` appends one
+comment line per mutant to each covering test in the worker's sandbox and the job restores the BYTES
+afterwards; it runs only when `Test-PSMutationDefinesType` finds a class or enum. Separate worker
+processes would NOT fix this on their own -- a reused process has the same cache -- and clearing the
+cache needs a non-public method (`ScriptBlock.ClearScriptBlockCache`). Coverage uses breakpoints for the
+same issue: Pester 6's tracer fails any test touching a class.
+
+**`Get-PSMutationRunspaceError` lives in `PSMutation.Pester.ps1`, not `PSMutation.Runner.ps1`.**
+Reading a child runspace's error stream is this file's domain. The first draft of the warm runspace
+left it in Runner and called upward, making a cycle -- and coverage, the suite and the mutation gate
+all passed. `tests/Layering.Tests.ps1` failed on the second run, naming both the undeclared edge and
+the cycle. That is the gate doing the one job nothing else can do.
+
+## Process, state and concurrency
+
+The module's stance on what runs when, what is held in memory, and what leaves temp. Four clauses,
+each with the line that enforces it and what would have to change for it to stop being right.
+
+Written down because it was inferable only by reading `Runner.ps1` carefully, and because clause 1
+is load-bearing for the headline correctness claim during exactly the design pass most likely to
+trade it away. The cost of leaving an invariant unnamed is already on the record here: the
+`Sandbox.ps1` mutation exclusion was explained two different wrong ways before the third, because
+the reason behind it had no name.
+
+- **1. What keeps mutants apart is ONE SANDBOX PER WORKER. It used to be serialisation, and this
+  clause is the record of that changing.** A mutant is a file spliced in place, and the covering
+  tests run against the whole sandbox tree -- so two mutants sharing a sandbox are **not
+  independent**: each child sees the other's mutation, and a "Survived" verdict is a verdict about
+  a double mutant.
+
+  Until #1 the answer was that only one mutant ran at a time. The condition this clause recorded in
+  advance -- *it stops being right when each worker gets its own sandbox copy* -- is what #1 bought,
+  and the cost it predicted is exactly what was paid: `New-PSMutationWorkerSandbox` clones the
+  primary sandbox once per worker past the first, and `Get-PSMutationWorkerPath` re-roots both the
+  candidate's file and its covering tests into that copy.
+
+  **Re-rooting the TESTS is the half that is easy to forget.** A worker running the primary
+  sandbox's test files would dot-source the primary sandbox's source, so every mutant would run
+  against unmutated code and survive -- a score of zero, arrived at silently. The candidate is a
+  COPY for the same reason: the candidate list is shared across workers, and re-rooting in place
+  would point every later worker at whichever sandbox ran it last.
+
+  *It stops being right if anything a worker touches lives outside its sandbox* -- a fixed port, an
+  absolute temp path, an environment variable. That is the consumer's suite rather than this
+  module's code, which is why `workers` is opt-in and defaults to 1.
+
+- **2. Rows are accumulated in a CALLER-OWNED list, and the report is written once at the end --
+  except on interruption.** This clause changed with #39 and the old wording is no longer true.
+  `Invoke-PSMutationLoop` takes a `-Sink` and adds to it; the orchestrator holds that list, so a
+  run stopped by Ctrl-C or a cancelled CI job still writes a **partial** report from a `finally`.
+  Roughly 208 bytes per mutant, which is why holding them is affordable at present scale.
+
+  *It stops being right when a run is large enough that the rows do not fit*, which is #194's
+  sidecar -- and that issue is the place to change it, not the loop.
+
+- **3. Only the REPORT and the SARIF LOG leave temp.** Everything a run writes goes to the sandbox
+  root except the documents named by `reportPath` and, when set, `sarifPath`, which must survive the
+  sandbox's deletion because they are the output. Deliberate and correct.
+
+  The condition this clause used to record -- *it stops being right the moment a second artefact
+  needs to outlive the run* -- is what the SARIF log met, and it was measured against the rule in
+  the next paragraph: it is written to a path the caller named, not to temp, so it needs no
+  lifecycle of its own. It is also written only by a run that SCORED. A recheck and an interrupted
+  run write none, because a code-scanning service reads a missing result as a fixed one and would
+  close every alert they did not re-examine; a `-ChangedFile` run writes the `.changed` sibling for
+  the same reason.
+
+- **4. Ownership and liveness are both keyed on `$PID`, and that is the one clause nobody decided.**
+  It is #53. Half of it is now closed: the sweep used to treat any directory holding our OWN process
+  id as reclaimable, on an argument that stopped being true when the sandbox name gained 128 bits of
+  randomness -- so a live sandbox, and a nested run's, both read as abandoned. Measured, then
+  removed; a live sandbox now survives its own sweep.
+
+  What remains is that a pid still answers both "who owns this" and "is that owner alive", which
+  cannot distinguish two runs inside one process. The condition recorded here -- *it stops being
+  right when one process holds several sandboxes at once* -- **is now the ordinary case**: a
+  parallel run holds one per worker, all under the same pid. Nothing is broken by it, because the
+  sweep spares a live pid and every sandbox this run made is removed in the same `finally`; what it
+  costs is that the sweep can no longer distinguish a leaked sandbox from a live sibling by name
+  alone. #53 is where that gets decided, and it is now reachable rather than hypothetical.
+
+**Every temp artefact a run creates lives inside the sandbox.** `PSMutation.Sandbox.ps1` is a full
+lifecycle -- an owner id, a liveness test, and three cleanup paths -- and an artefact written
+outside it has none of that. The sweep matches `psmut-sandbox-*` directories and
+`psmut-coverage-*.xml` files by name, so anything under a different name **cannot** be reclaimed by
+construction.
+
+Measured twice, and the second time is why this rule is written rather than assumed: the runner's
+coverage XML used to live in shared temp and 177 had accumulated; that was fixed by moving it into
+the sandbox. `tools/Measure-PSMutantCoverage.ps1` then minted its own under
+`psmutant-coverage-*.xml` -- one letter different, invisible to the sweep -- and **56 of them, 4.2
+MB**, had accumulated by the time this section was written. It now deletes the file in a `finally`,
+because nothing ever reads it back and a gate script has no sandbox to put it in.
+
+The lesson is the general one: a cleanup that matches by NAME is a cleanup that a new name silently
+escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
+
+- **`killersFirst` is off by default and stays off in the self config, because only the whole
+  covering files give the exact verdict.** A test that passed alone on unmutated source can still fail
+  alone on a mutant the whole file lets survive: an earlier test filled a cache, so the mutated line
+  never ran there. `EndToEnd.Tests.ps1` pins that example both ways.
+
+  Three ways to keep it on were weighed. Confirming each kill with the whole file costs more than not
+  trying first at all. Calling a test that fails alone a kill makes the score depend on which mutant
+  finished first. Finding the tests that share state, by comparing each test alone and in its file, was
+  built and tried: it runs unmutated source, so it misses state that only the mutant leaves behind and
+  state in a .NET static. A way back needs to run, in file order, every test that reaches the line.
+
+- **MORE WORKERS IS NOT MONOTONICALLY BETTER, and the `x workers` budget is well calibrated. Both
+  were measured, and the second retired an issue rather than closing one** (#217). Interleaved in
+  both orders over 174 mutants, per-mutant LATENCY -- not throughput, which is what the earlier
+  numbers here were and what made the wrong inference look right:
+
+  | workers | latency | inflation vs solo | budget multiplier | margin | wall |
+  |---|---|---|---|---|---|
+  | 1 | 0.178s | 1.00x | 1x | 1.00 | 36.2s |
+  | 2 | 0.197s | 1.10x | 2x | 1.82 | 18.9s |
+  | 4 | 0.278s | 1.56x | 4x | 2.56 | **13.9s** |
+  | 8 | 0.571s | 3.20x | 8x | 2.50 | 14.6s |
+  | 16 | 1.471s | 8.25x | 16x | 1.94 | 18.4s |
+
+  Two things follow, and the first is the one nobody expected. **Wall clock has an optimum and gets
+  WORSE past it**, because every worker is a runspace in ONE process sharing ONE GC heap -- so
+  contention is real and it is not only about cores. A pool sized to the core count is past the
+  useful point.
+
+  *That was the runspace model, and #256 replaced it for more than one worker.* Each worker is now
+  a `pwsh` process reached through an out-of-process runspace, so the scheduler's handles,
+  `BeginInvoke` and `EndInvoke` are unchanged. Against PSComplexity's whole config, 1424 mutants
+  with identical verdicts every run: `workers: 8` went from 426/438s to 251/255s, and `workers: 3`
+  pinned to four cores from 376/380s to 282/326s. Five things about that transport were measured,
+  on Windows and Linux both, and each is load-bearing:
+
+  - **It never notices its process die.** Killed, or ended by `[Environment]::Exit`, the pipeline
+    stays `Running` forever and disposing the runspace HANGS. So the scheduler watches the process
+    (`Test-PSMutationWorkerExited`, polled at least once a second), and a dead or killed worker is
+    released only through `PowerShellProcessInstance.Dispose()`, which ends it at once; its
+    runspace is abandoned, never disposed.
+  - **That also makes a timeout better than before**: ending the process stops a blocking .NET call,
+    which a stop request cannot (#250), so a process worker is never parked.
+  - **It refuses a breakpoint until the client allows remote debugging**: "Breakpoints cannot be
+    set in the remote session because remote debugging is not supported by the current host". So
+    Pester's breakpoint coverage failed in a worker and passed in the session, and the green check
+    refused `tests/Incremental.Tests.ps1` -- found by CI on the first run with both features. The
+    client's debugger is set to `RemoteScript` once the runspace opens. A breakpoint that STOPS
+    then waits for the client forever, where in-process it runs on; the sweep and the green check
+    resume it (`Resume-PSMutationWorkerBreakpoint`). `UnhandledBreakpointMode = Ignore`, on either
+    side, does not help -- measured.
+  - **It starts in the user's home**, not the current directory an in-process runspace starts in.
+    The warm-up sets the location to `[Environment]::CurrentDirectory`, for both kinds.
+  - **Renewal is expensive.** A new process compiles Pester and the code under test again: at the
+    runspace's fifty mutants a renewal cost about 12 worker-seconds, and the run used 65% more CPU
+    and was 3% SLOWER than runspaces. Without renewal the same run was 28% faster. Process workers
+    renew every 500, by the same 93%-of-the-floor rule the fifty came from.
+
+  **A test that runs two workers now starts two processes, and every mutant of the file it covers
+  pays for them.** The first full self-run after the change took 2140s against 1328s, and the
+  instrumented run that found why counted only 18 process starts in the whole run: the cost was the
+  TESTS. `Runner.Tests.ps1`'s green-check block closed the pool after every test and so started two
+  processes per test, 20.7s where it had been 6.7s. It closes the pool once, after the block, now
+  (7.7s), and the process tests in `Pester.Tests.ps1` share processes where one test can say several
+  things. The self-run is 1442s. Before adding a test that starts a worker process, see whether an
+  existing one can carry the assertion.
+
+  **Where that optimum sits depends on the repo, and one project is not enough to say.** The same
+  sweep on a second consumer repo -- 112 mutate files against this one's 3 covering suites, 381
+  mutants -- bottoms out at EIGHT, not four:
+
+  | workers | 3 covering suites | 112 covering suites | inflation A | inflation B |
+  |---|---|---|---|---|
+  | 1 | 36.2s | 102.0s | 1.00x | 1.00x |
+  | 2 | 18.9s | 57.9s | 1.10x | 1.10x |
+  | 4 | **13.9s** | 40.1s | 1.56x | 1.44x |
+  | 8 | 14.6s | **33.6s** | 3.20x | 2.31x |
+  | 16 | 18.4s | 39.8s | 8.25x | 5.53x |
+
+  More distinct covering suites means more independent work and less contention on the same few
+  files. So the README says "measure yours" rather than naming a number, and the first draft of it
+  said "bottoms out around four" on one project's evidence -- which was over-fitting, caught by
+  running the sweep again somewhere else.
+
+  Second, the multiplier tracks the contention it exists to absorb, and this is the part that held
+  across both: the margin stays between **1.8 and 3.5** at every worker count on both repos rather
+  than growing. **#217 argued the opposite** -- that the model assumes `1/N` and should scale by
+  oversubscription instead, which would give a factor of 1 while workers <= cores. Against these
+  numbers that would hand a 16-worker run a solo-sized budget for mutants running 5.5x to 8.25x
+  slower, time out most of them, and score them KILLED: a fake 100%, which is exactly the failure
+  #62 exists to prevent. The issue was filed on a throughput reading and closed on a latency one.
+
+  The second repo also carries the strongest determinism evidence there is: 381 mutants, verdicts
+  identical to serial at 2, 4, 8 AND 16 workers, over 112 distinct covering suites.
+
+  **The "three day run bound" in that issue was not a parallelism fault either.** Derived serially
+  it is 268,830s and at 23 workers 262,830s -- the same number, because the derivation assumes
+  every mutant takes its full budget. It is loose by design, on the record, to end an overnight
+  hang rather than to trim a slow run.
+
+- **The worker count is PINNED at 3 rather than set to `0`, and the reason is the table above.**
+  `0` means ProcessorCount - 1, so on the ubuntu-latest runner a public repo gets 4 vCPU and the
+  two are the same number in CI. They differ on a developer's machine, and there `0` is worse
+  rather than merely bigger: it resolves to 23 on a 24-core box, which is past the point where
+  more workers stop helping and start costing. Three is what the runner resolves to anyway.
+
+  The condition for revisiting is written in the config beside the number: the runner size
+  changing.
+
+- **One execution path, and a serial run is a POOL OF ONE through it.** `workers: 1` does not take a
+  simpler route; it builds a one-slot scheduler and dispatches through the same
+  `Start-PSMutantEvaluation` / `Complete-PSMutantEvaluation` pair. Two paths would be two places a
+  verdict is decided, and they would disagree in whichever case nobody tests -- which is the failure
+  this module exists to find in other people's code. It is also what makes the determinism test
+  meaningful: `tests/EndToEnd.Tests.ps1` runs one fixture at `workers: 1` and `workers: 4` and
+  compares the rows, and that comparison would prove nothing if the two ran different code.
+
+- **Finished mutants are RETIRED IN CANDIDATE ORDER, and that one mechanism answers three
+  requirements.** Workers finish out of order -- a killed mutant stops at the first failing test and
+  a survivor runs the whole suite, an 83% spread measured on this repo's sibling -- so a finished
+  mutant is parked under its index and recorded only once every mutant before it has been. That
+  makes the report deterministic, keeps the progress line a monotonic `[n/total]` instead of jumping
+  about, and makes the partial report an interrupted run writes a genuine PREFIX of the full one
+  rather than whichever mutants happened to land first. Nothing waits on it: at most one worker
+  count's worth of mutants can be finished and unrecorded, and they are still finished.
+
+  Sorting at the end would give the first of those three and neither of the others.
+
+- **`[AllowNull()]` beside a mandatory array parameter is not decoration when the array can be all
+  nulls.** PowerShell's mandatory check UNWRAPS a single-element collection before testing it, so an
+  idle one-worker pool -- `@($null)` -- binds as null and is refused. Measured the hard way: the
+  serial case, which every existing test exercised, failed at the first dispatch while every
+  parallel one bound fine.
+
+- **A budget measured alone is wrong for work that shares a machine, and the error runs toward the
+  flattering answer.** The per-mutant timeout is `max(floor, baseline x factor x workers)`. The
+  baseline is measured once with the machine to itself; N mutants sharing it are slower for reasons
+  that have nothing to do with the fault injected in them, and an overrun is scored **Killed** -- so
+  a solo-sized budget turns ordinary contention into kills and the score goes UP. A repo adopting
+  parallelism to make the gate affordable would watch its score improve with no way to tell that
+  from having written better tests. The cost of erring the other way is that a genuinely
+  non-terminating mutant takes N times longer to cut off, bounded by the run deadline: patience
+  rather than a wrong answer. The run deadline is DIVIDED by the same number for the same reason --
+  undivided it would allow N^2 times the patience of the run it replaced.
+
+  The FLOOR is not scaled. It exists for suites so fast that the factor gives a near-zero budget,
+  and a fast suite is still fast under contention.
+
+  **Only a time measured ALONE is scaled** (#310). Each file's deadline (#253) and a first pass's
+  (#254) come from times measured in the workers while the others ran -- the green check runs each
+  suite in every worker at once and keeps the slowest copy -- so the contention is in them already.
+  Both were multiplied by the workers too, which counted the load twice and made a deadline grow
+  with its square: a consumer's run with 32 workers waited 5.6 hours on a hung mutant whose suite
+  took 2.6 minutes. The argument above is about a solo measurement, and holds only for one.
+
+  A PARALLEL baseline follows the same rule: the sum of its files' times is loaded, so the run-wide
+  timeout multiplies its wall clock and not that sum.
+
+- **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
+  `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`
+  is given exactly that -- so a mutant is cut off on its own clock rather than whenever the next
+  tick happens to arrive. Floored at 1ms: a zero timeout makes `WaitAny` a non-blocking poll, and a
+  mutant already past its budget would spin the scheduler at full speed until the sweep reached it.
+
+  `Wait-PSMutationWorker` is NOT guarded against an empty in-flight set, and the invariant that
+  makes that safe is written in its docstring rather than defended by a branch. A guard for a state
+  the loop cannot reach is a branch no test can distinguish from its own absence, and it would turn
+  a future scheduling bug into a spin instead of an exception.
+
+- **A resolved number gets a floor that means something, and the floor refuses rather than
+  clamps.** The per-mutant budget is `max(floor, baseline x factor)`, and it must be at least as
+  long as the unmutated suite took -- not merely non-zero. A 1-second budget against a 3-second
+  baseline times out every mutant by construction, exactly as a 0-second one does, so a minimum
+  of 1 would only move the boundary. It throws instead of substituting a working value, because
+  the substituted number would then be written into the report as though the config had asked
+  for it -- a silent substitution in the same place a silent substitution caused the bug.
+
+  This is the project's own headline failure turned inward: every mutant dying on the clock is
+  scored Killed, so the run reports a perfect score over tests that never ran.
+
+- **The child stops at the first failing test, so a killer list is TRUNCATED unless asked
+  otherwise.** `SkipRemainingOnFailure = 'Run'` exists because a mutant asks one question -- does
+  ANY test notice -- and once one has, every test after it is work whose outcome cannot change the
+  verdict. `recordAllKillers` drops it and records every killer, at a measured cost: over this
+  repo's `Operators.ps1`, 118 mutants all killed, **50s becomes 73s** for the **same 118 verdicts**.
+  It buys data, not accuracy, which is why it is opt-in.
+
+  **Truncated is not "exactly one", and assuming so is wrong.** Measured on that same run: the
+  default still reported several killers for **20 of 118** mutants, because more than one test can
+  be marked failed before the early stop takes hold. With every killer recorded the figure is 85. So
+  the LENGTH of a row's `KilledBy` says nothing about how many tests kill it -- read
+  `killersComplete`, which every report carries.
+
+  **`testsWithoutKills` is absent unless the lists are complete, and the schema refuses it
+  otherwise.** Under the early stop a test that WOULD have killed but was skipped is
+  indistinguishable from one that cannot kill at all, and what a reader does with such a list is
+  delete things. Same principle as forbidding `mutationScore` on a partial run: make the dangerous
+  reading unrepresentable rather than merely undocumented.
+
+- **The child body every mutant runs is a SCRIPTBLOCK, not a here-string, so the toolchain can see
+  it.** As a string nothing examined it: PSScriptAnalyzer saw a string literal, the parser saw
+  nothing until `AddScript` at run time, and a test could only match substrings. Measured with the
+  same typo in both shapes -- **here-string: 0 parse errors, scriptblock: 2**. Verified the other
+  way too, by planting a syntax error inside the block and watching the lint gate fail.
+
+  Anything the child needs to vary is a **parameter**, never a line the caller concatenates in.
+  The early-stop flag was briefly assembled that way, which put the text back beyond the parser's
+  reach one conditional at a time. One script, always the same one.
+
+  The tests assert it **parses** and that its `param()` names match what the runner binds by name --
+  `AddParameter` binds by name, so a rename fails at run time with a binding error rather than at
+  parse time. Assertions about behaviour go through the AST rather than the text: the early-stop
+  decision now lives inside the script, so the string always mentions `SkipRemainingOnFailure` and
+  a substring check would pass whatever the condition said.
+
+- **Bound the RUN, not only each unit of work, and stop between units.** Every mutant was bounded
+  and the run was not, which shows up only as patience: a suspended run had 875 minutes of wall
+  clock against 333 seconds of CPU and looked exactly like a slow one. Checking between mutants
+  rather than inside one means a stop never leaves a spliced file behind, and the rows already in
+  the caller's sink are what the partial report is written from -- so the stop leaves evidence
+  instead of a zero-byte file.
+
+  Keep such a bound LOOSE. It exists to end an overnight hang, not to trim a run having a bad day,
+  and one that fires on a slow-but-working run is switched off within a week.
