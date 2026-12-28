@@ -126,7 +126,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   another is refused, with a clear message. Close those processes before the first mutant; map their covered
   lines to the primary sandbox. A folder with a hidden test file runs whole.
 - Before the loop, not inside it, every worker proves each covering suite green, through the same shell
-  preparation a mutant uses (`Get-PSMutationSuiteShell`).
+  preparation a mutant uses (`Get-PSMutationSuiteShell`). Then each suite runs once more, in one worker, to
+  meet what a later suite or its own first run left behind. All workers are ready before the first one starts.
 - Escape every path given to Pester in all three places. For source files, `Use-PSMutationLiteralBreakpoint`
   is needed too: only in the baseline's own Pester, and only when a path needs it.
 - Code under test is read afresh: remove the sandbox's modules before each run, refuse what cannot be
