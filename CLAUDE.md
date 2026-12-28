@@ -249,6 +249,7 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
 - Don't write a count that changes into prose; let a script print it.
 - Every workflow has a concurrency group and `timeout-minutes`.
 - The branch ruleset and `publish.yml` read one check, `test`. A new job in `ci.yml` goes in its `needs`.
+- CI divides self-mutation into the parts of `tools/MutationParts.ps1`. All parts together are the gate.
 - The gate plan lists **safe** paths; an unknown path or empty list runs everything. Only pull requests
   are planned or reuse `main`'s verdicts. A pull request that changes a data file
   in a sandboxed folder reuses nothing. Skip with `if:` in the job, never with `paths:`.
