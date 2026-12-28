@@ -58,6 +58,10 @@ jobs:
         run: |
           # One issue, reopened and rewritten, rather than a new one every week -- a watcher
           # that files duplicates gets muted, which is the same outcome as not watching.
+          #
+          # A failed gh call has to fail this step: carrying on files a duplicate or leaves the old text
+          # in place, and the run still counts as a success.
+          $PSNativeCommandUseErrorActionPreference = $true
           $title = 'Pinned dependencies have moved on'
           $existing = gh issue list --state all --search "$title in:title" --json number,state --limit 1 | ConvertFrom-Json
           if ($existing) {
