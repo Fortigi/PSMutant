@@ -903,7 +903,7 @@ function ConvertTo-PSMutationScopedChangedLine {
 function ConvertTo-PSMutationChangedLineRecord {
     <#
     .SYNOPSIS
-        The resolved changed lines as the report records them: config path -> sorted line numbers.
+        The resolved changed lines as the report records them: file -> sorted line numbers.
     .DESCRIPTION
         In the order of `mutate`, as every other per-file list in the report is, and named the
         way the mutant rows name the files, because that is the spelling a reader can find.

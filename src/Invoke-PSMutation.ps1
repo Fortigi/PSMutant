@@ -104,7 +104,7 @@ function Get-PSMutationRunContext {
         $inScope = [string[]]@($inScope)
     }
     # Resolved against the NARROWED set, so only a file this run mutates carries a line filter, and
-    # recorded in the config's spelling for the report. Both stay $null without -ChangedLine:
+    # recorded under the mutant rows' file names for the report. Both stay $null without -ChangedLine:
     # absent says every file of the scope was mutated whole.
     $changedLines = $null
     $lineRecord = $null

@@ -357,6 +357,8 @@ function Get-PSMutationSurvivorBaselineFault {
         [string[]]@($Baseline.PSObject.Properties.Name | Where-Object { $_ }))
     # Without case, as Test-PSMutationFileInScope compares: an entry the one check takes for a
     # dropped file and the other for a mutated one gets the wrong message.
+    $known = [System.Collections.Generic.HashSet[string]]::new(
+        [string[]]@(ConvertTo-PSMutationBaselineMatchKey -Key @($accepted)))
     $mutating = [System.Collections.Generic.HashSet[string]]::new([string[]]@($MutateFiles),
         [System.StringComparer]::OrdinalIgnoreCase)
 
@@ -368,15 +370,17 @@ function Get-PSMutationSurvivorBaselineFault {
     foreach ($r in $Results) {
         if ($r.Status -ne 'Survived') { continue }
         $key = @(Get-PSMutationEquivalentKey -Result $r)[0]
-        [void]$seen.Add($key)
-        if (-not $accepted.Contains($key)) {
+        $match = ConvertTo-PSMutationBaselineMatchKey -Key $key
+        [void]$seen.Add($match)
+        if (-not $known.Contains($match)) {
             $faults.Add("NEW survivor not in the baseline: $key. Kill it, or record it as accepted debt with -UpdateBaseline.")
         }
     }
     # A mutant on a line -ChangedLine did not name was not evaluated, so its entry is not evidence
     # that somebody killed it. Without this, a run over one changed line reports every accepted
     # survivor in the rest of the file as fixed.
-    $seen.UnionWith([string[]]@(Get-PSMutationEquivalentKeyList -Rows $Unexamined))
+    $unseen = @(Get-PSMutationEquivalentKeyList -Rows $Unexamined)
+    $seen.UnionWith([string[]]@(ConvertTo-PSMutationBaselineMatchKey -Key $unseen))
     $declared = Get-PSMutationDeclaredEquivalent -Equivalents $Equivalents
     foreach ($key in $accepted) {
         # No split LIMIT: taking element [0] makes the limit inert, so a literal there is a
@@ -404,11 +408,25 @@ function Get-PSMutationSurvivorBaselineFault {
         #
         # Only for a file this run mutated: no mutant of another file was evaluated, so its entry
         # is missing from the survivors without anybody having killed it.
-        if (-not $seen.Contains($key) -and (Test-PSMutationFileInScope -File $file -InScopeFile $InScopeFile)) {
+        if (-not $seen.Contains((ConvertTo-PSMutationBaselineMatchKey -Key $key)) -and (Test-PSMutationFileInScope -File $file -InScopeFile $InScopeFile)) {
             $faults.Add("$key is accepted in the baseline but no longer survives. Re-run with -UpdateBaseline so it cannot quietly come back.")
         }
     }
     return $faults.ToArray()
+}
+
+function ConvertTo-PSMutationBaselineMatchKey {
+    # Baseline keys as they are compared: the file without case, the rest exactly. Pure.
+    #
+    # Without case for the WHOLE key, two string literals that differ only in case are one entry,
+    # and accepting the survivor of the first accepts a new one of the second.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Key)
+    foreach ($k in $Key) {
+        $file = Get-PSMutationDeclarationFile -Key $k
+        $file.ToLowerInvariant() + $k.Substring($file.Length)
+    }
 }
 
 function Test-PSMutationFileInScope {
@@ -1046,7 +1064,7 @@ function Write-PSMutationReport {
         # answers, and only null may be read as a measurement of everything in `mutate`. The
         # sibling module's report carries the same distinction in the same shape.
         [string[]]$ChangedFiles = $null,
-        # The lines a -ChangedLine run limited its files to, config path -> sorted line numbers;
+        # The lines a -ChangedLine run limited its files to, file -> sorted line numbers;
         # $null when -ChangedLine was not given. A file of the scope without an entry was mutated
         # whole, so a reader needs the map to know which files are only partly behind the score.
         [System.Collections.IDictionary]$ChangedLines = $null,

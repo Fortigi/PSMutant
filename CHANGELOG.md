@@ -124,7 +124,7 @@ baseline but no longer survives", and the run failed with `SurvivorBaseline`, al
 evaluated those mutants. Such an entry is now judged only when the run mutated its file. An accepted
 survivor that the run killed still fails it, and so does an entry whose file has left `mutate`.
 
-**A `mutate` path may be written as `./src/a.ps1` or `src\a.ps1` everywhere.** Results name that file
+**A `mutate` path may be written as `./src/a.ps1` or `src\a.ps1`.** Results name that file
 `src/a.ps1`, and some checks compared that with the config's spelling. With a `survivorBaseline`,
 every run failed with "no longer in mutate". A declaration in such a file's code was called stale,
 and a `-ChangedFile` run missed stale declarations about it. The one spelling is now used throughout;
