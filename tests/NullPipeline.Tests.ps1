@@ -1,7 +1,7 @@
 # Piping a PROPERTY into ForEach-Object, as a checked allowlist.
 #
 # `$null | ForEach-Object` runs its body ONCE with $_ = $null. That is not a corner case: it is
-# how PSMutation.Runner.ps1 came to hand [System.IO.Path]::GetFullPath an empty string and die
+# how the baseline came to hand [System.IO.Path]::GetFullPath an empty string and die
 # inside the baseline the first time the coverage tracer was switched off, because Pester reports
 # $result.CodeCoverage as $null rather than as an object with no commands.
 #

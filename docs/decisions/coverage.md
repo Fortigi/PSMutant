@@ -40,7 +40,10 @@ self-mutating on their own terms. Keep new decisions there rather than in the bo
 | `PSMutation.Pester.ps1` | 100% | yes |
 | `PSMutation.Config.ps1` | 100% | yes |
 | `PSMutation.Output.ps1` | 100% | yes |
+| `PSMutation.Coverage.ps1` | 100% | yes |
+| `PSMutation.Verdict.ps1` | 100% | yes |
 | `PSMutation.Runner.ps1` | 100% | yes |
+| `PSMutation.Preparation.ps1` | 100% | yes |
 | `Invoke-PSMutation.ps1` | 100% | yes |
 | `PSMutation.Sandbox.ps1` | 100% | yes |
 

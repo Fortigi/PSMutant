@@ -22,7 +22,10 @@
     "src/PSMutation.Glob.ps1",
     "src/PSMutation.Output.ps1",
     "src/PSMutation.Killers.ps1",
+    "src/PSMutation.Coverage.ps1",
+    "src/PSMutation.Verdict.ps1",
     "src/PSMutation.Runner.ps1",
+    "src/PSMutation.Preparation.ps1",
     "src/Invoke-PSMutation.ps1",
     "src/PSMutation.Sandbox.ps1"
   ],
@@ -63,8 +66,17 @@
     "src/PSMutation.Killers.ps1": [
       "tests/Killers.Tests.ps1"
     ],
+    "src/PSMutation.Coverage.ps1": [
+      "tests/Coverage.Tests.ps1"
+    ],
+    "src/PSMutation.Verdict.ps1": [
+      "tests/Verdict.Tests.ps1"
+    ],
     "src/PSMutation.Runner.ps1": [
       "tests/Runner.Tests.ps1"
+    ],
+    "src/PSMutation.Preparation.ps1": [
+      "tests/Preparation.Tests.ps1"
     ],
     "src/Invoke-PSMutation.ps1": [
       "tests/Orchestrator.Tests.ps1"

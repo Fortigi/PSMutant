@@ -13,6 +13,7 @@ BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     . (Join-Path $src 'PSMutation.Sandbox.ps1')    # ConvertFrom-PSMutationSandboxPath
     . (Join-Path $src 'PSMutation.Runner.ps1')     # Invoke-PSMutationLoop, mocked below
+    . (Join-Path $src 'PSMutation.Preparation.ps1') # Assert-PSMutationWorkerGreen, mocked below
     . (Join-Path $src 'PSMutation.Report.ps1')     # the equivalence key, to skip declared ones
     . (Join-Path $src 'PSMutation.Output.ps1')
     . (Join-Path $src 'PSMutation.Recheck.ps1')

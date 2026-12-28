@@ -37,7 +37,11 @@ src/PSMutation.Sarif.ps1       the SARIF log: survivors as code-scanning results
                                operator, fingerprinted by the equivalence key. Pure except for
                                writing the file.
 src/PSMutation.Recheck.ps1     -RecheckFrom, whole: compatibility, selection, the run.
-src/PSMutation.Runner.ps1      baseline + its green guard, per-mutant execution, the loop.
+src/PSMutation.Coverage.ps1    covered lines, the candidates on them, the covering suite of a file.
+src/PSMutation.Verdict.ps1     what an outcome says about a mutant, and its row in the report. Pure.
+src/PSMutation.Runner.ps1      the job runner: one mutant's evaluation, the workers, the loop.
+src/PSMutation.Preparation.ps1 before the first mutant: the baseline and its green guard, the check
+                               of every worker, and the refusal of code that cannot be reloaded.
 src/Invoke-PSMutation.ps1      public entry point. Wiring, and nothing else.
 schemas/                       the two published formats. config.schema.json is READ at run
                                time -- it is the config format, not a copy of it.
@@ -80,6 +84,16 @@ now in `PSMutation.Pester.ps1`, tested for real by `tests/Pester.Tests.ps1`);
 mutant, the isolate-and-restore guarantee) and is deliberately *not* a covering suite.
 Both branches of every runner decision are reachable from the mocked file, which is what
 lets the self-mutation gate stay in the single digits of minutes.
+
+**The runner is four files, along the order of a run: coverage, verdict, runner, preparation.** They
+were one file of 2,500 lines, more than half of the self-mutation time, because every mutant of it ran
+one suite that covered all four subjects. The calls go one way. Preparation starts its unmutated runs
+through the runner's jobs, so it knows the runner, and the runner never calls back.
+
+One link is not a call and no other test would notice it: a baseline worker process has no module and
+loads the files in `$script:PSMutationBaselineSource`. A function that moves out of them breaks every
+baseline with more than one worker and no serial one, so `tests/Layering.Tests.ps1` compares that list
+with the functions a baseline run reaches.
 
 - **Decisions live in pure units; the entry point is wiring.** A new *decision* belongs in
   `PSMutation.Config.ps1` or another pure file, where it can be unit-tested and
@@ -126,7 +140,7 @@ lets the self-mutation gate stay in the single digits of minutes.
   Un-exporting did not dissolve that contract, it **relocated** it: the mutant rows in the
   report are a projection of the same internal object. So both surfaces are now pinned by
   tests that assert the exact field list -- the run result in `Report.Tests.ps1`, the report's
-  top-level keys there too, and the mutant row in `Runner.Tests.ps1`, where it is actually
+  top-level keys there too, and the mutant row in `Runner.Tests.ps1` and `Verdict.Tests.ps1`, where it is actually
   built rather than merely serialised. Widening any of the three should fail a test and be a
   decision, not a side effect of an internal rename.
 

@@ -23,11 +23,15 @@ foreach ($file in @(
         'PSMutation.Report.ps1'
         'PSMutation.Sarif.ps1'
         'PSMutation.MutationTestingReport.ps1'
-        # The run: the modes over a previous report, the runner, and the entry point.
-        'PSMutation.Recheck.ps1'
-        'PSMutation.Incremental.ps1'
+        # The run: which mutants, what an outcome means, the worker pool, and what comes before it.
+        'PSMutation.Coverage.ps1'
+        'PSMutation.Verdict.ps1'
         'PSMutation.Killers.ps1'
         'PSMutation.Runner.ps1'
+        'PSMutation.Preparation.ps1'
+        # The modes over a previous report, and the entry point.
+        'PSMutation.Recheck.ps1'
+        'PSMutation.Incremental.ps1'
         'Invoke-PSMutation.ps1'
     )) {
     . (Join-Path $src $file)

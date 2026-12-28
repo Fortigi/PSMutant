@@ -37,7 +37,10 @@ BeforeAll {
         'Invoke-PSMutation.ps1 -> PSMutation.Pester.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Recheck.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Report.ps1'
+        'Invoke-PSMutation.ps1 -> PSMutation.Coverage.ps1'
+        'Invoke-PSMutation.ps1 -> PSMutation.Preparation.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Runner.ps1'
+        'Invoke-PSMutation.ps1 -> PSMutation.Verdict.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Sandbox.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Sarif.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.MutationTestingReport.ps1'
@@ -52,15 +55,17 @@ BeforeAll {
         # A recheck sizes each mutant's deadline from its suite's measured time with the same
         # decision a full run uses (#253), rather than a second copy of the formula.
         # An incremental run keys each file on hashes the recheck already computes, measures a
-        # suite's dependencies with the baseline's coverage setting, and asks the runner which
+        # suite's dependencies with the baseline's coverage setting, and asks Coverage which
         # tests cover a file -- the same answer every other caller gets (#255).
         'PSMutation.Incremental.ps1 -> PSMutation.Output.ps1'
         'PSMutation.Incremental.ps1 -> PSMutation.Recheck.ps1'
-        'PSMutation.Incremental.ps1 -> PSMutation.Runner.ps1'
+        'PSMutation.Incremental.ps1 -> PSMutation.Coverage.ps1'
+        'PSMutation.Incremental.ps1 -> PSMutation.Preparation.ps1'
         'PSMutation.Incremental.ps1 -> PSMutation.Sandbox.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Config.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Output.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Report.ps1'
+        'PSMutation.Recheck.ps1 -> PSMutation.Preparation.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Runner.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Sandbox.ps1'
 
@@ -77,6 +82,24 @@ BeforeAll {
         # kept pure and apart so its mutants pay for a cheap suite rather than the runner's.
         'PSMutation.Runner.ps1 -> PSMutation.Killers.ps1'
         'PSMutation.Runner.ps1 -> PSMutation.Sandbox.ps1'
+        # The loop asks which tests cover a mutant and what a finished job says about it. Neither
+        # answer knows that there are workers, so nothing points back at the runner.
+        'PSMutation.Runner.ps1 -> PSMutation.Coverage.ps1'
+        'PSMutation.Runner.ps1 -> PSMutation.Verdict.ps1'
+        'PSMutation.Coverage.ps1 -> PSMutation.Operators.ps1'
+        'PSMutation.Coverage.ps1 -> PSMutation.Sandbox.ps1'
+        # A test file that killed nothing is judged by the files it covers.
+        'PSMutation.Verdict.ps1 -> PSMutation.Coverage.ps1'
+        'PSMutation.Verdict.ps1 -> PSMutation.Sandbox.ps1'
+        # Preparation runs the unmutated suite through the jobs a mutant uses, so that passing there
+        # means what a mutant's Passed would mean. The runner never calls back: a check started from
+        # inside the loop would read as an interrupted run instead of a refused one.
+        'PSMutation.Preparation.ps1 -> PSMutation.Runner.ps1'
+        'PSMutation.Preparation.ps1 -> PSMutation.Coverage.ps1'
+        'PSMutation.Preparation.ps1 -> PSMutation.Verdict.ps1'
+        'PSMutation.Preparation.ps1 -> PSMutation.Pester.ps1'
+        'PSMutation.Preparation.ps1 -> PSMutation.Sandbox.ps1'
+        'PSMutation.Preparation.ps1 -> PSMutation.Output.ps1'
         # The SARIF log is a projection of the report's rows: it addresses a mutant with the
         # report's equivalence key, so an alert and the declaration that retires it agree.
         'PSMutation.Sarif.ps1 -> PSMutation.Output.ps1'
@@ -163,6 +186,34 @@ Describe 'the dependency graph in src/' {
             }
         }
         ($remaining -join ', ') | Should-Be ''
+    }
+}
+
+Describe 'the files a baseline worker loads' {
+    It 'hold every function of this module that one baseline run calls, and nothing else' {
+        # The worker process has no module, only these files. A function that moves to another file
+        # breaks every baseline with more than one worker, while a serial run keeps working.
+        $asts = Get-SrcAst
+        $definition = @{}
+        foreach ($name in $asts.Keys) {
+            foreach ($fn in $asts[$name].FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $definition[$fn.Name] = @{ File = $name; Ast = $fn } }
+        }
+        $reached = [System.Collections.Generic.HashSet[string]]::new()
+        $todo = [System.Collections.Generic.Queue[string]]::new()
+        $todo.Enqueue('Invoke-PSMutationBaselineFile')
+        while ($todo.Count -gt 0) {
+            $fn = $todo.Dequeue()
+            if (-not $reached.Add($fn)) { continue }
+            foreach ($c in $definition[$fn].Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+                $called = $c.GetCommandName()
+                if ($called -and $definition.ContainsKey($called)) { $todo.Enqueue($called) }
+            }
+        }
+        $needed = @($reached | ForEach-Object { $definition[$_].File } | Sort-Object -Unique)
+        $list = $asts['PSMutation.Preparation.ps1'].Find({ param($n)
+                $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:PSMutationBaselineSource' }, $true)
+        $loaded = @($list.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -like '*.ps1' }, $true).Value | Sort-Object)
+        ($needed -join ', ') | Should-Be ($loaded -join ', ')
     }
 }
 
