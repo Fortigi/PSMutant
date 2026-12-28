@@ -1,7 +1,10 @@
-# CI gate. Everything runs in the required "test" job -- a red lint, a complexity breach
-# (measured by PSComplexity), a unit-test failure, a coverage drop or
+# CI gate. The required "test" check is green only when every job here is -- a red lint, a
+# complexity breach (measured by PSComplexity), a unit-test failure, a coverage drop or
 # a self-mutation regression all block the merge. Dependencies are pinned for
 # reproducibility.
+#
+# Self-mutation has a job of its own, beside the other gates: it takes three times as long as
+# all of them together, and neither needs anything the other produces.
 #
 # Pester is pinned to ONE version for the test estate, and every step imports that exact
 # version rather than letting PowerShell resolve the name. CI used to pin 5.8.0 while
@@ -39,10 +42,8 @@ permissions:
   actions: read
 
 jobs:
-  # Renamed from `test` because a matrix suffixes its legs: the checks are now
-  # "gates (ubuntu-latest)" and "gates (windows-latest)". The aggregate job below keeps a
-  # check called `test` in existence, which is what the branch ruleset requires and what
-  # publish.yml queries -- both would otherwise wait for a context that can never report.
+  # Not called `test`: a matrix suffixes its legs, so these report as "gates (ubuntu-latest)" and
+  # "gates (windows-latest)". The aggregate job at the end reports the `test` check.
   gates:
     # BOTH operating systems, because this module's headline guarantee is a PATH property:
     # a mutant is never written into tracked source, the sandbox is mapped by relative
@@ -55,28 +56,27 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # The module bounds each mutant with its own timeout, but nothing bounded the job.
-    # A wedged runner would otherwise sit on the 6-hour default. The limit is set by the
-    # leg that carries the self-mutation gate, the Linux one: measured on main with the
-    # per-file baseline, 34 minutes of mutation, 46 in all. With killersFirst off, every kill is
-    # decided by the whole covering files, which nearly doubled the time of the mutants (3426
-    # against 6575 worker-seconds over 2502 of them). 90 leaves room for that without letting a
-    # wedged runner sit for the 6-hour default.
-    timeout-minutes: 90
+    # Nothing else bounds the job, and a wedged runner would sit on the 6-hour default. The
+    # slowest leg takes 16 minutes, the Windows one.
+    timeout-minutes: 30
+    # A step marked with an anchor (&checkout) is one the mutation job below runs too, through
+    # its alias (*checkout). One definition, so the two jobs cannot set up different tools.
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Two commits, so the gate plan below can diff a pull request's merge commit against its
           # first parent -- the base branch -- without fetching history it does not need.
           fetch-depth: 2
 
       # Which EXPENSIVE gates this change can affect: self-mutation and the compatibility legs,
-      # which are most of this job's wall clock. Only a pull request is ever planned -- a push to
+      # which are most of the wall clock here. Only a pull request is ever planned -- a push to
       # main, a tag or a manual run gets everything -- and an unreadable change list also gets
       # everything. The steps it skips are skipped by `if:`, never by a workflow-level `paths:`
       # filter: a required check that never starts is a PR that waits forever. The decision is a
       # tested function in tools/GateDecisions.ps1, and the step prints why it chose what it did.
-      - name: Gate plan (which expensive gates this change can affect)
+      - &plan
+        name: Gate plan (which expensive gates this change can affect)
         id: plan
         shell: pwsh
         run: ./tools/Get-PSMutantGatePlan.ps1
@@ -84,7 +84,8 @@ jobs:
       # Every pinned version comes from one committed file, so the gates cannot drift apart.
       # Parsed and validated before it is exported: a missing key would otherwise become an
       # empty version string and a silently wrong cache key.
-      - name: Load pinned versions
+      - &pins
+        name: Load pinned versions
         shell: pwsh
         run: |
           $required = 'PESTER_VERSION', 'PESTER_COMPAT_VERSIONS', 'PS_COMPAT_VERSIONS',
@@ -108,7 +109,8 @@ jobs:
       # invalidated when -- and only when -- a version changes. No restore-keys: a
       # partial restore would hand the run a different version set than the one asked
       # for, which is the failure this repo cares most about avoiding.
-      - name: Cache pinned PowerShell modules
+      - &module-cache
+        name: Cache pinned PowerShell modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Both paths: the user module directory differs by platform, and runner.os is in
@@ -123,7 +125,8 @@ jobs:
 
       # Install only what the cache did not restore. Every gate below asserts the exact
       # version it needs, so a partially-populated cache cannot silently change what ran.
-      - name: Install pinned modules
+      - &modules
+        name: Install pinned modules
         shell: pwsh
         run: |
           $wanted = @(
@@ -262,72 +265,6 @@ jobs:
             throw 'Complexity gate failed -- a unit exceeds 15 cyclomatic or cognitive.'
           }
 
-      # Linux only, and this is the one step where that is the right call. A mutation SCORE
-      # is platform-independent -- it asks whether a test notices a changed operator, not
-      # whether a path resolved. What is platform-dependent is the sandbox underneath it,
-      # and that is exercised on both by the unit tests and by the compatibility guard
-      # below, which runs a real end-to-end mutation. This step is the long pole of the
-      # chain, so doubling it buys the least of anything here.
-      # A pull request reuses main's verdicts for every file whose key is unchanged: the report
-      # main's last green push run kept, put where -Incremental reads the previous report. The
-      # plan says when that is safe (Get-PSMutantReusePlan). Anything else -- no such run, an
-      # expired artifact, a version the report was not written by -- and PSMutant evaluates every
-      # mutant and says why, so a failure here costs time and never a verdict.
-      - name: Main's self-mutation report, for reuse
-        if: matrix.os == 'ubuntu-latest' && steps.plan.outputs.selfmutation == 'true' && steps.plan.outputs.reuse == 'true'
-        continue-on-error: true
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $run = gh run list --repo $env:GITHUB_REPOSITORY --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId'
-          if (-not $run) { Write-Output 'No green push run on main to reuse verdicts from.'; return }
-          gh run download $run --repo $env:GITHUB_REPOSITORY --name self-mutation-report --dir reports
-          Write-Output "Reusing verdicts from main's run $run where a file's key is unchanged."
-
-      # -Incremental on EVERY run, and it means two things. Without a previous report -- a push to
-      # main, or a pull request the plan does not let reuse -- it evaluates every mutant and records
-      # each file's key, which costs about a fifth more and is what the next pull request reuses.
-      # With main's report in place, it evaluates only files whose key changed. Measured on this
-      # repo with killersFirst on: 28 minutes recording; 2.5 to 5 with a test, a leaf file or Config.ps1 touched; 22
-      # with Runner.ps1 touched; verdicts identical to a full run in every case.
-      - name: Mutation test PSMutant against itself (gated)
-        if: matrix.os == 'ubuntu-latest' && steps.plan.outputs.selfmutation == 'true'
-        shell: pwsh
-        run: |
-          Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
-          Import-Module ./PSMutant.psd1 -Force
-          $result = Invoke-PSMutation -ConfigFile ./psmutant.self.config.json -SourceRoot . -Quiet -Incremental
-          Write-Host "Self mutation score: $($result.Score)% ($($result.Killed)/$($result.Total))"
-          # Read the REASON off the result rather than assuming one. Exit code 1 means either a
-          # stale equivalence declaration or a score under the break threshold, and this line
-          # used to say "below the break threshold" for both -- so the run that scored 100% with
-          # one stale declaration failed with a message that was simply untrue, and the actual
-          # reason lived only in a JSON file nothing uploads and a summary line -Quiet suppresses.
-          if ($result.ExitCode -ne 0) {
-            if ($result.FailureReason -eq 'StaleEquivalents') {
-              throw ("Equivalence declarations no longer describe this run: " +
-                ($result.StaleEquivalents -join '; ') +
-                ". A declaration that stopped matching is inflating the score; delete it or fix the key.")
-            }
-            throw "Mutation score $($result.Score)% is below the break threshold ($($result.FailureReason))"
-          }
-
-      # The report the step above writes holds every mutant's verdict AND duration, and nothing
-      # used to keep it -- so a run's own timings were gone with its runner. Kept, it is the
-      # baseline #266 asked a benchmark job for (wall clock, per-mutant durations, timeouts), on
-      # every run and at no extra runner time. A dedicated job was declined: the public runner
-      # has 4 cores, so 8 and 16 workers would measure contention, and shared runners are too
-      # noisy for an A/B -- #253-#257 were measured on a developer machine for that reason.
-      # always(): a run that FAILED the gate is the one whose report is wanted most.
-      - name: Keep the self-mutation report
-        if: always() && matrix.os == 'ubuntu-latest' && steps.plan.outputs.selfmutation == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: self-mutation-report
-          path: reports/ps-mutation-self.json
-          if-no-files-found: warn
-
       # The manifest declares a PowerShellVersion floor and everything above runs on whatever the
       # runners ship, which is several minors newer -- so until #157 the number consumers were told
       # had never been executed. This downloads each supported host and runs a real mutation on it,
@@ -365,24 +302,119 @@ jobs:
         # than reporting a pass over zero versions.
         run: ./tools/Test-PSMutantPesterCompatibility.ps1
 
-  # One check named `test`, green only when EVERY matrix leg was green.
+  # PSMutant against its own source. A job of its own, so it runs beside the gates above instead
+  # of after them.
   #
-  # A required status check is matched by name, and a matrix does not produce one: adding
-  # Windows renamed `test` to `test (ubuntu-latest)` and `test (windows-latest)`, so the rule
-  # requiring `test` waited on a context that no longer existed and every PR blocked. The same
-  # name is queried by publish.yml before a release.
+  # Linux only, and this is the one gate where that is the right call. A mutation SCORE
+  # is platform-independent -- it asks whether a test notices a changed operator, not
+  # whether a path resolved. What is platform-dependent is the sandbox underneath it,
+  # and that is exercised on both by the unit tests and by the compatibility guard
+  # above, which runs a real end-to-end mutation. This is the long pole of the
+  # whole workflow, so doubling it buys the least of anything here.
+  mutation:
+    runs-on: ubuntu-latest
+    # The module bounds each mutant with its own timeout, but nothing else bounds the job, and a
+    # wedged runner would sit on the 6-hour default. Measured on main with the per-file baseline:
+    # 34 minutes of mutation. With killersFirst off, every kill is decided by the whole covering
+    # files, which nearly doubled the time of the mutants (3426 against 6575 worker-seconds over
+    # 2502 of them). 90 leaves room for that.
+    timeout-minutes: 90
+    steps:
+      - *checkout
+      # Its own copy of the plan rather than a job-level `if:`. A job skipped by `if:` reports
+      # "skipped", and the check below would then have to tell a planned skip from a run that
+      # never happened. Here the job always runs, and a skip is a green job that says why.
+      - *plan
+      - *pins
+      - *module-cache
+      - *modules
+
+      # A pull request reuses main's verdicts for every file whose key is unchanged: the report
+      # main's last green push run kept, put where -Incremental reads the previous report. The
+      # plan says when that is safe (Get-PSMutantReusePlan). Anything else -- no such run, an
+      # expired artifact, a version the report was not written by -- and PSMutant evaluates every
+      # mutant and says why, so a failure here costs time and never a verdict.
+      - name: Main's self-mutation report, for reuse
+        if: steps.plan.outputs.selfmutation == 'true' && steps.plan.outputs.reuse == 'true'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = gh run list --repo $env:GITHUB_REPOSITORY --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId'
+          if (-not $run) { Write-Output 'No green push run on main to reuse verdicts from.'; return }
+          gh run download $run --repo $env:GITHUB_REPOSITORY --name self-mutation-report --dir reports
+          Write-Output "Reusing verdicts from main's run $run where a file's key is unchanged."
+
+      # -Incremental on EVERY run, and it means two things. Without a previous report -- a push to
+      # main, or a pull request the plan does not let reuse -- it evaluates every mutant and records
+      # each file's key, which costs about a fifth more and is what the next pull request reuses.
+      # With main's report in place, it evaluates only files whose key changed. Measured on this
+      # repo with killersFirst on: 28 minutes recording; 2.5 to 5 with a test, a leaf file or Config.ps1 touched; 22
+      # with Runner.ps1 touched; verdicts identical to a full run in every case.
+      - name: Mutation test PSMutant against itself (gated)
+        if: steps.plan.outputs.selfmutation == 'true'
+        shell: pwsh
+        run: |
+          Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
+          Import-Module ./PSMutant.psd1 -Force
+          $result = Invoke-PSMutation -ConfigFile ./psmutant.self.config.json -SourceRoot . -Quiet -Incremental
+          Write-Host "Self mutation score: $($result.Score)% ($($result.Killed)/$($result.Total))"
+          # Read the REASON off the result rather than assuming one. Exit code 1 means either a
+          # stale equivalence declaration or a score under the break threshold, and this line
+          # used to say "below the break threshold" for both -- so the run that scored 100% with
+          # one stale declaration failed with a message that was simply untrue, and the actual
+          # reason lived only in a JSON file nothing uploads and a summary line -Quiet suppresses.
+          if ($result.ExitCode -ne 0) {
+            if ($result.FailureReason -eq 'StaleEquivalents') {
+              throw ("Equivalence declarations no longer describe this run: " +
+                ($result.StaleEquivalents -join '; ') +
+                ". A declaration that stopped matching is inflating the score; delete it or fix the key.")
+            }
+            throw "Mutation score $($result.Score)% is below the break threshold ($($result.FailureReason))"
+          }
+
+      # The report the step above writes holds every mutant's verdict AND duration, and nothing
+      # used to keep it -- so a run's own timings were gone with its runner. Kept, it is the
+      # baseline #266 asked a benchmark job for (wall clock, per-mutant durations, timeouts), on
+      # every run and at no extra runner time. A dedicated job was declined: the public runner
+      # has 4 cores, so 8 and 16 workers would measure contention, and shared runners are too
+      # noisy for an A/B -- #253-#257 were measured on a developer machine for that reason.
+      # always(): a run that FAILED the gate is the one whose report is wanted most.
+      - name: Keep the self-mutation report
+        if: always() && steps.plan.outputs.selfmutation == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: self-mutation-report
+          path: reports/ps-mutation-self.json
+          if-no-files-found: warn
+
+  # One check named `test`, green only when EVERY job above was green, on every matrix leg.
   #
-  # if: always() so a failed leg still reports here rather than leaving the aggregate skipped,
-  # which a branch rule cannot tell apart from pending.
+  # A required status check is matched by name, and neither a matrix nor a second job reports
+  # under this one. The branch ruleset requires `test` and publish.yml queries it before a
+  # release, so both would otherwise wait for a context that can never report.
+  #
+  # `needs` lists every other job: one missing here can go red while `test` stays green.
+  #
+  # if: always() because a failed job would otherwise SKIP this one, and GitHub accepts a skipped
+  # required check as passed. tests/GateDecisions.Tests.ps1 holds both, and refuses
+  # continue-on-error wherever it would hide a failure.
   test:
-    needs: gates
+    needs: [gates, mutation]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every matrix leg passed
+      - name: Every job passed
         shell: pwsh
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          $result = '${{ needs.gates.result }}'
-          if ($result -ne 'success') { throw "CI matrix result was '$result', not success." }
-          Write-Host 'All matrix legs passed.'
+          # Anything but success is a failure: skipped and cancelled prove nothing either.
+          $jobs = @(($env:NEEDS | ConvertFrom-Json -AsHashtable).GetEnumerator())
+          foreach ($j in $jobs) { Write-Host "$($j.Key): $($j.Value.result)" }
+          $bad = @($jobs | Where-Object { $_.Value.result -ne 'success' })
+          if ($jobs.Count -eq 0 -or $bad.Count -gt 0) {
+            throw "Not every CI job succeeded: $(@($bad | ForEach-Object { "$($_.Key) was $($_.Value.result)" }) -join ', ')."
+          }
