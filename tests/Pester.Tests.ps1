@@ -919,6 +919,9 @@ Describe 'a worker in a process of its own (#256)' {
         try {
             $script:PSMutationWarmProcessLifetime = 2
             [object]::ReferenceEquals($shell, (Get-PSMutationWarmShell -WorkerId 20 -Process)) | Should-BeFalse
+            # Its runspace is left alone, because disposing it waits for the process to answer: on 7.0 and
+            # 7.1 that answer can stay away, and the run then hangs. A disposed shell throws here.
+            [object]::ReferenceEquals($shell, $shell.AddScript('1')) | Should-BeTrue
         }
         finally { $script:PSMutationWarmProcessLifetime = $keep }
         Should-BeTrue -Actual $first.WaitForExit(5000)

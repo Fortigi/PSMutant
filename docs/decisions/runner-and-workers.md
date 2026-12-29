@@ -305,7 +305,11 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     stays `Running` forever and disposing the runspace HANGS. So the scheduler watches the process
     (`Test-PSMutationWorkerExited`, polled at least once a second), and a dead or killed worker is
     released only through `PowerShellProcessInstance.Dispose()`, which ends it at once; its
-    runspace is abandoned, never disposed.
+    runspace is abandoned, never disposed. *This used to dispose the runspace of a worker that still
+    ran.* That waits, without a limit, for the worker to answer, and on 7.0 and 7.1 the answer
+    sometimes stays away: two test runs hung there, both seen in `RunspacePool.EndClose`, while 180
+    closes one after another on those versions did not. The process is ended right after anyway, so
+    now every process worker is released through its process alone.
   - **That also makes a timeout better than before**: ending the process stops a blocking .NET call,
     which a stop request cannot (#250), so a process worker is never parked.
   - **It refuses a breakpoint until the client allows remote debugging**: "Breakpoints cannot be

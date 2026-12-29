@@ -292,9 +292,10 @@ function Close-PSMutationWarmRunspace {
     # happen, and the mutation gate proved the cost of pretending otherwise: forcing either guard
     # false left the OTHER object disposed, so a test asking whether the shell still works threw
     # anyway and both mutants survived. One guard is both simpler and observable.
-    # A worker whose process has died is released by its process alone: disposing a runspace whose
-    # process is gone waits for it forever.
-    if ($script:PSMutationWarmShell.ContainsKey($WorkerId) -and -not (Test-PSMutationWorkerExited -WorkerId $WorkerId)) {
+    # A worker PROCESS is released by ending its process, never by disposing its runspace. The dispose
+    # asks the process to close the runspace and waits without a limit for the answer: forever when the
+    # process is gone, and now and then on 7.0 and 7.1 while it still runs, so the whole run hangs.
+    if ($script:PSMutationWarmShell.ContainsKey($WorkerId) -and -not $script:PSMutationWarmProcess.ContainsKey($WorkerId)) {
         $script:PSMutationWarmShell[$WorkerId].Dispose()
         $script:PSMutationWarmRunspace[$WorkerId].Dispose()
     }
