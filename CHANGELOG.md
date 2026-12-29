@@ -30,9 +30,7 @@ now starts again with a new copy of the sandbox.
 skips its own last lines. A file, environment variable or global variable it would have removed there
 stayed, and could fail the tests of every later mutant in that worker, which then counted as killed. The
 files in the sandbox and these variables are now put back for every mutant, also after a test that was cut
-off in a run with one worker. A score can go down where a wrong kill disappears. With several
-workers, a test file that needs an environment variable which another test file sets now stops the run
-before the first mutant.
+off in a run with one worker. A score can go down where a wrong kill disappears.
 
 **PSMutant no longer writes through a link that a test leaves in the sandbox.** When a test replaced the folder
 of a mutated file with a link and failed before it put the folder back, the original text was written to
