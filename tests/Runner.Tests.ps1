@@ -1266,6 +1266,52 @@ $h.Dispose()
     }
 }
 
+Describe 'a hard link that a test left in place of a file of the sandbox' {
+    # To the original in the repository, say: the same length and time, so no listing sees it.
+    BeforeEach {
+        $script:mine = Join-Path $TestDrive "mine-$([System.Guid]::NewGuid().ToString('N')).ps1"
+        $script:linked = Join-Path $TestDrive "linked-$([System.Guid]::NewGuid().ToString('N')).ps1"
+        Set-Content -LiteralPath $script:mine -Value 'mine' -NoNewline
+        New-Item -ItemType HardLink -Path $script:linked -Target $script:mine | Out-Null
+    }
+    AfterEach { Get-Content -LiteralPath $script:mine -Raw | Should-Be 'mine' }
+
+    It 'is replaced by a file of its own when <Name> is written' -ForEach @(
+        @{ Name = 'text'; Content = 'mutant' }, @{ Name = 'a row of bytes'; Content = [byte[]](0x6D, 0x75, 0x74, 0x61, 0x6E, 0x74) }
+    ) {
+        Write-PSMutationFile -Path $script:linked -Content $Content
+        Get-Content -LiteralPath $script:linked -Raw | Should-Be 'mutant'
+    }
+
+    It 'is replaced when the test file it stands in for is marked' {
+        # The attributes belong to the file behind it too.
+        [System.IO.File]::SetAttributes($script:mine, [System.IO.FileAttributes]::Archive)
+        $before = [System.IO.File]::GetAttributes($script:mine)
+        $kept = Set-PSMutationTestMarker -Tests @($script:linked) -Id '3'
+        Get-Content -LiteralPath $script:linked -Raw | Should-BeLikeString 'mine*# psmutant mutant 3 *'
+        [System.IO.File]::GetAttributes($script:mine) | Should-Be $before
+        Undo-PSMutationSandboxWrite -Path $kept[0].Path -Content $kept[0].Bytes
+        Get-Content -LiteralPath $script:linked -Raw | Should-Be 'mine'
+    }
+
+    It 'is told from an ordinary file and a file that is not there' {
+        Remove-PSMutationFileLink -Path $script:linked
+        Test-Path -LiteralPath $script:linked | Should-BeFalse
+        Remove-PSMutationFileLink -Path $script:linked
+        Remove-PSMutationFileLink -Path $script:mine
+        Test-Path -LiteralPath $script:mine | Should-BeTrue
+    }
+
+    It 'is replaced when the mutated file is put back in a sandbox' {
+        $root = Join-Path $TestDrive "psmut-sandbox-1-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $file = Join-Path $root 'a.ps1'
+        New-Item -ItemType HardLink -Path $file -Target $script:mine | Out-Null
+        Undo-PSMutationSandboxWrite -Path $file -Content 'original'
+        Get-Content -LiteralPath $file -Raw | Should-Be 'original'
+    }
+}
+
 Describe 'Undo-PSMutationSandboxWrite' {
     It 'puts a file back, but not through a link that a test left' {
         $root = Join-Path $TestDrive "psmut-sandbox-1-$([System.Guid]::NewGuid().ToString('N'))"

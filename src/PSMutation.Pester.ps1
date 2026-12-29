@@ -782,7 +782,7 @@ function Invoke-PSMutationChild {
         # away, it is not set again, and the tests that need it fail for every later mutant. A module of
         # the sandbox, or one whose file a test made and removed, is loaded again by every run. PowerShell's
         # own are loaded by the first use of a command, and set nothing.
-        $shipped = [WildcardPattern]::Escape($PSHOME) + '*'
+        $shipped = [WildcardPattern]::Escape($PSHOME + [System.IO.Path]::DirectorySeparatorChar) + '*'
         foreach ($m in $now.Modules) {
             if ($m -notlike $Own -and $m -notlike $shipped -and $m -notin $Was.Modules -and [System.IO.File]::Exists($m)) { return }
         }

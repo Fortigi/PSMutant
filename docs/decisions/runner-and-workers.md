@@ -495,6 +495,9 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     link, and a folder that is gone or replaced means a new copy, with nothing removed or copied in the old
     one. A file is removed before it is copied, because writing to a link writes to what it points at. For
     the same reason the mutated file is not put back through a link after its run.
+  - **A link is removed before a file is written, whatever the listing says.** A hard link to the original in the
+    repository has its length and time, so the comparison sees no change. A mutant written to it landed in
+    the user's own source. Finding such links in the listing would mean opening every file.
   - **Variables are put back by the child, in a `finally`**, so also when a run in this process is cut off. The
     child runs in a scope of its own; in the global scope its own variables would be removed with the rest.
   - **Not after a run that loaded a module.** A module sets its variables once, while it loads. Removed, they do

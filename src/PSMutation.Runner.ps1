@@ -204,14 +204,14 @@ function Complete-PSMutantEvaluation {
 }
 
 function Undo-PSMutationSandboxWrite {
-    # Put one file back after its mutant ran. Not through a link that a test left there: that writes to a
-    # file outside the sandbox. The next mutant then gets a new copy, because this one differs.
+    # Put one file back after its mutant ran. Not when a test left a link in place of a folder above it:
+    # that writes to a file outside the sandbox. The next mutant then gets a new copy, because this one differs.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Writes only inside the throwaway sandbox; tracked source is never touched.')]
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [AllowEmptyString()] [AllowEmptyCollection()] $Content)
-    if (-not (Test-PSMutationBehindLink -Path $Path)) { Invoke-PSMutationSandboxWrite -Path $Path -Content $Content }
+    if (-not (Test-PSMutationBehindLink -Path (Split-Path $Path -Parent))) { Invoke-PSMutationSandboxWrite -Path $Path -Content $Content }
 }
 
 # How many times a write of a sandbox file is tried while another process holds the file, and how
@@ -220,11 +220,25 @@ function Undo-PSMutationSandboxWrite {
 $script:PSMutationSandboxWriteAttempts = 300
 $script:PSMutationSandboxWriteWaitMs = 100
 
+function Remove-PSMutationFileLink {
+    # Remove a file that is a link, hard or symbolic, and leave any other. A test can leave one in
+    # place of a file of the sandbox. A hard link to the original in the repository has the same length
+    # and time, so nothing else sees it, and a write to it puts the mutant in the user's own source.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Removes only a link in the throwaway sandbox; the file it leads to stays.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    if ((Get-Item -LiteralPath $Path -Force -ErrorAction Ignore).LinkType) { [System.IO.File]::Delete($Path) }
+}
+
 function Write-PSMutationFile {
-    # One write of a whole file: the bytes as they are, or the text as UTF-8 without a BOM.
+    # One write of a whole file: the bytes as they are, or the text as UTF-8 without a BOM. Never
+    # through a link.
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [AllowEmptyString()] [AllowEmptyCollection()] $Content)
+    Remove-PSMutationFileLink -Path $Path
     if ($Content -is [byte[]]) { [System.IO.File]::WriteAllBytes($Path, $Content) }
     else { [System.IO.File]::WriteAllText($Path, $Content) }
 }
@@ -554,9 +568,11 @@ function Set-PSMutationTestMarker {
             [pscustomobject]@{ Path = $p; Bytes = [System.IO.File]::ReadAllBytes($p) }
         })
     foreach ($k in $kept) {
-        # Windows refuses to overwrite a hidden or read-only file, here and at the restore.
-        [System.IO.File]::SetAttributes($k.Path, [System.IO.FileAttributes]::Normal)
-        [System.IO.File]::WriteAllBytes($k.Path, [byte[]]($k.Bytes + $marker))
+        # Windows refuses to overwrite a hidden or read-only file, here and at the restore. A link goes
+        # first, because its attributes are those of the file it leads to; then there is no file here.
+        Remove-PSMutationFileLink -Path $k.Path
+        foreach ($f in Get-Item -LiteralPath $k.Path -Force -ErrorAction Ignore) { $f.Attributes = [System.IO.FileAttributes]::Normal }
+        Write-PSMutationFile -Path $k.Path -Content ([byte[]]($k.Bytes + $marker))
     }
     return , $kept
 }

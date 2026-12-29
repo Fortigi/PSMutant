@@ -2667,3 +2667,38 @@ Describe 'a' { It 'counts' {
         finally { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction Ignore }
     }
 }
+
+Describe 'a test that leaves a hard link to the original in place of a file of the sandbox' {
+    # The same length and time as the file it replaces, so no comparison of the sandbox sees it. A mutant
+    # written to it lands in the user's own source, and a marker in the user's own tests.
+    It 'leaves the originals as they are, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-hard-$([System.Guid]::NewGuid().ToString('N'))"
+        try {
+            foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+            'function Get-A { return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
+            # A class, so that the test files are marked for every mutant.
+            'class PSMutHardB { [int] Get($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 } }' | Set-Content -LiteralPath "$proj/src/b.ps1"
+            @"
+BeforeAll { . "`$PSScriptRoot/../src/a.ps1" }
+Describe 'a' { It 'counts' {
+    foreach (`$f in 'src/b.ps1', 'tests/b.Tests.ps1') {
+        Remove-Item "`$PSScriptRoot/../`$f"
+        New-Item -ItemType HardLink -Path "`$PSScriptRoot/../`$f" -Target "$proj/`$f" | Out-Null
+    }
+    Get-A | Should -Be 2
+} }
+"@ | Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            'Describe ''b'' { BeforeAll { . "$PSScriptRoot/../src/b.ps1" }; It ''runs'' { $null = [PSMutHardB]::new().Get(3) } }' |
+                Set-Content -LiteralPath "$proj/tests/b.Tests.ps1"
+            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
+                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            $before = foreach ($f in 'src/b.ps1', 'tests/b.Tests.ps1') { [System.IO.File]::ReadAllText("$proj/$f") }
+            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '1 killed, 3 survived'
+            $after = foreach ($f in 'src/b.ps1', 'tests/b.Tests.ps1') { [System.IO.File]::ReadAllText("$proj/$f") }
+            $after | Should-BeCollection $before
+        }
+        finally { Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore }
+    }
+}
