@@ -554,13 +554,79 @@ Describe 'fixture' {
         # because the failing case above would pass just as well if Killers were always
         # populated from somewhere.
         $fixture = Join-Path $TestDrive "green-$([System.Guid]::NewGuid().ToString('N')).Tests.ps1"
-        "Describe 'g' { It 'passes' { 1 | Should-Be 1 } }" | Set-Content -LiteralPath $fixture -Encoding utf8
+        $left = "PSMutLeft$([System.Guid]::NewGuid().ToString('N'))"
+        "Describe 'g' { It 'passes' { [Environment]::SetEnvironmentVariable('$left', '1'); `$global:$left = 1; 1 | Should-Be 1 } }" |
+            Set-Content -LiteralPath $fixture -Encoding utf8
 
         $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
         $out.Result | Should-Be 'Passed'
+        # What the fixture set is gone again.
+        [System.Environment]::GetEnvironmentVariables().Contains($left) | Should-BeFalse
+        Get-Variable $left -Scope Global -ErrorAction Ignore | Should-BeNull
         @($out.Killers) | Should-BeCollection -Count 0
         @($out.Errors) | Should-BeCollection -Count 0
         $out.Ran | Should-Be 1
+    }
+
+    It 'puts variables back after a run, and keeps them when the run loaded a module' {
+        # A test that fails skips the lines that would have done it, and the next mutant then fails on
+        # what is still set. Run in a runspace of its own: this one's globals are the suite's.
+        $dir = Join-Path $TestDrive "state-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $tag = "PSMut$([System.Guid]::NewGuid().ToString('N'))"
+        "`$global:$($tag)Loaded = 1" | Set-Content -LiteralPath "$dir/$tag.psm1"
+        # Two modules that every run loads again: one in the sandbox, and one whose file the test removes.
+        New-Item -ItemType Directory -Path "$dir/box" | Out-Null
+        '' | Set-Content -LiteralPath "$dir/box/$($tag)Own.psm1"
+        $again = "Import-Module '$dir/box/$($tag)Own.psm1' -Global; '' > '$dir/$($tag)Gone.psm1'; Import-Module '$dir/$($tag)Gone.psm1' -Global; Remove-Item '$dir/$($tag)Gone.psm1'"
+        $body = "$again; `$global:$($tag)New = 1; `$global:$($tag)Old = 'changed'; Remove-Variable $($tag)Gone -Scope Global; " +
+            "[Environment]::SetEnvironmentVariable('$($tag)New', '1'); [Environment]::SetEnvironmentVariable('$($tag)Old', 'BEFORE'); " +
+            "[Environment]::CurrentDirectory = '$dir'"
+        "Describe 'd' { It 'leaves' { $body; 1 | Should-Be 2 } }" | Set-Content -LiteralPath "$dir/leaves.Tests.ps1"
+        # One that comes with PowerShell, which any command can load.
+        "Describe 'd' { It 'leaves' { $body; Import-Module Microsoft.PowerShell.Archive -Global; 1 | Should-Be 2 } }" | Set-Content -LiteralPath "$dir/shipped.Tests.ps1"
+        "Describe 'd' { It 'loads' { Import-Module '$dir/$tag.psm1' -Global; `$global:$($tag)Old = 'changed' } }" | Set-Content -LiteralPath "$dir/loads.Tests.ps1"
+        $shell = [powershell]::Create()
+        try {
+            $seen = $shell.AddScript({
+                param($Pester, $Child, $Dir, $Tag)
+                Import-Module $Pester
+                Set-Variable "$($Tag)Old", "$($Tag)Gone" 'before' -Scope Global
+                # Lost when a variable is removed and made again, as the type of a preference variable is.
+                Set-Variable "$($Tag)Old" -Description 'kept' -Scope Global
+                Set-Variable 'q' 'q' -Scope Global
+                [Environment]::SetEnvironmentVariable("$($Tag)Old", 'before')
+                $run = [scriptblock]::Create($Child)
+                $folder = [Environment]::CurrentDirectory
+                $show = {
+                    foreach ($n in 'New', 'Old', 'Gone', 'Loaded') { "$n=$(Get-Variable "$Tag$n" -Scope Global -ValueOnly -ErrorAction Ignore)" }
+                    foreach ($n in 'New', 'Old') { "env$n=$([Environment]::GetEnvironmentVariable("$Tag$n"))" }
+                    (Get-Variable "$($Tag)Old" -Scope Global).Description
+                    # Not taken for $?, whose name is a pattern that fits it.
+                    Get-Variable 'q' -Scope Global -ValueOnly
+                    [Environment]::CurrentDirectory -eq $folder
+                }
+                # Once for the modules that PowerShell loads by itself on first use.
+                foreach ($f in 'leaves', 'leaves', 'shipped', 'loads') {
+                    $null = & $run -tests "$Dir/$f.Tests.ps1" -recordAllKillers $true -sandboxRoot "$Dir/box"
+                    (& $show) -join ' '
+                    Set-Variable "$($Tag)Old", "$($Tag)Gone" 'before' -Scope Global
+                    [Environment]::SetEnvironmentVariable("$($Tag)Old", 'before')
+                    # Left by the first run where that one loaded a module, as it does on Windows.
+                    Remove-Variable "$($Tag)New" -Scope Global -ErrorAction Ignore
+                    [Environment]::SetEnvironmentVariable("$($Tag)New", [NullString]::Value)
+                }
+                [Environment]::SetEnvironmentVariable("$($Tag)Old", [NullString]::Value)
+                [Environment]::SetEnvironmentVariable("$($Tag)New", [NullString]::Value)
+            }).AddArgument((Get-PSMutationPesterPath)).AddArgument((Get-PSMutationWarmPesterScript).ToString()).AddArgument($dir).AddArgument($tag).Invoke()
+            "$($shell.Streams.Error)" | Should-Be ''
+        }
+        finally { $shell.Dispose() }
+        $seen[2] | Should-Be $seen[1]
+        # Which case it has counts too.
+        $seen[1] | Should-BeString -CaseSensitive 'New= Old=before Gone=before Loaded= envNew= envOld=before kept q True'
+        # What a module sets while it loads is not set again, so it stays.
+        $seen[3] | Should-Be 'New= Old=changed Gone=before Loaded=1 envNew= envOld=before kept q True'
     }
 
     It 'says whether the run ended with another Pester than it began with' {

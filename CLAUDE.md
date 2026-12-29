@@ -142,6 +142,9 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   sandbox copy, in a new folder. Copies come from the spare one, made after the green check, in which no
   test runs. Never record the first run, not even in a partial report. A worker whose Pester was replaced
   is closed too.
+- **Every mutant starts from the same files and variables.** Before each one the worker's copy is made equal to
+  the spare one (`Restore-PSMutationSandbox`: never through a link; what cannot be put back means a new copy).
+  After each run the child puts environment and global variables back, unless that run loaded a module.
 - Scale by workers only a time measured **alone**, and never scale the floor. The limit per mutant comes from
   the baseline's `WallSeconds`, not from the sum of the files. The run limit is divided by the workers. A
   limit below the unmutated suite's own time is refused, not raised. The run limit is loose and checked

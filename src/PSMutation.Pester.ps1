@@ -763,7 +763,45 @@ function Invoke-PSMutationChild {
     if (-not $recordAllKillers -and $c.Run.PSObject.Properties['SkipRemainingOnFailure']) {
         $c.Run.SkipRemainingOnFailure = 'Run'
     }
-    $r = Invoke-Pester -Configuration $c
+    # A test that fails skips its own last lines, so a variable it would have reset there would still be set
+    # for the next mutant. Both functions are defined in here, because only this function's text reaches a
+    # worker.
+    function Get-WorkerState {
+        $globals = @{}
+        foreach ($v in Get-Variable -Scope Global) { $globals[$v.Name] = $v.Value }
+        [pscustomobject]@{
+            Env = [System.Environment]::GetEnvironmentVariables(); Globals = $globals; Modules = @((Get-Module).Path)
+            Folder = [System.Environment]::CurrentDirectory
+        }
+    }
+    function Restore-WorkerState($Was, $Own) {
+        # The one .NET uses, which is not $PWD: a test that fails can leave it on a folder that is gone.
+        [System.Environment]::CurrentDirectory = $Was.Folder
+        $now = Get-WorkerState
+        # A module that this run loaded stays loaded, and what it set while loading belongs to it. Taken
+        # away, it is not set again, and the tests that need it fail for every later mutant. A module of
+        # the sandbox, or one whose file a test made and removed, is loaded again by every run. PowerShell's
+        # own are loaded by the first use of a command, and set nothing.
+        $shipped = [WildcardPattern]::Escape($PSHOME + [System.IO.Path]::DirectorySeparatorChar) + '*'
+        foreach ($m in $now.Modules) {
+            if ($m -notlike $Own -and $m -notlike $shipped -and $m -notin $Was.Modules -and [System.IO.File]::Exists($m)) { return }
+        }
+        foreach ($n in @($now.Env.Keys) + @($Was.Env.Keys)) {
+            # Only what differs: before .NET 9, setting an empty value removes the variable.
+            if ("$($now.Env[$n])" -cne "$($Was.Env[$n])") {
+                [System.Environment]::SetEnvironmentVariable($n, ($Was.Env.ContainsKey($n) ? $Was.Env[$n] : [NullString]::Value))
+            }
+        }
+        foreach ($n in $now.Globals.Keys) {
+            if (-not $Was.Globals.ContainsKey($n)) { Remove-Variable -Name ([WildcardPattern]::Escape($n)) -Scope Global -Force -ErrorAction Ignore }
+        }
+        # A constant refuses this, and cannot have changed. Escaped, because $? is a variable too, and as a
+        # pattern its name is every variable of one letter.
+        foreach ($n in $Was.Globals.Keys) { Set-Variable -Name ([WildcardPattern]::Escape($n)) -Value $Was.Globals[$n] -Scope Global -Force -ErrorAction Ignore }
+    }
+    $state = Get-WorkerState
+    # In a finally, because a run that is cut off in this process leaves its environment variables here.
+    try { $r = Invoke-Pester -Configuration $c } finally { Restore-WorkerState $state ([WildcardPattern]::Escape($own) + '*') }
     # The message of the first error of each failed test, beside its path (#329): a suite that fails
     # only in a worker passes when its file runs alone, so the refusal has nothing else to say why.
     # Whole, as Errors are, because the runner picks the line. A test that carries no error gives an

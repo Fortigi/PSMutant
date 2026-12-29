@@ -825,7 +825,7 @@ function Get-PSMutationWorkerGreenFault {
     if ($named.Count -gt 0) { $failed = " Failed: $((Join-PSMutationCappedList -Item $named).TrimEnd('.')).$(Get-PSMutationSetupReason -Run $Run)" }
     if ($Again) {
         return ("The covering suite passed in a worker but fails when it runs again after the other covering suites, as it does between mutants: $where.$failed " +
-            'Either a test file leaves something behind, such as an environment variable, a global variable or a file -- this suite itself or another one -- ' +
+            'Either a test file leaves something behind, such as a file, a lock or a static property of a .NET class -- this suite itself or another one -- ' +
             'or two suites need the same port or file at the same moment. ' +
             'Every mutant it covers would be scored Killed by that failure rather than by a test.')
     }

@@ -15,7 +15,7 @@ BeforeAll {
     . (Join-Path $src 'PSMutation.Runner.ps1')     # Invoke-PSMutationLoop, mocked below
     . (Join-Path $src 'PSMutation.Verdict.ps1')    # which kills name no failed test
     # What the loop would keep its sandbox copies in; it is mocked, so nothing is copied.
-    $script:spare = New-PSMutationSpareSandbox -Subtrees @()
+    $script:spare = New-PSMutationSpareSandbox
     . (Join-Path $src 'PSMutation.Preparation.ps1') # Assert-PSMutationWorkerGreen, mocked below
     . (Join-Path $src 'PSMutation.Report.ps1')     # the equivalence key, to skip declared ones
     . (Join-Path $src 'PSMutation.Output.ps1')

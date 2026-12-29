@@ -329,7 +329,7 @@ function Invoke-PSMutationRun {
     # is fine in an ordinary session and throws under StrictMode, which is a consumer's choice
     # rather than this module's.
     $workerSandbox = @()
-    $spare = New-PSMutationSpareSandbox -Subtrees $subtrees
+    $spare = New-PSMutationSpareSandbox
     try {
         $ctx = Get-PSMutationRunContext -Cfg $cfg -SourceRoot $root -SandboxRoot $sandbox `
             -Subtrees $subtrees -ListOnly:$ListOnly -Recheck:([bool]$RecheckFrom) `

@@ -2552,7 +2552,8 @@ Describe 'stuck' { It 'waits for the right answer' { while ((Get-Stuck) -ne 2) {
 
 Describe 'a test file listed last that leaves state behind for an earlier one' {
     # The leaking file runs AFTER the one it breaks, so one pass over the suites is green, and every
-    # mutant of the broken one would then be Killed although its tests catch nothing.
+    # mutant of the broken one would then be Killed although its tests catch nothing. A global function,
+    # because files and variables are put back after every run.
     BeforeAll {
         $script:lproj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-leak-$([System.Guid]::NewGuid().ToString('N'))"
         New-Item -ItemType Directory -Path (Join-Path $script:lproj 'src'), (Join-Path $script:lproj 'tests') -Force | Out-Null
@@ -2560,7 +2561,7 @@ Describe 'a test file listed last that leaves state behind for an earlier one' {
         'function Get-Last { param($n) return ($n -gt 5) }' | Set-Content (Join-Path $script:lproj 'src/last.ps1') -Encoding utf8
         @'
 BeforeAll { . "$PSScriptRoot/../src/first.ps1" }
-Describe 'first' { It 'needs a clean session' { $null = Get-First 9; $global:PSMutE2ELeak | Should -BeNullOrEmpty } }
+Describe 'first' { It 'needs a clean session' { $null = Get-First 9; Get-Command PSMutE2ELeak -ErrorAction Ignore | Should -BeNullOrEmpty } }
 '@ | Set-Content (Join-Path $script:lproj 'tests/first.Tests.ps1') -Encoding utf8
         @{
             mutate = @('src/first.ps1', 'src/last.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'
@@ -2569,7 +2570,7 @@ Describe 'first' { It 'needs a clean session' { $null = Get-First 9; $global:PSM
         function WriteLastSuite {
             param([string]$Teardown)
             @"
-BeforeAll { . "`$PSScriptRoot/../src/last.ps1"; `$global:PSMutE2ELeak = 'set' }
+BeforeAll { . "`$PSScriptRoot/../src/last.ps1"; function global:PSMutE2ELeak { 1 } }
 AfterAll { $Teardown }
 Describe 'last' { It 'runs' { `$null = Get-Last 9 } }
 "@ | Set-Content (Join-Path $script:lproj 'tests/last.Tests.ps1') -Encoding utf8
@@ -2585,9 +2586,119 @@ Describe 'last' { It 'runs' { `$null = Get-Last 9 } }
     }
 
     It 'runs, and counts no kill, once that file cleans up after itself' {
-        WriteLastSuite -Teardown 'Remove-Variable -Name PSMutE2ELeak -Scope Global'
+        WriteLastSuite -Teardown 'Remove-Item function:PSMutE2ELeak'
         $r = Invoke-PSMutation -ConfigFile (Join-Path $script:lproj 'c.json') -SourceRoot $script:lproj -Quiet
         $r.Total | Should-Be 2
         $r.Killed | Should-Be 0
+    }
+}
+
+Describe 'a test that fails before it cleans up' {
+    It 'leaves no file or variable for the next mutant, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-left-$([System.Guid]::NewGuid().ToString('N'))"
+        try {
+            foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+            'function Get-A { return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
+            'function Get-B($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 }' | Set-Content -LiteralPath "$proj/src/b.ps1"
+            @'
+BeforeAll { . "$PSScriptRoot/../src/a.ps1" }
+Describe 'a' { It 'counts' {
+    'x' > "$PSScriptRoot/left.txt"; [Environment]::SetEnvironmentVariable('PSMutE2ELeft', '1'); $global:PSMutE2ELeft = 1
+    Get-A | Should -Be 2
+    Remove-Item "$PSScriptRoot/left.txt"; [Environment]::SetEnvironmentVariable('PSMutE2ELeft', [NullString]::Value); Remove-Variable PSMutE2ELeft -Scope Global
+} }
+'@ | Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            @'
+BeforeAll { . "$PSScriptRoot/../src/b.ps1" }
+Describe 'b' {
+    It 'finds no file' { $null = Get-B 3; "$PSScriptRoot/left.txt" | Should -Not -Exist }
+    It 'finds no environment variable' { [Environment]::GetEnvironmentVariable('PSMutE2ELeft') | Should -BeNullOrEmpty }
+    It 'finds no global variable' { Test-Path variable:global:PSMutE2ELeft | Should -BeFalse }
+}
+'@ | Set-Content -LiteralPath "$proj/tests/b.Tests.ps1"
+            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
+                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '1 killed, 3 survived'
+        }
+        finally { Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore }
+    }
+}
+
+Describe 'a test that leaves a link in place of a folder of the sandbox' {
+    # Everything behind the link is the user's own. The mutant makes the test fail before it takes the link
+    # away, and what PSMutant then puts back or removes must stay inside the sandbox.
+    It 'leaves every file behind it alone, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        $base = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-link-$([System.Guid]::NewGuid().ToString('N'))"
+        try {
+            $proj = Join-Path $base 'project'; $mine = Join-Path $base 'mine'
+            foreach ($d in "$proj/src", "$proj/tests/data", "$mine/sub") { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+            foreach ($f in 'own.txt', 'keep.txt', 'a.ps1', 'sub/deep.txt') { Set-Content -LiteralPath (Join-Path $mine $f) -Value 'mine' }
+            'fixture' | Set-Content -LiteralPath "$proj/tests/data/own.txt"
+            'function Get-A { return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
+            'function Get-B { return 2 + 2 }' | Set-Content -LiteralPath "$proj/src/b.ps1"
+            $kind = $IsWindows ? 'Junction' : 'SymbolicLink'
+            @"
+BeforeAll { . "`$PSScriptRoot/../src/a.ps1" }
+Describe 'a' { It 'counts' {
+    foreach (`$d in "`$PSScriptRoot/data", "`$PSScriptRoot/../src") {
+        Rename-Item `$d "`$(Split-Path `$d -Leaf)-old"
+        New-Item -ItemType $kind -Path `$d -Target '$mine' | Out-Null
+    }
+    Get-A | Should -Be 2
+    foreach (`$d in "`$PSScriptRoot/data", "`$PSScriptRoot/../src") {
+        (Get-Item `$d).Delete()
+        Rename-Item "`$d-old" (Split-Path `$d -Leaf)
+    }
+} }
+"@ | Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            'Describe ''b'' { BeforeAll { . "$PSScriptRoot/../src/b.ps1" }; It ''reads its fixture'' { $null = Get-B; Get-Content "$PSScriptRoot/data/own.txt" | Should -Be ''fixture'' } }' |
+                Set-Content -LiteralPath "$proj/tests/b.Tests.ps1"
+            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
+                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            # The second one runs in a whole copy again, so nothing but its own tests decides.
+            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '1 killed, 1 survived'
+            @(Get-ChildItem -LiteralPath $mine -Recurse -File | ForEach-Object Name | Sort-Object) | Should-BeCollection @('a.ps1', 'deep.txt', 'keep.txt', 'own.txt')
+            @(Get-ChildItem -LiteralPath $mine -Recurse -File | ForEach-Object { Get-Content -LiteralPath $_.FullName } | Sort-Object -Unique) | Should-BeCollection @('mine')
+        }
+        finally { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction Ignore }
+    }
+}
+
+Describe 'a test that leaves a hard link to the original in place of a file of the sandbox' {
+    # The same length and time as the file it replaces, so no comparison of the sandbox sees it. A mutant
+    # written to it lands in the user's own source, and a marker in the user's own tests.
+    It 'leaves the originals as they are, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-hard-$([System.Guid]::NewGuid().ToString('N'))"
+        try {
+            foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+            'function Get-A { return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
+            # A class, so that the test files are marked for every mutant.
+            'class PSMutHardB { [int] Get($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 } }' | Set-Content -LiteralPath "$proj/src/b.ps1"
+            @"
+BeforeAll { . "`$PSScriptRoot/../src/a.ps1" }
+Describe 'a' { It 'counts' {
+    foreach (`$f in 'src/b.ps1', 'tests/b.Tests.ps1') {
+        Remove-Item "`$PSScriptRoot/../`$f"
+        New-Item -ItemType HardLink -Path "`$PSScriptRoot/../`$f" -Target "$proj/`$f" | Out-Null
+    }
+    Get-A | Should -Be 2
+} }
+"@ | Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            'Describe ''b'' { BeforeAll { . "$PSScriptRoot/../src/b.ps1" }; It ''runs'' { $null = [PSMutHardB]::new().Get(3) } }' |
+                Set-Content -LiteralPath "$proj/tests/b.Tests.ps1"
+            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
+                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            $before = foreach ($f in 'src/b.ps1', 'tests/b.Tests.ps1') { [System.IO.File]::ReadAllText("$proj/$f") }
+            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '1 killed, 3 survived'
+            $after = foreach ($f in 'src/b.ps1', 'tests/b.Tests.ps1') { [System.IO.File]::ReadAllText("$proj/$f") }
+            $after | Should-BeCollection $before
+        }
+        finally { Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore }
     }
 }

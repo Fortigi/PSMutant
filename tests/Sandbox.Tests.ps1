@@ -505,13 +505,13 @@ Describe 'Get-PSMutationWorkerPath' {
 }
 
 Describe 'Copy-PSMutationSpareSandbox' {
-    It 'copies the named folders from the given root, and records every copy for the caller to remove' {
+    It 'copies everything in the given root, and records every copy for the caller to remove' {
         $from = Join-Path $TestDrive "from-$([System.Guid]::NewGuid().ToString('N'))"
         foreach ($d in 'src', 'other') {
             New-Item -ItemType Directory -Path (Join-Path $from $d) -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $from "$d/a.ps1") -Value $d
         }
-        $spare = New-PSMutationSpareSandbox -Subtrees @('src')
+        $spare = New-PSMutationSpareSandbox
         $spare.Root | Should-Be ''
         $spare.Made.Count | Should-Be 0
         $one = Copy-PSMutationSpareSandbox -Spare $spare -From $from
@@ -520,9 +520,167 @@ Describe 'Copy-PSMutationSpareSandbox' {
             @($spare.Made) | Should-BeCollection @($one, $two)
             $two | Should-NotBe $one
             Get-Content -LiteralPath (Join-Path $two 'src/a.ps1') | Should-Be 'src'
-            Test-Path -LiteralPath (Join-Path $two 'other') | Should-BeFalse
+            # Beside the configured folders, where a test file may have made what another one needs.
+            Test-Path -LiteralPath (Join-Path $two 'other/a.ps1') | Should-BeTrue
         }
         finally { foreach ($d in $spare.Made) { Remove-PSMutationSandbox -SandboxRoot $d } }
+    }
+}
+
+Describe 'Restore-PSMutationSandbox' {
+    # What a test left behind when a mutant made it fail before its own clean-up.
+    BeforeEach {
+        $tag = [System.Guid]::NewGuid().ToString('N')
+        $script:rSpare = New-PSMutationSpareSandbox
+        $script:rSpare.Root = Join-Path $TestDrive "spare-$tag"
+        $script:rBox = Join-Path $TestDrive "box-$tag"
+        New-Item -ItemType Directory -Path (Join-Path $script:rSpare.Root 'src/sub') -Force | Out-Null
+        foreach ($f in 'src/a.ps1', 'src/b.ps1', 'src/sub/c.ps1') { Set-Content -LiteralPath (Join-Path $script:rSpare.Root $f) -Value $f }
+        Copy-Item -LiteralPath $script:rSpare.Root -Destination $script:rBox -Recurse
+        $script:rSpare.State = Get-PSMutationFolderState -Root $script:rSpare.Root
+        function BoxFile { ((Get-ChildItem -LiteralPath $script:rBox -Recurse -Name -Force) -replace '\\', '/' | Sort-Object) -join ' ' }
+    }
+
+    It 'removes what is new, puts back what changed or is gone, and leaves the rest alone' {
+        Set-Content -LiteralPath (Join-Path $script:rBox 'src/a.ps1') -Value 'a mutant'
+        Remove-Item -LiteralPath (Join-Path $script:rBox 'src/sub/c.ps1')
+        New-Item -ItemType Directory -Path (Join-Path $script:rBox 'new/deep') -Force | Out-Null
+        foreach ($f in 'new/deep/x.txt', 'src/data.txt', 'top.txt') { Set-Content -LiteralPath (Join-Path $script:rBox $f) -Value 'x' }
+        Restore-PSMutationSandbox -SandboxRoot $script:rBox -Spare $script:rSpare | Should-BeTrue
+        BoxFile | Should-Be 'src src/a.ps1 src/b.ps1 src/sub src/sub/c.ps1'
+        foreach ($f in 'src/a.ps1', 'src/sub/c.ps1') { Get-Content -LiteralPath "$($script:rBox)/$f" | Should-Be $f }
+        # Equal to the spare one in every detail, or each later mutant would copy it again.
+        (Get-PSMutationFolderChange -Was $script:rSpare.State -Now (Get-PSMutationFolderState -Root "$($script:rBox)/")).Copy | Should-BeCollection @()
+    }
+
+    It 'sees a file whose text has the same length, by the time of its last change' {
+        $f = Join-Path $script:rBox 'src/a.ps1'
+        $text = [System.IO.File]::ReadAllText($f)
+        [System.IO.File]::WriteAllText($f, $text.ToUpperInvariant())
+        [System.IO.File]::SetLastWriteTimeUtc($f, [datetime]::UtcNow.AddMinutes(1))
+        Restore-PSMutationSandbox -SandboxRoot $script:rBox -Spare $script:rSpare | Should-BeTrue
+        [System.IO.File]::ReadAllText($f) | Should-BeString -CaseSensitive $text
+    }
+
+    It 'removes a link and a link in place of a file, and nothing they point at' -Skip:$IsWindows {
+        # Windows lets an ordinary user make no symbolic link.
+        $mine = Join-Path $TestDrive "mine-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $mine | Out-Null
+        Set-Content -LiteralPath (Join-Path $mine 'keep.txt') -Value 'mine'
+        New-Item -ItemType SymbolicLink -Path (Join-Path $script:rBox 'src/link') -Target $mine | Out-Null
+        Remove-Item -LiteralPath (Join-Path $script:rBox 'src/a.ps1')
+        New-Item -ItemType SymbolicLink -Path (Join-Path $script:rBox 'src/a.ps1') -Target (Join-Path $mine 'keep.txt') | Out-Null
+        (Get-PSMutationFolderState -Root $script:rBox)['src/link'] | Should-Be 'link'
+        Restore-PSMutationSandbox -SandboxRoot $script:rBox -Spare $script:rSpare | Should-BeTrue
+        BoxFile | Should-Be 'src src/a.ps1 src/b.ps1 src/sub src/sub/c.ps1'
+        Get-Content -LiteralPath (Join-Path $mine 'keep.txt') | Should-Be 'mine'
+        Get-Content -LiteralPath (Join-Path $script:rBox 'src/a.ps1') | Should-Be 'src/a.ps1'
+    }
+
+    It 'says no when a folder is gone, or something cannot be put back' {
+        Remove-Item -LiteralPath (Join-Path $script:rBox 'src/sub') -Recurse
+        Restore-PSMutationSandbox -SandboxRoot $script:rBox -Spare $script:rSpare | Should-BeFalse
+        # The folder is not made again: the worker gets another copy.
+        BoxFile | Should-Be 'src src/a.ps1 src/b.ps1'
+        Restore-PSMutationSandbox -SandboxRoot (Join-Path $TestDrive 'not-there') -Spare $script:rSpare | Should-BeFalse
+    }
+}
+
+Describe 'a link that a test left in place of a folder or file of the sandbox' {
+    # What it points at is somebody else's. It must never be listed, removed or written.
+    BeforeAll {
+        # An ordinary user on Windows can make a junction, and no symbolic link.
+        $script:folderLink = $IsWindows ? 'Junction' : 'SymbolicLink'
+        function script:OutsideText {
+            @(Get-ChildItem -LiteralPath $script:outside -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.Name)=$(Get-Content -LiteralPath $_.FullName)" }) -join ' '
+        }
+    }
+    BeforeEach {
+        $tag = [System.Guid]::NewGuid().ToString('N')
+        $script:outside = Join-Path $TestDrive "outside-$tag"
+        $script:lBox = Join-Path $TestDrive "psmut-sandbox-1-$tag"
+        $script:lSpare = New-PSMutationSpareSandbox
+        $script:lSpare.Root = Join-Path $TestDrive "spare-$tag"
+        # Outside holds names the sandbox has too, at each depth, and names it has not.
+        foreach ($d in "$($script:lSpare.Root)/tests/data/sub", "$($script:outside)/data/sub", "$($script:outside)/sub") { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+        foreach ($f in 'tests/data/own.txt', 'tests/data/sub/own.txt', 'tests/a.txt') { Set-Content -LiteralPath (Join-Path $script:lSpare.Root $f) -Value 'fixture' }
+        foreach ($f in 'own.txt', 'keep.txt', 'sub/own.txt', 'sub/deep.txt', 'data/own.txt', 'data/keep.txt', 'data/sub/deep.txt') {
+            Set-Content -LiteralPath (Join-Path $script:outside $f) -Value 'mine'
+        }
+        Copy-Item -LiteralPath $script:lSpare.Root -Destination $script:lBox -Recurse
+        $script:lSpare.State = Get-PSMutationFolderState -Root $script:lSpare.Root
+        $script:before = OutsideText
+    }
+
+    It 'leaves everything behind a link at <At> alone, and asks for a new copy' -ForEach @(
+        @{ At = 'tests/data' }, @{ At = 'tests/data/sub' }, @{ At = 'tests' }
+    ) {
+        $full = Join-Path $script:lBox $At
+        Remove-Item -LiteralPath $full -Recurse
+        New-Item -ItemType $script:folderLink -Path $full -Target $script:outside | Out-Null
+        # New, and still there after: nothing at all is touched in a copy that is given up.
+        Set-Content -LiteralPath (Join-Path $script:lBox 'new.txt') -Value 'x'
+        @((Get-PSMutationFolderState -Root $script:lBox).Keys | Where-Object { $_ -like '*keep*' -or $_ -like '*deep*' }) | Should-BeCollection @()
+        Restore-PSMutationSandbox -SandboxRoot $script:lBox -Spare $script:lSpare | Should-BeFalse
+        Test-Path -LiteralPath (Join-Path $script:lBox 'new.txt') | Should-BeTrue
+        OutsideText | Should-Be $script:before
+        # And removing the copy that was given up does not go through the link either.
+        Remove-PSMutationSandbox -SandboxRoot $script:lBox
+        Test-Path -LiteralPath $script:lBox | Should-BeFalse
+        OutsideText | Should-Be $script:before
+    }
+
+    It 'leaves everything alone behind a link in place of the sandbox itself' {
+        Remove-Item -LiteralPath $script:lBox -Recurse
+        New-Item -ItemType $script:folderLink -Path $script:lBox -Target $script:outside | Out-Null
+        # Also when the folder behind it would pass for the sandbox.
+        { Get-PSMutationFolderState -Root $script:lBox } | Should-Throw -ExceptionMessage "$($script:lBox) is not there, or a link stands in for it."
+        Restore-PSMutationSandbox -SandboxRoot $script:lBox -Spare $script:lSpare | Should-BeFalse
+        Remove-PSMutationSandbox -SandboxRoot $script:lBox
+        OutsideText | Should-Be $script:before
+    }
+
+    It 'puts a file back that a <Kind> took the place of, and leaves the other file alone' -ForEach @(
+        @{ Kind = 'SymbolicLink' }, @{ Kind = 'HardLink' }
+    ) {
+        if ($IsWindows -and $Kind -eq 'SymbolicLink') { Set-ItResult -Skipped -Because 'an ordinary user on Windows can make no symbolic link'; return }
+        $full = Join-Path $script:lBox 'tests/data/own.txt'
+        Remove-Item -LiteralPath $full
+        # Another length than the fixture's, so that it is seen whatever its time is.
+        $other = Join-Path $script:outside 'own.txt'
+        New-Item -ItemType $Kind -Path $full -Target $other | Out-Null
+        Test-PSMutationBehindLink -Path $full | Should-BeTrue
+        Restore-PSMutationSandbox -SandboxRoot $script:lBox -Spare $script:lSpare | Should-BeTrue
+        Get-Content -LiteralPath $full | Should-Be 'fixture'
+        OutsideText | Should-Be $script:before
+        Test-PSMutationBehindLink -Path $full | Should-BeFalse
+    }
+
+    It 'knows a path behind a link in the sandbox, and does not count a link above it' {
+        $real = Join-Path $TestDrive "real-$([System.Guid]::NewGuid().ToString('N'))"
+        $null = New-Item -ItemType Directory -Path "$real/psmut-sandbox-1-ab/src"
+        Set-Content -LiteralPath "$real/psmut-sandbox-1-ab/src/a.ps1" -Value 'x'
+        New-Item -ItemType $script:folderLink -Path "$real-link" -Target $real | Out-Null
+        Test-PSMutationBehindLink -Path "$real-link/psmut-sandbox-1-ab/src/a.ps1" | Should-BeFalse
+        # In no sandbox at all.
+        Test-PSMutationBehindLink -Path (Join-Path "$real-link" 'psmut-sandbox-1-ab.txt') | Should-BeFalse
+        New-Item -ItemType $script:folderLink -Path "$real/psmut-sandbox-1-ab/linked" -Target $script:outside | Out-Null
+        Test-PSMutationBehindLink -Path "$real/psmut-sandbox-1-ab/linked/sub/own.txt" | Should-BeTrue
+        # A file that is gone is not behind a link: writing it has to fail, and stop the run.
+        Test-PSMutationBehindLink -Path "$real/psmut-sandbox-1-ab/gone/a.ps1" | Should-BeFalse
+    }
+}
+
+Describe 'Get-PSMutationFolderChange' {
+    It 'removes only the top of what is new, and repairs no folder' {
+        $was = @{ 'src' = 'folder'; 'a' = '1|1'; 'b' = '1|1' }
+        $new = Join-Path 'new' 'x'
+        $change = Get-PSMutationFolderChange -Was $was -Now @{ 'src' = 'folder'; 'a' = '1|2'; 'new' = 'folder'; $new = '1|1' }
+        $change.Remove | Should-BeCollection @('new')
+        $change.Copy | Should-BeCollection @('a', 'b') -IgnoreOrder
+        $change.Whole | Should-BeTrue
+        (Get-PSMutationFolderChange -Was $was -Now @{ 'src' = 'link'; 'a' = '1|1'; 'b' = '1|1' }).Whole | Should-BeFalse
+        (Get-PSMutationFolderChange -Was @{ 'l' = 'link' } -Now @{}).Whole | Should-BeFalse
     }
 }
 

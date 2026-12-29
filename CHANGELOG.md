@@ -26,6 +26,16 @@ stopped do not clean up. A file they left in the sandbox could fail the second r
 every later mutant in the same worker, which then all counted as killed. After such a mutant the worker
 now starts again with a new copy of the sandbox.
 
+**What a failed test did not clean up no longer counts for another mutant.** A test that a mutant makes fail
+skips its own last lines. A file, environment variable or global variable it would have removed there
+stayed, and could fail the tests of every later mutant in that worker, which then counted as killed. The
+files in the sandbox and these variables are now put back for every mutant, also after a test that was cut
+off in a run with one worker. A score can go down where a wrong kill disappears.
+
+**PSMutant no longer writes through a link that a test leaves in the sandbox.** When a test replaced the folder
+of a mutated file with a link and failed before it put the folder back, the original text was written to
+a file with that name behind the link.
+
 **A mutant that removes the loaded modules no longer damages the ones after it.** With several versions of
 Pester installed and an older one in use, PowerShell then loaded the newest over it, and every later
 mutant in that worker counted as killed. That worker is now replaced.

@@ -39,7 +39,7 @@ function Get-PSMutationSuiteShell {
     )
     $ps = Get-PSMutationWarmShell -WorkerId $WorkerId -Process:$Process
     $ps.Commands.Clear()
-    [void]$ps.AddScript((Get-PSMutationWarmPesterScript).ToString()).AddParameter('tests', $Tests).
+    [void]$ps.AddScript((Get-PSMutationWarmPesterScript).ToString(), $true).AddParameter('tests', $Tests).
         AddParameter('recordAllKillers', [bool]$RecordAllKillers).AddParameter('sandboxRoot', $SandboxRoot)
     return $ps
 }
@@ -196,11 +196,22 @@ function Complete-PSMutantEvaluation {
         # whole file anyway, so this write is redundant between two mutants of the SAME file in
         # the SAME worker -- but it is what makes the pair self-contained: a mutant that throws,
         # or a run killed here, leaves the sandbox as it found it.
-        Invoke-PSMutationSandboxWrite -Path $Job.Candidate.File -Content $Job.OriginalContent
+        Undo-PSMutationSandboxWrite -Path $Job.Candidate.File -Content $Job.OriginalContent
         # The covering tests too, when they were marked for this mutant (#270). A foreach STATEMENT,
         # so a job with none -- the ordinary case -- iterates zero times rather than once on $null.
-        foreach ($o in $Job.TestOriginals) { Invoke-PSMutationSandboxWrite -Path $o.Path -Content $o.Bytes }
+        foreach ($o in $Job.TestOriginals) { Undo-PSMutationSandboxWrite -Path $o.Path -Content $o.Bytes }
     }
+}
+
+function Undo-PSMutationSandboxWrite {
+    # Put one file back after its mutant ran. Not when a test left a link in place of a folder above it:
+    # that writes to a file outside the sandbox. The next mutant then gets a new copy, because this one differs.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Writes only inside the throwaway sandbox; tracked source is never touched.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [AllowEmptyString()] [AllowEmptyCollection()] $Content)
+    if (-not (Test-PSMutationBehindLink -Path (Split-Path $Path -Parent))) { Invoke-PSMutationSandboxWrite -Path $Path -Content $Content }
 }
 
 # How many times a write of a sandbox file is tried while another process holds the file, and how
@@ -209,11 +220,25 @@ function Complete-PSMutantEvaluation {
 $script:PSMutationSandboxWriteAttempts = 300
 $script:PSMutationSandboxWriteWaitMs = 100
 
+function Remove-PSMutationFileLink {
+    # Remove a file that is a link, hard or symbolic, and leave any other. A test can leave one in
+    # place of a file of the sandbox. A hard link to the original in the repository has the same length
+    # and time, so nothing else sees it, and a write to it puts the mutant in the user's own source.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Removes only a link in the throwaway sandbox; the file it leads to stays.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    if ((Get-Item -LiteralPath $Path -Force -ErrorAction Ignore).LinkType) { [System.IO.File]::Delete($Path) }
+}
+
 function Write-PSMutationFile {
-    # One write of a whole file: the bytes as they are, or the text as UTF-8 without a BOM.
+    # One write of a whole file: the bytes as they are, or the text as UTF-8 without a BOM. Never
+    # through a link.
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [AllowEmptyString()] [AllowEmptyCollection()] $Content)
+    Remove-PSMutationFileLink -Path $Path
     if ($Content -is [byte[]]) { [System.IO.File]::WriteAllBytes($Path, $Content) }
     else { [System.IO.File]::WriteAllText($Path, $Content) }
 }
@@ -543,17 +568,35 @@ function Set-PSMutationTestMarker {
             [pscustomobject]@{ Path = $p; Bytes = [System.IO.File]::ReadAllBytes($p) }
         })
     foreach ($k in $kept) {
-        # Windows refuses to overwrite a hidden or read-only file, here and at the restore.
-        [System.IO.File]::SetAttributes($k.Path, [System.IO.FileAttributes]::Normal)
-        [System.IO.File]::WriteAllBytes($k.Path, [byte[]]($k.Bytes + $marker))
+        # Windows refuses to overwrite a hidden or read-only file, here and at the restore. A link goes
+        # first, because its attributes are those of the file it leads to; then there is no file here.
+        Remove-PSMutationFileLink -Path $k.Path
+        foreach ($f in Get-Item -LiteralPath $k.Path -Force -ErrorAction Ignore) { $f.Attributes = [System.IO.FileAttributes]::Normal }
+        Write-PSMutationFile -Path $k.Path -Content ([byte[]]($k.Bytes + $marker))
     }
     return , $kept
+}
+
+function Restore-PSMutationEnvironment {
+    # Make this process's environment variables as they were in -Was.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Puts back what a cut-off test changed in this process; nothing outside it is touched.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Collections.IDictionary]$Was)
+    $now = [System.Environment]::GetEnvironmentVariables()
+    foreach ($n in @($now.Keys) + @($Was.Keys)) {
+        # Only what differs: before .NET 9, setting an empty value removes the variable.
+        if ("$($now[$n])" -cne "$($Was[$n])") {
+            [System.Environment]::SetEnvironmentVariable($n, ($Was.Contains($n) ? $Was[$n] : [NullString]::Value))
+        }
+    }
 }
 
 function Reset-PSMutationWorker {
     <#
     .SYNOPSIS
-        Give one worker a new runspace or process, and a new copy of the sandbox.
+        Give one worker a new process and a new copy of the sandbox.
     .DESCRIPTION
         For a worker whose last mutant was killed without a failed test to name. Tests that were cut
         off never reached their AfterAll, so a file they made is still in the copy, and a test that
@@ -563,6 +606,10 @@ function Reset-PSMutationWorker {
         still hold a file in the old one on Windows, and so can a test in this process that did not
         stop yet. The old folder is removed as far as it can be now, and by the run's own finally
         otherwise. The primary sandbox stays, because the report is still made from it.
+
+        A single worker runs in this process until then. A test that hangs in a call that cannot be
+        stopped is still in here, with whatever it set for the whole process, so the worker goes on in a
+        process of its own. That one inherits the environment variables, so they are put back first.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Replaces a throwaway sandbox copy and a worker this module owns; tracked source is never touched.')]
@@ -570,6 +617,8 @@ function Reset-PSMutationWorker {
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Context, [Parameter(Mandatory)] [int]$WorkerId)
     Close-PSMutationWarmRunspace -WorkerId $WorkerId
+    Restore-PSMutationEnvironment -Was $Context.Env
+    $Context.Process = $true
     $old = $Context.Roots[$WorkerId]
     $Context.Roots[$WorkerId] = Copy-PSMutationSpareSandbox -Spare $Context.Spare -From $Context.Spare.Root
     if ($old -ne $Context.SandboxRoot) { Remove-PSMutationSandbox -SandboxRoot $old }
@@ -587,7 +636,10 @@ function Start-PSMutationWorkerJob {
         [Parameter(Mandatory)] [int]$Index,
         [Parameter(Mandatory)] [int]$WorkerId
     )
-    if ($Context.Worn.Remove($WorkerId)) { Reset-PSMutationWorker -Context $Context -WorkerId $WorkerId }
+    # Every mutant starts from the same files, whatever the one before it left behind.
+    if ($Context.Worn.Remove($WorkerId) -or -not (Restore-PSMutationSandbox -SandboxRoot $Context.Roots[$WorkerId] -Spare $Context.Spare)) {
+        Reset-PSMutationWorker -Context $Context -WorkerId $WorkerId
+    }
     $c = $Context.Candidates[$Index]
     # One read per FILE, not per mutant. A file contributes many candidates -- 125 for the largest
     # in this repo's sibling -- and every one of them re-read the same unchanged bytes to splice
@@ -904,6 +956,7 @@ function Invoke-PSMutationLoop {
     # Made HERE, after the unmutated check: a test file may need what another one left in the sandbox,
     # and in this state every covering suite has just passed. An earlier copy was never tried.
     $Spare.Root = Copy-PSMutationSpareSandbox -Spare $Spare -From $SandboxRoot
+    $Spare.State = Get-PSMutationFolderState -Root $Spare.Root
     $context = [pscustomobject]@{
         Candidates = $Candidates; Total = $Candidates.Count; Roots = $roots; SandboxRoot = $SandboxRoot
         TestsByFile = $TestsByFile; AllTests = $AllTests; TimeoutSeconds = $TimeoutSeconds; TimeoutByFile = $TimeoutByFile
@@ -912,8 +965,9 @@ function Invoke-PSMutationLoop {
         RunClock = [System.Diagnostics.Stopwatch]::StartNew()
         MarkTests = Test-PSMutationDefinesType -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique)
         # More than one worker runs each in a pwsh process of its own (#256); one runs in this process,
-        # where it is as fast and starts without paying for a process.
+        # where it is as fast and starts without paying for a process, until it has to be replaced.
         Process = $roots.Count -gt 1
+        Env = [System.Environment]::GetEnvironmentVariables()
         Spare = $Spare
         # The workers whose last mutant was killed without a failed test, until they are replaced.
         Worn = [System.Collections.Generic.HashSet[int]]::new()
