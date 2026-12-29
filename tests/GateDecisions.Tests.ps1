@@ -248,16 +248,16 @@ Describe 'Get-PSMutantTestFailureLine' {
 
     It 'names the failed tests, blocks and files, each with its reason' {
         @(Get-PSMutantTestFailureLine -Result $script:run) | Should-BeCollection @(
-            'a.Tests.ps1: d.adds -- Expected 2,'
-            'b.Tests.ps1: e.runs -- it did not run, because its setup failed'
             "b.Tests.ps1: a setup or clean-up block of 'e' -- no server"
-            "c.Tests.ps1: the file itself -- At /t/c.Tests.ps1:1 char:15 Missing closing '}'.")
+            "c.Tests.ps1: the file itself -- At /t/c.Tests.ps1:1 char:15 Missing closing '}'."
+            'a.Tests.ps1: d.adds -- Expected 2,'
+            'b.Tests.ps1: e.runs -- it did not run, because its setup failed')
     }
 
     It 'stops at the limit and says how many there are more' {
         @(Get-PSMutantTestFailureLine -Result $script:run -Limit 4).Count | Should-Be 4
         $f = @(Get-PSMutantTestFailureLine -Result $script:run -Limit 1)
-        $f | Should-BeCollection @('a.Tests.ps1: d.adds -- Expected 2,', 'and 3 more.')
+        $f | Should-BeCollection @("b.Tests.ps1: a setup or clean-up block of 'e' -- no server", 'and 3 more.')
     }
 
     It 'says nothing about a green run' {
@@ -293,20 +293,30 @@ Describe 'Get-PSMutantPesterLegFault' {
 }
 
 Describe 'Get-PSMutantHostSuitePlan' {
-    It 'runs a file on every version, a long one on the oldest and newest, first, and a tool test nowhere' {
+    It 'runs a file on the chosen minors and the newest, a long one on the oldest, first, and a tool test nowhere' {
         # 7.10 is newer than 7.9, which a comparison as text gets wrong.
-        $plan = Get-PSMutantHostSuitePlan -Version '7.10.1', '7.0.13', '7.9.2' -File 'a', 'long', 'tool', 'b' -ToolFile 'tool' -OuterFile 'long'
+        $plan = Get-PSMutantHostSuitePlan -Version '7.10.1', '7.0.13', '7.8.3', '7.9.2' -File 'a', 'long', 'tool', 'b' -ToolFile 'tool' -OldestFile 'long' -Minor '7.0', '7.9'
         @($plan | ForEach-Object { "$($_.File) $($_.Version)" }) | Should-BeCollection @(
-            'long 7.0.13', 'long 7.10.1', 'a 7.0.13', 'a 7.9.2', 'a 7.10.1', 'b 7.0.13', 'b 7.9.2', 'b 7.10.1')
+            'long 7.0.13', 'a 7.0.13', 'a 7.9.2', 'a 7.10.1', 'b 7.0.13', 'b 7.9.2', 'b 7.10.1')
     }
 
-    It 'runs a long file once when there is one version' {
-        @(Get-PSMutantHostSuitePlan -Version '7.0.13' -File 'long' -OuterFile 'long').Count | Should-Be 1
+    It 'runs every version with -Full, and a long file on the oldest and the newest, once when that is the same one' {
+        $rest = @{ File = 'a', 'long', 'tool'; ToolFile = 'tool'; OldestFile = 'long'; Minor = '7.0'; Full = $true }
+        $plan = Get-PSMutantHostSuitePlan -Version '7.10.1', '7.0.13', '7.8.3' @rest
+        @($plan | ForEach-Object { "$($_.File) $($_.Version)" }) | Should-BeCollection @(
+            'long 7.0.13', 'long 7.10.1', 'a 7.0.13', 'a 7.8.3', 'a 7.10.1')
+        @(Get-PSMutantHostSuitePlan -Version '7.8.3' @rest | Where-Object File -EQ 'long').Count | Should-Be 1
+    }
+
+    It 'runs everything on one version by itself, whichever it is' {
+        # How a fault on a version that runs no tests in CI is looked into.
+        $plan = Get-PSMutantHostSuitePlan -Version '7.2.24' -File 'a', 'long' -OldestFile 'long' -Minor '7.0'
+        @($plan | ForEach-Object { "$($_.File) $($_.Version)" }) | Should-BeCollection @('long 7.2.24', 'a 7.2.24')
     }
 
     It 'names only files that exist' {
         # A renamed file would run where it was meant not to, and its old name would say nothing.
-        foreach ($f in $script:PSMutantToolTestFile + $script:PSMutantOuterVersionTestFile) {
+        foreach ($f in $script:PSMutantToolTestFile + $script:PSMutantOldestVersionTestFile) {
             Should-BeTrue -Actual (Test-Path -LiteralPath (Join-Path $PSScriptRoot $f)) -Because $f
         }
     }

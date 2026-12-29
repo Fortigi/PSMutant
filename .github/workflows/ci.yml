@@ -293,14 +293,15 @@ jobs:
           ./tools/Measure-PSMutantCoverage.ps1
 
   # The other PowerShell versions. The manifest promises 7.0 and later, and every other job runs on the one
-  # version the runners ship. This downloads the newest patch of each minor and runs two things on it: a small
-  # mutation run, which must give the SAME verdicts as here, and this project's own tests of the module.
+  # version the runners ship. This downloads the newest patch of each minor and runs a small mutation run on
+  # it, which must give the SAME verdicts as here. On some of them it runs this project's own tests of the
+  # module too; tools/GateDecisions.ps1 says which.
   #
   # WINDOWS, because PowerShell 7.0 does not start on a current Linux: it needs libssl 1.1, and 7.2 needs an
   # ICU package the image may not have. The Windows archives hold all they need.
   #
   # ONE machine, because at most 20 jobs run at once over both repositories, and two runs of this workflow
-  # should fit. That is why the end-to-end tests, the slowest file, run on the oldest and newest only.
+  # should fit. All tests on all versions take about 20 minutes there, so powershell-weekly.yml does that.
   powershell:
     runs-on: windows-latest
     timeout-minutes: 30

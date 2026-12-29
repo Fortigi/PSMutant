@@ -40,6 +40,9 @@ on, as on later versions.
 for its answer without a limit, and on those versions that answer can stay away. The process is now ended
 without asking.
 
+**On Windows with PowerShell 7.0 to 7.3 the message about a worker that did not start gives its exit code.** The
+code was left empty there.
+
 **On PowerShell 7.0 `ConditionForcing` works on a `switch` with a `default`.** The run stopped with "Cannot bind
 argument to parameter 'Tokens' because it is null".
 

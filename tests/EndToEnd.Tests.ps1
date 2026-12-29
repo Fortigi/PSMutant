@@ -42,7 +42,7 @@ function Test-Flag { param($x) if ($x) { return $true } else { return $false } }
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'calc.ps1') }
 Describe 'Get-Sign' {
     It 'is pos for positive' { Get-Sign 5 | Should -Be 'pos' }
-    It 'is neg for non-positive' { Get-Sign -5 | Should -Be 'neg' }
+    It 'is neg for non-positive' { Get-Sign (-5) | Should -Be 'neg' }
 }
 Describe 'Test-Flag' {
     It 'returns something for a truthy input' { { Test-Flag $true } | Should -Not -Throw }
@@ -232,7 +232,7 @@ Describe 'Invoke-PSMutation -Incremental end-to-end (#255)' {
             Set-Content (Join-Path $script:inc 'src/b.ps1') -Encoding utf8
         @'
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'a.ps1') }
-Describe 'a' { It 'pos' { Get-Sign 5 | Should -Be 'pos' }; It 'neg' { Get-Sign -5 | Should -Be 'neg' } }
+Describe 'a' { It 'pos' { Get-Sign 5 | Should -Be 'pos' }; It 'neg' { Get-Sign (-5) | Should -Be 'neg' } }
 '@ | Set-Content (Join-Path $script:inc 'tests/a.Tests.ps1') -Encoding utf8
         @'
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'helper.ps1'); . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'b.ps1') }
@@ -297,7 +297,7 @@ Describe 'Invoke-PSMutation -ChangedFile end-to-end' {
             Set-Content (Join-Path $script:cf 'src/b.ps1') -Encoding utf8
         @'
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'a.ps1') }
-Describe 'a' { It 'pos' { Get-Sign 5 | Should -Be 'pos' }; It 'neg' { Get-Sign -5 | Should -Be 'neg' } }
+Describe 'a' { It 'pos' { Get-Sign 5 | Should -Be 'pos' }; It 'neg' { Get-Sign (-5) | Should -Be 'neg' } }
 '@ | Set-Content (Join-Path $script:cf 'tests/a.Tests.ps1') -Encoding utf8
         @'
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'b.ps1') }
@@ -507,7 +507,7 @@ Describe 'Invoke-PSMutation -ChangedLine end-to-end' {
 BeforeAll { foreach ($f in 'c.ps1', 'd.ps1', 'e.ps1') { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' $f) } }
 Describe 'all' {
     It 'bands' { Get-Band 12 | Should -Be 'high'; Get-Band 10 | Should -Be 'low'; Get-Band 7 | Should -Be 'mid'; Get-Band 9 | Should -Be 'low'; Get-Band 5 | Should -Be 'low'; Get-Band 3 | Should -Be 'low' }
-    It 'signs' { Get-Pos 1 | Should -BeTrue; Get-Pos 0 | Should -BeFalse; Get-Neg -1 | Should -BeTrue; Get-Neg 0 | Should -BeFalse }
+    It 'signs' { Get-Pos 1 | Should -BeTrue; Get-Pos 0 | Should -BeFalse; Get-Neg (-1) | Should -BeTrue; Get-Neg 0 | Should -BeFalse }
 }
 '@ | Set-Content (Join-Path $script:cl 'tests/all.Tests.ps1') -Encoding utf8
         $script:clConfig = Join-Path $script:cl 'c.json'
@@ -1192,7 +1192,7 @@ Describe 'the published report schema' {
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'p.ps1'); Start-Sleep -Milliseconds 1500 }
 Describe 'Get-Sign' {
     It 'is 1 for positive' { Get-Sign 5 | Should -Be 1 }
-    It 'is 2 otherwise' { Get-Sign -5 | Should -Be 2 }
+    It 'is 2 otherwise' { Get-Sign (-5) | Should -Be 2 }
 }
 '@ | Set-Content (Join-Path $script:pProj 'tests/p.Tests.ps1') -Encoding utf8
         [ordered]@{
@@ -1343,7 +1343,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         [System.IO.File]::ReadAllText($path) | Should-Be $script:partialText
     }
 
-    It 'refuses a scored report that omits filesWithNoCandidate' {
+    It 'refuses a scored report that omits filesWithNoCandidate' -Tag 'NeedsPowerShell7.4' {
         # The reason version 2 exists. A file no operator matched contributes 0 of 0 and is
         # invisible in a blended score, so a document carrying mutationScore must say whether
         # there were any -- and "the writer always sets it" is the assurance every other
@@ -1357,7 +1357,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
             -Because 'a score that cannot say whether a file contributed nothing is a score with a hole in it'
     }
 
-    It 'refuses a scored report that omits filesMutated' {
+    It 'refuses a scored report that omits filesMutated' -Tag 'NeedsPowerShell7.4' {
         # Left optional in v1 for one reason only -- requiring it would have failed every report
         # 0.4.0 produced, and the version could not move for an added field. The version has
         # moved, so the deferral is spent: 100% across eight files and 100% across nine are the
@@ -1655,7 +1655,7 @@ function Get-Sign { param($n) if ($n -gt 0) { return 'pos' } else { return 'neg'
 BeforeAll { . (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src' 'Domain' 'Calc.ps1') }
 Describe 'Get-Sign' {
     It 'is pos' { Get-Sign 5 | Should -Be 'pos' }
-    It 'is neg' { Get-Sign -5 | Should -Be 'neg' }
+    It 'is neg' { Get-Sign (-5) | Should -Be 'neg' }
 }
 '@ | Set-Content (Join-Path $script:nested 'tests/Domain/Calc.Tests.ps1') -Encoding utf8
         $cfg = [ordered]@{

@@ -52,6 +52,7 @@
 - On PowerShell 7.0 and 7.1 on Linux a run no longer stops when the console has no width.
 - On PowerShell 7.0 and 7.1 a mutant that ends its worker process no longer stops the run.
 - On PowerShell 7.0 and 7.1 a run with worker processes no longer hangs now and then.
+- On Windows with PowerShell 7.0 to 7.3 the message about a worker that did not start gives its exit code.
 - On PowerShell 7.0 ConditionForcing works on a switch with a default.
 - On PowerShell 7.0 and 7.1 the mutation testing report also works for files with Windows line endings.
 

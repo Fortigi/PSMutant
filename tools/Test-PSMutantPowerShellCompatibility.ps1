@@ -36,8 +36,9 @@
     and the classifier all work on that host.
 
     THEN THIS PROJECT'S OWN TESTS, because that fixture runs only a small part of src/. The tests of the
-    module run on every version, and EndToEnd.Tests.ps1, which takes longer than all others together,
-    on the oldest and the newest. The tests of the scripts in tools/ do not run here: those scripts run
+    module run on some of the versions, and EndToEnd.Tests.ps1, which takes about as long as all others
+    together, on the oldest. With -Full they run on every version, and EndToEnd.Tests.ps1 on the newest
+    too. The tests of the scripts in tools/ do not run here: those scripts run
     only on the runner's own PowerShell. Every test this host finds has to pass on the other version, so
     one that is skipped or not found there is a fault too. The exception is a test with the tag
     NeedsPowerShell7.4, whose tool cannot do it on an older version.
@@ -59,6 +60,9 @@
 .PARAMETER Lanes
     How many test files run at the same time, each in a process of its own.
 
+.PARAMETER Full
+    Run the test files on every version, and the end-to-end tests on the newest too. For the weekly run.
+
 .PARAMETER FileMinutes
     How long one test file may take before it is stopped and reported.
 
@@ -74,7 +78,8 @@ param(
     [string]$PesterVersion,
     [string]$Expected,
     [int]$Lanes = 4,
-    [double]$FileMinutes = 10,
+    [double]$FileMinutes = 15,
+    [switch]$Full,
     # The Pester manifest for this project's own tests. With -Child it means: run those, not the fixture.
     [string]$SuitePester,
     [string[]]$TestFile,
@@ -411,7 +416,7 @@ try {
         $suitePester = Join-Path $installed.ModuleBase 'Pester.psd1'
         # The largest first, so that no long one is left for the end.
         $files = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*.Tests.ps1' -File | Sort-Object Length -Descending)
-        $plan = Get-PSMutantHostSuitePlan -Version @($Version | Where-Object { $exeOf[$_] }) -File $files.Name
+        $plan = Get-PSMutantHostSuitePlan -Version @($Version | Where-Object { $exeOf[$_] }) -File $files.Name -Full:$Full
         $foundFile = Join-Path $root 'found.txt'
         # As a command and not with -File, which cannot pass a list.
         $names = @($plan.File | Select-Object -Unique | ForEach-Object { Join-Path $repoRoot "tests/$_" })

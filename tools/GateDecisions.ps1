@@ -505,7 +505,8 @@ function Get-PSMutantTestFailureLine {
         What failed in a Pester run and why, one line each, for a gate that runs Pester without output. Pure.
     .DESCRIPTION
         Pester keeps three lists. A failing AfterAll is only on a block and a file that does not load only
-        on the file, so the list of tests alone would leave both out.
+        on the file, so the list of tests alone would leave both out. Those two come first: one setup that
+        fails takes every test below it along, and would be cut off behind them.
     #>
     [OutputType([string[]])]
     [CmdletBinding()]
@@ -515,15 +516,15 @@ function Get-PSMutantTestFailureLine {
         [int]$Limit = 20
     )
     $lines = @(
-        foreach ($t in $Result.Failed) {
-            # A test whose setup failed has no error of its own; the block below has it.
-            $why = $t.ErrorRecord ? (Get-PSMutantFirstLine -ErrorRecord $t.ErrorRecord) : 'it did not run, because its setup failed'
-            "$(Split-Path -Leaf $t.ScriptBlock.File): $($t.ExpandedPath) -- $why"
-        }
         foreach ($b in $Result.FailedBlocks) {
             "$(Split-Path -Leaf $b.ScriptBlock.File): a setup or clean-up block of '$($b.ExpandedPath)' -- $(Get-PSMutantFirstLine -ErrorRecord $b.ErrorRecord)"
         }
         foreach ($c in $Result.FailedContainers) { "$(Split-Path -Leaf $c.Item): the file itself -- $(Get-PSMutantFirstLine -ErrorRecord $c.ErrorRecord)" }
+        foreach ($t in $Result.Failed) {
+            # A test whose setup failed has no error of its own; the block above has it.
+            $why = $t.ErrorRecord ? (Get-PSMutantFirstLine -ErrorRecord $t.ErrorRecord) : 'it did not run, because its setup failed'
+            "$(Split-Path -Leaf $t.ScriptBlock.File): $($t.ExpandedPath) -- $why"
+        }
     )
     if ($lines.Count -le $Limit) { return [string[]]$lines }
     return [string[]]@($lines[0..($Limit - 1)]) + "and $($lines.Count - $Limit) more."
@@ -567,8 +568,8 @@ function Get-PSMutantPesterLegFault {
     return "Pester ${Version}: PSMutant does not drive it correctly (exit code $ExitCode)."
 }
 
-# The test files that test the scripts in tools/ or the suite itself. Those run only on the runner's own
-# PowerShell, so the other versions skip these.
+# The test files that say nothing about another PowerShell. Most test the scripts in tools/ or the suite
+# itself, which run only on the runner's own; the last two only read the text of src/.
 $script:PSMutantToolTestFile = @(
     'GateDecisions.Tests.ps1'
     'MutationParts.Tests.ps1'
@@ -578,11 +579,17 @@ $script:PSMutantToolTestFile = @(
     'ReleaseThanks.Tests.ps1'
     'ScopedConfig.Tests.ps1'
     'SuiteHygiene.Tests.ps1'
+    'Layering.Tests.ps1'
+    'NullPipeline.Tests.ps1'
 )
 
-# The test files that run on the oldest and the newest PowerShell only. This one takes twice the time of
-# all others together, and on every version it would not fit in one job.
-$script:PSMutantOuterVersionTestFile = @('EndToEnd.Tests.ps1')
+# The test files that run on the oldest PowerShell only. This one takes about as long as all others together.
+$script:PSMutantOldestVersionTestFile = @('EndToEnd.Tests.ps1')
+
+# The minors that run the test files, beside the newest one of the list. Every one is too much for a job of
+# 12 minutes. The oldest differ most from the rest, and 7.4 is the first with a Test-Json that reads a whole
+# schema. The others run the small mutation run alone, and all tests once a week.
+$script:PSMutantSuiteMinor = @('7.0', '7.1', '7.4')
 
 # The one tag that keeps a test from an older PowerShell, and the first version that runs it. Only for a test
 # whose TOOL cannot do it there: before 7.4 Test-Json reads neither `if` nor `const` in a schema. A test of the
@@ -603,7 +610,8 @@ function Get-PSMutantHostSuitePlan {
     .SYNOPSIS
         Which test file runs on which PowerShell, in the order to start them. Pure.
     .DESCRIPTION
-        A new test file runs on every version until somebody puts it on one of the two lists above.
+        A new test file runs on every version of the plan until somebody puts it on one of the lists above.
+        The newest version given always runs, so one version by itself runs whichever it is.
     .OUTPUTS
         One object per run: Version and File.
     #>
@@ -614,15 +622,18 @@ function Get-PSMutantHostSuitePlan {
         # File names, in the order to start them.
         [Parameter(Mandatory)] [string[]]$File,
         [string[]]$ToolFile = $script:PSMutantToolTestFile,
-        [string[]]$OuterFile = $script:PSMutantOuterVersionTestFile
+        [string[]]$OldestFile = $script:PSMutantOldestVersionTestFile,
+        [string[]]$Minor = $script:PSMutantSuiteMinor,
+        # Every version, and the long files on the newest too: more than a pull request can wait for.
+        [switch]$Full
     )
-    $sorted = @($Version | Sort-Object { [version]$_ })
-    $outer = @(@($sorted | Select-Object -First 1) + @($sorted | Select-Object -Last 1) | Select-Object -Unique)
+    $newest = $Version | Sort-Object { [version]$_ } | Select-Object -Last 1
+    $sorted = @($Version | Where-Object { $Full -or $_ -eq $newest -or ([version]$_).ToString(2) -in $Minor } | Sort-Object { [version]$_ })
     # The long ones first: started last, they would run on alone.
-    foreach ($f in @($File | Where-Object { $_ -in $OuterFile })) {
-        foreach ($v in $outer) { [pscustomobject]@{ Version = $v; File = $f } }
+    foreach ($f in @($File | Where-Object { $_ -in $OldestFile })) {
+        foreach ($v in @(@($sorted | Select-Object -First 1) + @($newest | Where-Object { $Full }) | Select-Object -Unique)) { [pscustomobject]@{ Version = $v; File = $f } }
     }
-    foreach ($f in @($File | Where-Object { $_ -notin $OuterFile -and $_ -notin $ToolFile })) {
+    foreach ($f in @($File | Where-Object { $_ -notin $OldestFile -and $_ -notin $ToolFile })) {
         foreach ($v in $sorted) { [pscustomobject]@{ Version = $v; File = $f } }
     }
 }
@@ -1145,7 +1156,7 @@ $script:PSMutantSkipSafePattern = @(
     '^LICENSE$'
     '^\.gitignore$'
     '^\.github/dependabot\.yml$'
-    '^\.github/workflows/(code-scanning|pin-freshness|publish)\.yml$'
+    '^\.github/workflows/(code-scanning|pin-freshness|powershell-weekly|publish)\.yml$'
 )
 
 function Test-PSMutantSkipSafePath {

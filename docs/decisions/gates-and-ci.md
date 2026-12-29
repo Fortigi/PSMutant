@@ -294,21 +294,25 @@ be withdrawn — and runs, in order:
     minutes on one machine, with one of five trap examples still scored wrong, and it changes the module.
     Dividing the run changes no verdict, and the two can be combined later.
 
-- **The tests of the module run on every supported PowerShell, on one machine.** A small mutation run was
+- **The tests of the module run on several PowerShell versions, on one machine.** A small mutation run was
   the only thing that ran on 7.0 to 7.5, and it passed while five faults stopped real runs on 7.0 and 7.1.
   The unit tests found four at once, and the fifth, a hang now and then, after some more runs.
 
-  - **`EndToEnd.Tests.ps1` runs on the oldest and the newest version only.** It takes twice the time of all
-    other files together. On every version the job would need two machines, and then two runs of this
-    workflow no longer fit in the 20 jobs that may run at once.
+  - **A push runs them on 7.0, 7.1, 7.4 and the newest, and `EndToEnd.Tests.ps1` on 7.0 only.** The other
+    versions get the small mutation run. The first try ran them on all versions, and `EndToEnd.Tests.ps1`,
+    which takes about as long as all other files on one version, on two: 19.5 minutes, where 12 is the aim. A second
+    machine would do too, but then two runs of this workflow no longer fit in the 20 jobs that may run at
+    once. Every fault found so far shows on 7.0 or 7.1, and 7.4 is the first with a full `Test-Json`.
+  - **`powershell-weekly.yml` runs the full set once a week, and by hand.** A failure becomes an issue.
   - **The tests of the scripts in `tools/` do not run there.** Those scripts run only on the runners' own
-    PowerShell, and may use what only that one has. A new test file runs everywhere until somebody lists it.
+    PowerShell, and may use what only that one has. Tests that only read the text of `src/` do not run there
+    either. A new test file runs until somebody lists it.
   - **A test that is skipped or not found on another version fails.** The runner's own PowerShell lists the
     tests without running them, and every one it would run has to pass there. A leg that stops half way, or
     in which another version ran than the one meant, fails too. The tag `NeedsPowerShell7.4` keeps a test
     from an older version, and is only for a test whose tool cannot do it there: before 7.4 `Test-Json`
     ignores `if` and `const` in a schema.
-  - **A test file that runs longer than ten minutes is stopped and named.** A hang would otherwise hold the
+  - **A test file that runs longer than 15 minutes is stopped and named.** A hang would otherwise hold the
     job until its own limit, and then nothing says which test or version it was.
   - **PowerShell 7.0 to 7.3 get a temporary copy of Pester with another build inside.** Pester 6 picks its
     .NET 8 build there, which does not load; its Windows PowerShell build does. When a later Pester drops

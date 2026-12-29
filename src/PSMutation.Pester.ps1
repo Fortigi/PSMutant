@@ -673,6 +673,9 @@ function Start-PSMutationWorkerProcess {
             [System.Environment]::SetEnvironmentVariable($setting, $before[$setting] ?? [NullString]::Value)
         }
     }
+    # Asked for while the process runs, which keeps it known to Windows after its end. Without that, 7.0 to
+    # 7.3 give no exit code there, and the message about a worker that ended says nothing of the cause.
+    $null = $proc.Handle
     return [pscustomobject]@{ Process = $proc; PipeName = $name; Directory = $dir }
 }
 
