@@ -745,17 +745,14 @@ function Get-PSMutationWarmPesterScript {
 }
 
 function Invoke-PSMutationChild {
-    # The body a mutant -- or a proof (#254) -- runs in a worker runspace. Its TEXT is what runs there:
+    # The body a mutant runs in a worker runspace. Its TEXT is what runs there:
     # Get-PSMutationWarmPesterScript hands this function's own scriptblock to the runner, which
     # stringifies it at the boundary. A function rather than a block inside one, so it is measured,
     # linted and tested as the unit it is.
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param(
-        $tests, $recordAllKillers, [string]$sandboxRoot,
-        # Run only the tests by these names (#254) -- the ones that killed a mutant's neighbours,
-        # or the ones a proof asks about -- rather than the whole files. Empty runs everything.
-        [string[]]$filter = @()
+        $tests, $recordAllKillers, [string]$sandboxRoot
     )
     # Every module loaded from THIS worker's sandbox is removed first (#249). The runspace is
     # reused across mutants, and `Import-Module` without -Force hands back a module already
@@ -780,9 +777,6 @@ function Invoke-PSMutationChild {
     # property rather than an `if` on it: it runs once where the Pester has CIFormat and never on
     # 5.2.2, and an `if` here could only be tested on a Pester the suite does not load.
     foreach ($ciFormat in $c.Output.PSObject.Properties['CIFormat']) { $ciFormat.Value = 'None' }
-    # Escaped: a filter is a -like pattern, and a test named with a bracket matches nothing
-    # unescaped. Matched against the UNEXPANDED name, so a -ForEach test runs every case.
-    $c.Filter.FullName = [string[]]@(Get-EscapedPattern $filter)
     # SkipRemainingOnFailure stops the suite at the first failing test. A mutant only ever asks one
     # question -- does ANY test notice -- and once one has, every test after it is work whose
     # outcome cannot change the verdict. Measured against a killed mutant in this repo's sibling: a
@@ -825,10 +819,6 @@ function Invoke-PSMutationChild {
     # `exit`, `break` or `return` reached at the top of it, or in a Describe body -- loses its
     # tests silently, and Pester calls a run of none 'Passed'.
     #
-    # Named twice more by the UNEXPANDED path a filter matches (#254): the tests that failed,
-    # which the runner tries first on later mutants, and the tests that passed -- a proof trusts
-    # a name that passed and did not fail.
-    #
     # foreach STATEMENTS, which iterate zero times over a list that is not there. Measured on 6.1.0, a
     # green run's Failed is an empty collection rather than $null -- but a pipeline over $null would
     # run once, and nothing here should rest on which a given Pester returns.
@@ -836,8 +826,6 @@ function Invoke-PSMutationChild {
         Result = [string]$r.Result; Ran = $r.PassedCount + $r.FailedCount
         Killers = @(foreach ($t in $r.Failed) { $t.ExpandedName })
         KillerError = @(Get-KillerError -Failed $r.Failed)
-        FailedPath = @(@(foreach ($t in $r.Failed) { $t.Path -join '.' }) | Select-Object -Unique)
-        PassedPath = @(@(foreach ($t in $r.Passed) { $t.Path -join '.' }) | Select-Object -Unique)
         FailedFile = @(Get-FailedFile -Containers $r.Containers -Root $sandboxRoot)
         # What failed outside the tests (#329). An AfterAll, or Pester's own removal of TestDrive at
         # the end of a file, fails no test, so the run is 'Failed' with no killer. Pester keeps that

@@ -21,7 +21,6 @@
     "src/PSMutation.Inline.ps1",
     "src/PSMutation.Glob.ps1",
     "src/PSMutation.Output.ps1",
-    "src/PSMutation.Killers.ps1",
     "src/PSMutation.Coverage.ps1",
     "src/PSMutation.Verdict.ps1",
     "src/PSMutation.Runner.ps1",
@@ -62,9 +61,6 @@
     ],
     "src/PSMutation.Output.ps1": [
       "tests/Output.Tests.ps1"
-    ],
-    "src/PSMutation.Killers.ps1": [
-      "tests/Killers.Tests.ps1"
     ],
     "src/PSMutation.Coverage.ps1": [
       "tests/Coverage.Tests.ps1"

@@ -24,18 +24,14 @@
   resume there could ever be would be refused.
 
 - **A merge or a resume asks the report whether `killersFirst` was on, not which version wrote it.**
-  That setting can count a survivor as killed, and a carried-over kill is never run again. 0.10.0 turned
-  it off by default, so a version check would still let through a 0.10.0 report made with it on, and
-  would refuse a reader's next report for no reason. The report records the setting as the loop used it:
-  false under `recordAllKillers`, which runs every test. A report without the field is refused. That
+  That setting is gone, but its reports are not: it could count a survivor as killed, and a carried-over
+  kill is never run again. 0.10.0 turned it off by default, so a version check would still let through a
+  0.10.0 report made with it on. The report therefore keeps its `killersFirst` field and always says
+  `false`, which 0.10.1 also needs before it will take such a report. A report without the field is refused. That
   includes 0.10.0, and versions before 0.8.0 that never had the setting: one full run is the price.
 
   `killersComplete` is not accepted as proof instead. A merge by 0.9.2 left it true on a report it had
-  added a recheck's kills to, and a recheck uses `killersFirst` even under `recordAllKillers`.
-
-  A run that has the setting on is not refused: its own kills carry the same risk, and "run the full
-  set" would give it the same report again. What it writes then says `killersFirst: true`, whatever the
-  earlier report said, so a later run without the setting refuses it.
+  added a recheck's kills to, and a recheck used `killersFirst` even under `recordAllKillers`.
 
 - **An incremental run's key is the files a covering suite EXECUTED, measured, not guessed**
   (#255). The two cheaper keys were measured over this repo's history first and both are wrong in

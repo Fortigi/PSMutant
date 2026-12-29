@@ -139,9 +139,9 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   the baseline's `WallSeconds`, not from the sum of the files. The run limit is divided by the workers. A
   limit below the unmutated suite's own time is refused, not raised. The run limit is loose and checked
   between mutants. The scheduler waits for the soonest deadline; it does not poll.
-- `killersFirst` stays off, by default and in the self config: only the whole covering files give the
-  exact verdict. A killer list is complete only when `killersComplete` says so; only then may
-  `testsWithoutKills` exist.
+- Every mutant runs its **whole** covering files. Don't start with, or run only, some of the tests: that
+  counted surviving mutants as killed, twice. A killer list is complete only when `killersComplete` says
+  so; only then may `testsWithoutKills` exist.
 - Changing `workers` (3 in the self config) needs the same mutant count and the same verdicts as a
   serial run, not just the same score.
 
@@ -230,7 +230,8 @@ More: [config and commands](docs/decisions/config-and-commands.md),
 - A scoped run judges only declarations in its scope. Per-file scores call `Get-PSMutationScore`.
 - A stale equivalent is reported before a missed threshold.
 - A recheck applies no threshold: its exit code is always 0.
-- Resume and merge refuse a report whose kills `killersFirst` can have decided, unless the run uses it too.
+- Resume and merge refuse a report whose kills `killersFirst` can have decided. That setting is gone; the
+  report always says `false`.
 - Resume and merge share one staleness guard. Check compatibility in both directions.
 - An incremental key covers the files a suite really ran, as measured.
 - One decision drives both the coverage tracer and the candidate filter. A line counts as covered when
@@ -300,7 +301,7 @@ More: [writing tests](docs/decisions/writing-tests.md).
 | `PSMutation.Pester` | which Pester, and the child's contract |
 | `PSMutation.Coverage` | covered lines, the mutants on them, which tests cover a file |
 | `PSMutation.Verdict` | what an outcome says about a mutant, and its row. Pure |
-| `PSMutation.Runner`, `.Killers` | workers, mutant loop; likely tests first |
+| `PSMutation.Runner` | workers, mutant loop |
 | `PSMutation.Preparation` | before the first mutant: baseline, check of every worker, reload refusal |
 | `PSMutation.Recheck`, `.Incremental` | `-RecheckFrom`; reuse of earlier verdicts |
 | `PSMutation.Report`, `.Sarif`, `.MutationTestingReport` | scoring and the published formats |

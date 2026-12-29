@@ -29,7 +29,7 @@ BeforeAll {
     # write to a variable somebody else is reading.
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     foreach ($f in 'PSMutation.Operators.ps1', 'PSMutation.Sandbox.ps1', 'PSMutation.Pester.ps1',
-        'PSMutation.Config.ps1', 'PSMutation.Output.ps1', 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Killers.ps1',
+        'PSMutation.Config.ps1', 'PSMutation.Output.ps1', 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1',
         'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1', 'PSMutation.Report.ps1',
         'PSMutation.Sarif.ps1', 'PSMutation.MutationTestingReport.ps1', 'PSMutation.Recheck.ps1', 'PSMutation.Inline.ps1', 'PSMutation.Glob.ps1', 'PSMutation.Incremental.ps1', 'Invoke-PSMutation.ps1') {
         . (Join-Path $src $f)
@@ -162,7 +162,6 @@ Describe 'Invoke-PSMutation' {
         $b.timeoutFactor | Should-Be 4.0
         $b.timeoutFloorSeconds | Should-Be 15.0
         Should-BeFalse -Actual $b.recordAllKillers
-        Should-BeFalse -Actual $b.killersFirst
     }
 
     It 'asks for no reuse on an ordinary run, and writes no incremental record' {
@@ -405,27 +404,6 @@ Describe 'Invoke-PSMutation' {
         $cfg | ConvertTo-Json -Depth 8 | Set-Content $config -Encoding utf8
         Invoke-PSMutation -ConfigFile $config -SourceRoot $script:root -Quiet | Out-Null
         (Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json).killersComplete | Should-Be $Expected
-    }
-
-    It 'records killersFirst as the loop used it: config <First>, recordAllKillers <All>' -ForEach @(
-        @{ First = $true; All = $false; Expected = $true }
-        # recordAllKillers runs every test, so nothing was decided by a few tests alone.
-        @{ First = $true; All = $true; Expected = $false }
-        @{ First = $false; All = $false; Expected = $false }
-    ) {
-        Mock Invoke-PSMutationLoop { , @() }
-        Mock Get-PSMutationResumeState {
-            [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $true; Lines = @() }
-        }
-        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
-        $cfg | Add-Member -NotePropertyMembers @{ killersFirst = $First; recordAllKillers = $All } -Force
-        $config = Join-Path $script:root "first-$([System.Guid]::NewGuid().ToString('N')).json"
-        $cfg | ConvertTo-Json -Depth 8 | Set-Content $config -Encoding utf8
-        Invoke-PSMutation -ConfigFile $config -SourceRoot $script:root -Quiet | Out-Null
-        (Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json).killersFirst | Should-Be $Expected
-        Should-Invoke Invoke-PSMutationLoop -Times 1 -Exactly -ParameterFilter { $KillersFirst -eq $Expected }
-        # What decides whether an earlier report may be carried over is the same answer.
-        Should-Invoke Get-PSMutationResumeState -Times 1 -Exactly -ParameterFilter { $KillersFirst -eq $Expected }
     }
 
     It 'does not even REACH the partial writer when the run completes' {

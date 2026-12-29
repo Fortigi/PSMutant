@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PSMutant.psm1'
-    ModuleVersion     = '0.10.2'
+    ModuleVersion     = '0.11.0'
     GUID              = '9c19f399-e58d-4087-829a-22e5a7ec3282'
     Author            = 'Fortigi'
     CompanyName       = 'Fortigi'
@@ -40,14 +40,15 @@
             Tags         = @('mutation-testing', 'testing', 'pester', 'ast', 'quality', 'test-quality', 'coverage')
             LicenseUri   = 'https://github.com/Fortigi/PSMutant/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
-            ReleaseNotes = 'PSMutant 0.10.2
+            ReleaseNotes = 'PSMutant 0.11.0
 
-- A division of the largest source file changes nothing in how PSMutant runs or scores.
+- killersFirst is gone, and a config that still has it stops with an error.
+- A report made with killersFirst on is never merged into or resumed.
 - -ChangedFile now finds a changed file that is reached through a link.
 - A Windows path in quotes is read as a path.
 - A changed name that is no file on disk is now listed in the output.
 
-Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.2'
+Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.0'
         }
     }
 }
