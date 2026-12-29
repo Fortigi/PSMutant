@@ -1198,12 +1198,12 @@ Describe 'Get-PSMutantUncoveredMutantFault' {
 Describe 'Get-PSMutantCiRunVerdict' {
     BeforeAll {
         function Get-CiRun {
-            param($Id, $Conclusion, $Trigger = 'push')
-            [pscustomobject]@{ id = $Id; event = $Trigger; status = ($Conclusion ? 'completed' : 'in_progress'); conclusion = $Conclusion }
+            param($Id, $Conclusion, $Trigger = 'push', $Sha = 'abc')
+            [pscustomobject]@{ id = $Id; head_sha = $Sha; event = $Trigger; status = ($Conclusion ? 'completed' : 'in_progress'); conclusion = $Conclusion }
         }
         function Get-CiVerdict {
             param($Run, $Test = '', $Waited = 0)
-            Get-PSMutantCiRunVerdict -Run $Run -TestConclusion $Test -WaitedMinutes $Waited -LimitMinutes 120
+            Get-PSMutantCiRunVerdict -Commit 'abc' -Run $Run -TestConclusion $Test -WaitedMinutes $Waited -LimitMinutes 120
         }
     }
 
@@ -1244,6 +1244,13 @@ Describe 'Get-PSMutantCiRunVerdict' {
         (Get-CiVerdict @($pr, (Get-CiRun 8 'success' -Trigger 'workflow_dispatch')) -Test 'success' -Waited 5).Message | Should-Be 'CI run 8 passed.'
     }
 
+    It 'does not let the green run of another commit stand in, even when it is newer' {
+        $other = Get-CiRun 9 'success' -Sha 'def'
+        (Get-CiVerdict @($other) -Test 'success' -Waited 5).State | Should-Be 'refused'
+        # The paired half: the same call with a run of the commit itself.
+        (Get-CiVerdict @($other, (Get-CiRun 8 'success')) -Test 'success' -Waited 5).Message | Should-Be 'CI run 8 passed.'
+    }
+
     It 'gives a run five minutes to appear, and then refuses' {
         (Get-CiVerdict @() -Test '' -Waited 4.9).State | Should-Be 'waiting'
         (Get-CiVerdict @() -Test '' -Waited 5).State | Should-Be 'refused'
@@ -1262,29 +1269,41 @@ Describe 'Wait-PSMutantCiRun.ps1' {
         $script:wait = Join-Path -Path $script:repo -ChildPath 'tools/Wait-PSMutantCiRun.ps1'
         # Stands in for the command line tool. It answers from $fake, in turn, and $null fails. Not from
         # $script: variables: called by the script under test, those are that script's.
-        $fake = @{ Runs = @(); Jobs = ''; Asked = 0 }
+        $fake = @{ Runs = @(); Jobs = @(); Path = [System.Collections.Generic.List[string]]::new() }
         function gh {
-            $answer = if ($args[1] -like '*/jobs?*') { $fake.Jobs } else { $fake.Runs[$fake.Asked++] }
+            $list = $args[1] -like '*/jobs?*' ? 'Jobs' : 'Runs'
+            $fake.Path.Add($args[1])
+            $answer, $fake[$list] = $fake[$list]
             $global:LASTEXITCODE = $answer ? 0 : 1
             $answer
         }
-        $script:done = '{"workflow_runs":[{"id":3,"event":"push","status":"completed","conclusion":"success"}]}'
-        $script:busy = '{"workflow_runs":[{"id":3,"event":"push","status":"queued","conclusion":null}]}'
+        $script:done = '{"workflow_runs":[{"id":3,"head_sha":"abc","event":"push","status":"completed","conclusion":"success"}]}'
+        $script:busy = '{"workflow_runs":[{"id":3,"head_sha":"abc","event":"push","status":"queued","conclusion":null}]}'
     }
 
-    BeforeEach { $fake.Asked = 0 }
+    BeforeEach { $fake.Path.Clear() }
 
-    It 'waits through a failed call and a queued run, and passes when CI has' {
-        $fake.Runs = $null, $script:busy, $script:done
-        $fake.Jobs = '{"jobs":[{"name":"gates","conclusion":"success"},{"name":"test","conclusion":"success"}]}'
+    It 'waits through failed calls and a queued run, and passes when CI has' {
+        # A failed call may not read as "no run" or "no test job": both refuse a commit that is fine.
+        $fake.Runs = $null, $script:busy, $script:done, $script:done
+        $fake.Jobs = $null, '{"jobs":[{"name":"gates","conclusion":"success"},{"name":"test","conclusion":"success"}]}'
         $said = @(& $script:wait -Commit abc -Repository o/r -PollSeconds 0)
-        $said.Count | Should-Be 3
-        $said[2] | Should-Be 'abc: CI run 3 passed.'
+        $unanswered = 'abc: GitHub did not say which CI runs this commit has.'
+        $said | Should-BeCollection @($unanswered, 'abc: CI run 3 is queued.', $unanswered, 'abc: CI run 3 passed.')
+    }
+
+    It 'asks for the runs of this commit, and for the latest jobs of the run it found' {
+        $fake.Runs = @($script:done)
+        $fake.Jobs = @('{"jobs":[{"name":"test","conclusion":"success"}]}')
+        $null = & $script:wait -Commit abc -Repository o/r -PollSeconds 0
+        $fake.Path | Should-BeCollection @(
+            'repos/o/r/actions/workflows/ci.yml/runs?head_sha=abc&per_page=100'
+            'repos/o/r/actions/runs/3/jobs?filter=latest&per_page=100')
     }
 
     It 'throws when the test job is missing, although every other job succeeded' {
         $fake.Runs = @($script:done)
-        $fake.Jobs = '{"jobs":[{"name":"gates","conclusion":"success"}]}'
+        $fake.Jobs = @('{"jobs":[{"name":"gates","conclusion":"success"}]}')
         { & $script:wait -Commit abc -Repository o/r -PollSeconds 0 } |
             Should-Throw -ExceptionMessage "CI run 3 did not pass: the run is 'success' and its test job ''. Not publishing abc."
     }

@@ -5,6 +5,7 @@
 # waits. It only reads, so it is safe to run by hand for any commit.
 [CmdletBinding()]
 param(
+    # The full id: GitHub finds no run for a shortened one.
     [Parameter(Mandatory)] [string]$Commit,
     [string]$Repository = $env:GITHUB_REPOSITORY,
     # Tagging straight after a merge is the normal flow, so CI may still have to start. A run takes 15
@@ -31,7 +32,7 @@ function Read-CiState {
     $answer = Read-GitHubAnswer -Path "$ActionsPath/workflows/ci.yml/runs?head_sha=$Commit&per_page=100"
     if (-not $answer) { return @{ Run = $null; Test = '' } }
     $run = @($answer.workflow_runs)
-    $newest = Get-PSMutantNewestCiRun -Run $run
+    $newest = Get-PSMutantNewestCiRun -Run $run -Commit $Commit
     if ($newest.status -ne 'completed') { return @{ Run = $run; Test = '' } }
     # The latest attempt only, so a re-run that passed is not judged by the attempt before it.
     $answer = Read-GitHubAnswer -Path "$ActionsPath/runs/$($newest.id)/jobs?filter=latest&per_page=100"
@@ -42,7 +43,7 @@ function Read-CiState {
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 while ($true) {
     $ci = Read-CiState -ActionsPath "repos/$Repository/actions" -Commit $Commit
-    $verdict = Get-PSMutantCiRunVerdict -Run $ci.Run -TestConclusion $ci.Test -WaitedMinutes $clock.Elapsed.TotalMinutes -LimitMinutes $LimitMinutes
+    $verdict = Get-PSMutantCiRunVerdict -Commit $Commit -Run $ci.Run -TestConclusion $ci.Test -WaitedMinutes $clock.Elapsed.TotalMinutes -LimitMinutes $LimitMinutes
     if ($verdict.State -eq 'refused') { throw "$($verdict.Message) Not publishing $Commit." }
     Write-Output "${Commit}: $($verdict.Message)"
     if ($verdict.State -eq 'passed') { return }

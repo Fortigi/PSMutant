@@ -1427,8 +1427,10 @@ function Get-PSMutantCiRunVerdict {
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param(
-        # The runs as GitHub's API returns them: id, event, status and conclusion. $null when GitHub
-        # did not answer, which says nothing about the commit.
+        # The full id of the commit to publish.
+        [Parameter(Mandatory)] [string]$Commit,
+        # The runs as GitHub's API returns them: id, head_sha, event, status and conclusion. $null when
+        # GitHub did not answer, which says nothing about the commit.
         [Parameter(Mandatory)] [AllowNull()] [AllowEmptyCollection()] [object[]]$Run,
         # The conclusion of the newest run's `test` job. Empty while there is none.
         [AllowEmptyString()] [string]$TestConclusion = '',
@@ -1438,7 +1440,7 @@ function Get-PSMutantCiRunVerdict {
         [double]$StartMinutes = 5
     )
     $state = 'waiting'
-    $newest = Get-PSMutantNewestCiRun -Run $Run
+    $newest = Get-PSMutantNewestCiRun -Run $Run -Commit $Commit
     if ($null -eq $Run) { $message = 'GitHub did not say which CI runs this commit has.' }
     elseif ($null -eq $newest) {
         $message = 'CI has no run for this commit. A pull request''s run does not count.'
@@ -1461,12 +1463,16 @@ function Get-PSMutantCiRunVerdict {
 
 function Get-PSMutantNewestCiRun {
     # The newest run that can prove a commit, or $null. Ids only go up, and a re-run keeps its id.
+    # The commit is compared here too: a list GitHub did not filter holds other commits' green runs.
     [OutputType([object])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [AllowNull()] [AllowEmptyCollection()] [object[]]$Run)
+    param(
+        [Parameter(Mandatory)] [AllowNull()] [AllowEmptyCollection()] [object[]]$Run,
+        [Parameter(Mandatory)] [string]$Commit
+    )
     $newest = $null
     foreach ($r in $Run) {
-        if ($r.event -notlike 'pull_request*' -and ($null -eq $newest -or [long]$r.id -gt [long]$newest.id)) { $newest = $r }
+        if ($r.head_sha -eq $Commit -and $r.event -notlike 'pull_request*' -and ($null -eq $newest -or [long]$r.id -gt [long]$newest.id)) { $newest = $r }
     }
     return $newest
 }
