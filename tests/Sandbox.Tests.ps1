@@ -758,7 +758,7 @@ Describe 'removing a sandbox that holds a link to a file of the user' {
     }
 
     It 'asks only about a file that can be a link with something to lose' {
-        # On Windows the question opens the file, which for a large project takes seconds.
+        # Asked of every file, it takes seconds for a large project.
         foreach ($f in 'plain.ps1', 'marked.ps1') { Set-Content -LiteralPath "$($script:mBox)/src/$f" -Value 'x' }
         [System.IO.File]::SetAttributes("$($script:mBox)/src/marked.ps1", $script:readOnly)
         Mock Remove-PSMutationLink { }

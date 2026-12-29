@@ -455,8 +455,9 @@ function Remove-PSMutationFolder {
         Remove-PSMutationLink -Path $Path
         $marked = [System.IO.FileAttributes]'ReparsePoint, ReadOnly, Hidden, System'
         foreach ($e in @(Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Ignore)) {
-            # Asked of these only, because on Windows the question opens the file.
-            if ($e.Attributes -band $marked) { Remove-PSMutationLink -Path $e.FullName }
+            # Asked of these only, because it takes longer. The marks come from the file itself: a listing on
+            # Windows can show the ones it had before they were changed through another name.
+            if ([System.IO.File]::GetAttributes($e.FullName) -band $marked) { Remove-PSMutationLink -Path $e.FullName }
         }
     }
     catch {
