@@ -622,6 +622,9 @@ Describe 'fixture' {
                     (& $show) -join ' '
                     Set-Variable "$($Tag)Old", "$($Tag)Gone" 'before' -Scope Global
                     [Environment]::SetEnvironmentVariable("$($Tag)Old", 'before')
+                    # Left by the first run where that one loaded a module, as it does on Windows.
+                    Remove-Variable "$($Tag)New" -Scope Global -ErrorAction Ignore
+                    [Environment]::SetEnvironmentVariable("$($Tag)New", [NullString]::Value)
                 }
                 [Environment]::SetEnvironmentVariable("$($Tag)Old", [NullString]::Value)
                 [Environment]::SetEnvironmentVariable("$($Tag)New", [NullString]::Value)
