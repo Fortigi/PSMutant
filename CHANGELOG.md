@@ -26,6 +26,29 @@ is ordinary. For any other name it shows that nothing was checked: one that arri
 submodule, which git lists as its folder. A name that lost the dot before `ps1` to a Japanese console is
 refused, as other damaged names already were.
 
+**A declaration in `equivalents` may write its file as `./src/a.ps1` or `src\a.ps1`.** `mutate` already
+took both, but such a key was reported as one whose mutant is gone. Two keys that name the same mutant
+in two spellings are refused.
+
+**A declaration no longer matches a mutant that differs only in upper and lower case.** One for
+`'ABC' -> ''` also excused `'abc' -> ''`, and was then refused as ambiguous. The file and the function are
+still read without regard to case. A key whose description has other case than the mutant now fails, and
+the message names the mutant to copy.
+
+**An accepted survivor that the run left out is no longer called fixed.** When no test ran its line any
+more, or `ignoreCalls` named the call around it, the message said that it no longer survives and
+advised `-UpdateBaseline`, which drops the entry. It now says that the mutant was not evaluated, and
+why. A declared equivalent that was left out gets the same reason instead of "no such mutant exists".
+
+**A red baseline also names the test files that did not load.** Only failing tests were listed, so a
+file that threw while loading was first heard of after the tests were fixed. The error of a failed
+`BeforeAll` or `AfterAll` is there too.
+
+**A temp folder with a wildcard character in its path is refused with a message that names it.** PowerShell
+reads `[`, `]`, `*` and `?` as wildcards, so Pester's `TestDrive` does not work in such a folder and a run with more than
+one worker stopped on an unclear error. A run that needed neither did work, and now has to be started
+with another temp folder.
+
 ### Internal
 
 - `PSMutation.Killers.ps1` is gone. `docs/decisions/runner-and-workers.md` records why no mutant starts

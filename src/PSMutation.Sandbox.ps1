@@ -56,6 +56,14 @@ function Assert-PSMutationSandboxPath {
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path)
+    # The sandbox name holds no wildcard character, so one that is here is in the temp folder. Pester's
+    # TestDrive is made in that folder too, and PowerShell cannot read a file back from it there: the
+    # tests fail on code that is right, and a worker process does not start.
+    if ([WildcardPattern]::ContainsWildcardCharacters($Path)) {
+        throw ("PSMutant cannot run with the temp folder '$(Split-Path -Path $Path -Parent)': its path has a " +
+            'character that PowerShell reads as a wildcard ([ ] * or ?). Point TMP (Windows) or TMPDIR ' +
+            '(Linux and macOS) at another folder and start PowerShell again.')
+    }
     if (-not (Test-Path -LiteralPath $Path)) { return }
     throw ("Refusing to use the mutation sandbox '$Path': something is already there. The name " +
         'carries 128 bits of randomness, so this is not an ordinary collision -- it is either a ' +

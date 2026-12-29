@@ -476,6 +476,10 @@ The key is `file:line:description`, exactly as printed in the survivor list. A d
 mutant leaves the denominator, so `thresholds.break: 100` becomes a meaningful gate:
 *every catchable fault is caught*.
 
+The file may be written as `mutate` accepts it, so `./src/Report.ps1` and `src\Report.ps1` are the same
+file. File and function are read without regard to case. The description is not: `'ABC' -> ''` and
+`'abc' -> ''` are two mutants.
+
 The declaration is a **claim that gets checked**, not a mute button:
 
 - A blank reason is ignored — the mutant stays in the score.
@@ -483,6 +487,8 @@ The declaration is a **claim that gets checked**, not a mute button:
   catch it, and one did.
 - If a declared mutant **no longer exists**, the run fails: the code moved and nobody
   revisited the claim.
+- If the run **left the mutant out**, because no test runs its line or `ignoreCalls` names the call
+  around it, the run fails too, and says that instead.
 - Both fail **regardless of `thresholds.break`**, including report-only mode — a stale
   declaration is not a low score, it is a false statement inflating whatever score is printed.
 

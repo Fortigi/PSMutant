@@ -26,8 +26,10 @@ BeforeAll {
         # is allowed to know about everything, and nothing is allowed to know about it.
         'Invoke-PSMutation.ps1 -> PSMutation.Config.ps1'
         # Equivalence declarations written in the code (#262): read once at start-up and merged
-        # into the config's. Pure apart from parsing the mutated files; reaches no other file.
+        # into the config's. Pure apart from parsing the mutated files.
         'Invoke-PSMutation.ps1 -> PSMutation.Inline.ps1'
+        # A declaration's file is written the way Glob writes the names in `mutate` (#358).
+        'PSMutation.Inline.ps1 -> PSMutation.Glob.ps1'
         # Patterns in mutate and tests, and pairing by name (#265): expanded once at start-up
         # into the plain lists the rest reads. Reaches no other file.
         'Invoke-PSMutation.ps1 -> PSMutation.Glob.ps1'

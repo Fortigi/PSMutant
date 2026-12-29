@@ -1265,6 +1265,28 @@ Describe 'Invoke-PSMutation -ChangedFile' {
             Should-Be 'src/a.ps1|Get-A|9|x -> y'
     }
 
+    It 'tells the baseline check which mutants the coverage filter and ignoreCalls took out' {
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'baseline.json'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        '{ "schemaVersion": 1, "survivors": { "src/a.ps1:Get-A:x -> y": "", "src/a.ps1:Get-B:x -> y": "" } }' |
+            Set-Content (Join-Path $script:root 'baseline.json') -Encoding utf8
+        Mock Select-PSMutationCandidate {
+            $row = { param($Name) [pscustomobject]@{ Id = 1; File = (Join-Path $script:root 'sandbox/src/a.ps1'); Function = $Name; Line = 9; Operator = 'o'; Description = 'x -> y' } }
+            [pscustomobject]@{
+                Candidates  = @('cand-1')
+                Unchanged   = @()
+                Uncovered   = @(& $row 'Get-A')
+                IgnoredCall = @(& $row 'Get-B')
+                PerFile     = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 2; Kept = 1; Ignored = 1; ByOperator = [ordered]@{} })
+            }
+        }
+        Mock Write-PSMutationOutput { }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root | Out-Null
+        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { "$($Lines.Text)" -like '*Get-A:x -> y*not evaluated: no covering test*' }
+        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { "$($Lines.Text)" -like '*Get-B:x -> y*not evaluated: it is inside a call*' }
+    }
+
     It 'hands the selection no line filter, and records none, without -ChangedLine' {
         $script:sawLines = 'not called'
         Mock Select-PSMutationCandidate {

@@ -216,7 +216,8 @@ function Get-PSMutationRunContext {
         # Derived here in the wiring and carried, because the pre-filter counts exist only
         # inside the selection; recomputing them later means parsing every file again.
         Exclusion        = Get-PSMutationCoverageExclusion -PerFile $perFile -IgnoreCall $ignoreCalls `
-            -Uncovered (ConvertTo-PSMutationUncoveredRow -Candidates @($selection.Uncovered | Where-Object { $_ }) -SandboxRoot $SandboxRoot)
+            -Uncovered (ConvertTo-PSMutationUncoveredRow -Candidates @($selection.Uncovered | Where-Object { $_ }) -SandboxRoot $SandboxRoot) `
+            -IgnoredRow (ConvertTo-PSMutationUnexaminedRow -Candidates @($selection.IgnoredCall | Where-Object { $_ }) -SandboxRoot $SandboxRoot)
         SourceHashes     = $hashes
         ReportPath       = $reportPath
         # $null when the config asks for no SARIF. Scoped beside the report, for the reason
@@ -509,7 +510,7 @@ function Invoke-PSMutationRun {
         $baselineFault = $baselinePath ?
             @(Invoke-PSMutationSurvivorBaseline -BaselinePath $baselinePath -Results $results `
                 -MutateFiles @($cfg.mutate) -Equivalents $cfg.equivalents -InScopeFile $ctx.InScopeFile -Unexamined $ctx.Unexamined `
-                -Update:$UpdateBaseline -Quiet:$Quiet) : @()
+                -Exclusion $ctx.Exclusion -Update:$UpdateBaseline -Quiet:$Quiet) : @()
 
         # The reason first, and the exit code derived from it, so the two cannot disagree about
         # the same run.

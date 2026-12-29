@@ -8,6 +8,7 @@
 
 BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
+    . (Join-Path $src 'PSMutation.Glob.ps1')
     . (Join-Path $src 'PSMutation.Inline.ps1')
 
     function script:Tokens {
@@ -126,6 +127,22 @@ Describe 'every equivalence a run applies' {
         @($all.PSObject.Properties.Name) | Should-BeCollection @('src/two.ps1:F:2 -> 3', 'src/one.ps1:2:0 -> 1')
         $all.'src/one.ps1:2:0 -> 1' | Should-Be 'in code'
         $all.'src/two.ps1:F:2 -> 3' | Should-Be 'in config'
+    }
+
+    It 'writes the file of a config key as mutate writes it, and leaves the rest of the key alone' {
+        # Matched by name, so another spelling of the path reads as a mutant that is gone.
+        $cfg = [pscustomobject]@{ mutate = @(); equivalents = [pscustomobject][ordered]@{
+                './src/two.ps1:F:2 -> 3' = 'a'; 'src\two.ps1:1:./x\y:z -> 3' = 'b'; 'src/../src/one.ps1:F:q' = 'c'; 'no colon' = 'd'; ':F:x' = 'e'; './src/two.ps1:' = 'f' }
+        }
+        $all = Get-PSMutationAllEquivalent -Cfg $cfg -SourceRoot $script:work
+        @($all.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) | Should-BeCollection @(
+            'src/two.ps1:F:2 -> 3=a', 'src/two.ps1:1:./x\y:z -> 3=b', 'src/one.ps1:F:q=c', 'no colon=d', ':F:x=e', './src/two.ps1:=f')
+    }
+
+    It 'refuses config keys that are one mutant in two spellings, naming each pair as written' {
+        $cfg = [pscustomobject]@{ mutate = @(); equivalents = [pscustomobject][ordered]@{ 'src/two.ps1:F:x' = 'a'; './src/two.ps1:F:x' = 'b'; 'src/two.ps1:F:y' = 'c' } }
+        { Get-PSMutationAllEquivalent -Cfg $cfg -SourceRoot $script:work } | Should-Throw -ExceptionMessage (
+            "Config key 'equivalents' names the same mutant twice, in two spellings: 'src/two.ps1:F:x' and './src/two.ps1:F:x'. Keep one argument for each mutant.")
     }
 
     It 'is the code set alone when the config declares nothing' {

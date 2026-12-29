@@ -129,6 +129,19 @@ Describe 'New/Remove-PSMutationSandbox' {
         }
     }
 
+    It 'refuses a temp folder with a wildcard character in its path, and names the folder' -ForEach @(
+        @{ Temp = 't[1]' }
+        @{ Temp = 't*' }
+        @{ Temp = 't?' }
+    ) {
+        # Anchored at the first word: the message is joined with `+`, and string minus string fails
+        # with an error that quotes the text so far.
+        $folder = Join-Path ([System.IO.Path]::GetTempPath()) $Temp
+        { Assert-PSMutationSandboxPath -Path (Join-Path $folder 'psmut-sandbox-1-ab') } | Should-Throw -ExceptionMessage (
+            "PSMutant cannot run with the temp folder '$([WildcardPattern]::Escape($folder))': its path has a character that PowerShell reads as a wildcard (``[ ``] ``* or ``?). " +
+            'Point TMP (Windows) or TMPDIR (Linux and macOS) at another folder and start PowerShell again.')
+    }
+
     It 'refuses a sandbox path that is a SYMLINK to somewhere else' {
         # The attack itself, as a test. Another local user cannot be simulated here, but the shape
         # they create can: a link where the sandbox is about to be, pointing at a directory they

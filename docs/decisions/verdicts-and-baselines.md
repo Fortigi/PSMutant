@@ -120,6 +120,16 @@
   whose entries are supposed to be claims somebody actually made. An entry that is BOTH is refused,
   because the declaration already excuses the mutant and the entry then permits nothing.
 
+  An entry or a declaration whose mutant the run LEFT OUT -- uncovered, inside an ignored call, or without
+  a verdict -- still fails the run, with a message of its own. Passing it would let a deleted test
+  hide the survivor it used to reach. Called "no longer survives", it sends the reader to
+  `-UpdateBaseline`, which removes the entry although nobody caught the mutant.
+
+- **Keys are compared in one place, `ConvertTo-PSMutationMatchKey`: file and function without case, the
+  mutant's text exactly.** The function without case because PowerShell calls it that way, and a config
+  that says `get-thing` has always matched. The text exactly, because two string literals that differ
+  only in case are two mutants, and one argument or one accepted survivor covers one of them.
+
   Four rules the baseline needs, three of which the paired module had first: a finding that is
   fixed but still recorded is a fault (otherwise the ratchet has slack and it can come back), one
   whose file left the scanned set is a fault (dropping a file hides findings rather than fixing

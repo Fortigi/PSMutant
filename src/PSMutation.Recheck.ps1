@@ -258,7 +258,8 @@ function Get-PSMutationMergedBaseline {
     $score = Get-PSMutationScore -Results $merged -Equivalents $Equivalents
     # The declarations are the config's as it is now, and the score above already excuses by them,
     # so the list of wrong ones has to be about the same declarations.
-    $stale = @($score.StaleEquivalents) + @(Get-PSMutationDeclarationCoverageFault -Results $merged -Equivalents $Equivalents)
+    $stale = @($score.StaleEquivalents) + @(Get-PSMutationDeclarationCoverageFault -Results $merged -Equivalents $Equivalents `
+            -Exclusion ([pscustomobject]@{ Uncovered = $Baseline.uncoveredMutants }))
     # Add-Member -Force rather than assignment: setting a property a document does not already
     # carry THROWS on a PSCustomObject, so a report missing any one of these -- an older one, or a
     # hand-edited one -- would crash the merge instead of being merged. Every field is set the

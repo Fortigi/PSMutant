@@ -124,6 +124,37 @@ function Get-PSMutationInlineFault {
     if (-not $parsed.Groups['reason'].Value.Trim()) { return 'it gives no reason -- an equivalence is an argument, or it is a mute button' }
 }
 
+function Get-PSMutationConfigEquivalent {
+    # The config's equivalents, key -> reason, with the file of each key written as `mutate` is: a
+    # declaration is matched by that name, so `./src/a.ps1:...` would otherwise read as one whose
+    # mutant is gone.
+    #
+    # Two keys that become one are refused. Keeping either would drop an argument without a word.
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Cfg,
+        [Parameter(Mandatory)] [string]$SourceRoot
+    )
+    $all = [ordered]@{}
+    $written = @{}
+    $faults = [System.Collections.Generic.List[string]]::new()
+    # No guard for a config without equivalents: its PSObject is $null there, and a loop over
+    # nothing adds nothing.
+    foreach ($p in $Cfg.equivalents.PSObject.Properties) {
+        $file, $rest = $p.Name -split ':', 2
+        # A key without a file or without a colon names no mutant, and is reported as written.
+        $key = $file -and $rest ? "$(ConvertTo-PSMutationRootRelative -Path $file -Root $SourceRoot):$rest" : $p.Name
+        if ($written.ContainsKey($key)) { $faults.Add("'$($written[$key])' and '$($p.Name)'") }
+        $written[$key] = $p.Name
+        $all[$key] = $p.Value
+    }
+    if ($faults.Count -gt 0) {
+        throw "Config key 'equivalents' names the same mutant twice, in two spellings: $($faults -join '; '). Keep one argument for each mutant."
+    }
+    return $all
+}
+
 function Get-PSMutationAllEquivalent {
     # The config's equivalents with every declaration the mutated files make in their code added,
     # as one object of the shape the config holds -- so everything downstream reads one set.
@@ -138,10 +169,7 @@ function Get-PSMutationAllEquivalent {
         [Parameter(Mandatory)] $Cfg,
         [Parameter(Mandatory)] [string]$SourceRoot
     )
-    $all = [ordered]@{}
-    # No guard for a config without equivalents: its PSObject is $null there, and a loop over
-    # nothing adds nothing.
-    foreach ($p in $Cfg.equivalents.PSObject.Properties) { $all[$p.Name] = $p.Value }
+    $all = Get-PSMutationConfigEquivalent -Cfg $Cfg -SourceRoot $SourceRoot
     $faults = [System.Collections.Generic.List[string]]::new()
     foreach ($file in @($Cfg.mutate)) {
         $tokens = $null

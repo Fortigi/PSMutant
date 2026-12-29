@@ -1070,6 +1070,13 @@ Describe 'Get-PSMutationMergedBaseline' {
         $doc.staleEquivalents[1] | Should-BeLikeString 'a.ps1:F:d9 -- *no such mutant exists'
     }
 
+    It 'says that the mutant of a declaration was not evaluated when the report lists it as uncovered' {
+        $base = script:Doc
+        $base | Add-Member -NotePropertyName uncoveredMutants -NotePropertyValue @([pscustomobject]@{ File = 'a.ps1'; Function = 'F'; Line = 9; Description = 'd9' })
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -Equivalents ([pscustomobject]@{ 'a.ps1:F:d9' = 'a reason' })
+        $doc.staleEquivalents | Should-BeCollection @('a.ps1:F:d9 -- declared equivalent but not evaluated: no covering test runs its line')
+    }
+
     It 'leaves no wrong declaration as an empty list, not as null' {
         # The schema wants an array, and an empty result unrolls to $null on its way out.
         $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
