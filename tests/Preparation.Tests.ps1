@@ -358,6 +358,22 @@ Describe 'Invoke-PSMutationBaselineFile' {
         }
     }
 
+    It 'gives the errors Pester kept on a block or on the file, with where each was' {
+        Mock Invoke-PSMutationIsolatedPester {
+            $rec = { param($m) [pscustomobject]@{ Exception = [pscustomobject]@{ Message = $m } } }
+            [pscustomobject]@{
+                Result = 'Failed'; CodeCoverage = $null; Failed = @()
+                FailedBlocks = @([pscustomobject]@{ ExpandedPath = 'C'; ErrorRecord = @((& $rec "setup broke`nat line 2"), (& $rec 'teardown broke')) })
+                Containers   = @(
+                    [pscustomobject]@{ Item = [pscustomobject]@{ Name = 'd.Tests.ps1' }; ErrorRecord = @(& $rec 'cannot load') }
+                    [pscustomobject]@{ Item = [pscustomobject]@{ Name = 'e.Tests.ps1' }; ErrorRecord = @() }
+                )
+            }
+        }
+        $r = Invoke-PSMutationBaselineFile -TestPath 'a.Tests.ps1' -MutateFiles @() -SandboxRoot $script:coverageDir
+        $r.Errors | Should-BeCollection @('C: setup broke', 'C: teardown broke', 'd.Tests.ps1: cannot load')
+    }
+
     It 'times the run it makes' {
         Mock Invoke-PSMutationIsolatedPester { Start-Sleep -Milliseconds 300; [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
         $r = Invoke-PSMutationBaselineFile -TestPath 'a.Tests.ps1' -MutateFiles @() -SandboxRoot $script:coverageDir
@@ -400,6 +416,14 @@ Describe 'Join-PSMutationBaselineRun' {
         )
         $b.FailedTest -join ' | ' | Should-Be 'A.one -- bad a | A.two | B.one -- bad b'
         $b.Unexplained | Should-Be 1
+    }
+
+    It 'keeps the errors outside the tests of every run, in the order of the runs' {
+        $runs = @(foreach ($e in @('a: one', 'a: two'), @(), @('b: three')) {
+                $run = RunOf 'Failed'
+                $run | Add-Member -NotePropertyName Errors -NotePropertyValue $e -PassThru
+            })
+        (Join-PSMutationBaselineRun -Run $runs -WallSeconds 1 -Processes 1).Errors | Should-BeCollection @('a: one', 'a: two', 'b: three')
     }
 
     It 'gives the time of the test files, which is the wall clock of a serial baseline' {
@@ -610,6 +634,12 @@ Describe 'Receive-PSMutationBaselineJob' {
         @($r.Covered[$key]) -join ',' | Should-Be '3,4'
         $r.Result | Should-Be 'Passed'
         $r.Seconds | Should-Be 1.5
+    }
+
+    It 'hands on what failed outside the tests' {
+        $run = [pscustomobject]@{ Result = 'Failed'; Seconds = 1; Covered = @{}; Failed = @(); Errors = @('d.Tests.ps1: cannot load') }
+        $r = Receive-PSMutationBaselineJob -Job (FinishedJob -Root $script:copy -Run $run) -SandboxRoot $script:primary -State 'Complete'
+        $r.Errors | Should-BeCollection @('d.Tests.ps1: cannot load')
     }
 
     It 'reads the LAST object the worker wrote as the result of its run' {
@@ -1044,6 +1074,34 @@ Describe 'Assert-PSMutationBaselineGreen' {
         catch { $message = $_.Exception.Message }
         $message | Should-BeLikeString '*Failed: Blocked.One; Said.Two -- Expected 1.'
         $message | Should-NotBeLikeString '*None of them*'
+    }
+
+    It 'names a file that did not load beside the tests that failed' {
+        # Left out, the reader fixes the test and only then hears of the file.
+        { Assert-PSMutationBaselineGreen -Baseline ([pscustomobject]@{
+                    Passed = $false; FailedTest = @('E.one -- Expected 1.', 'C.x'); Unexplained = 1; Errors = @('C: setup broke', 'd.Tests.ps1: cannot load.')
+                }) } | Should-Throw -ExceptionMessage 'Baseline suite is not green - fix the tests before mutating. Failed: E.one -- Expected 1.; C.x. Outside the tests, Pester reported: C: setup broke; d.Tests.ps1: cannot load.'
+    }
+
+    It 'names a file that did not load when no test failed' {
+        { Assert-PSMutationBaselineGreen -Baseline ([pscustomobject]@{ Passed = $false; FailedTest = @(); Unexplained = 0; Errors = @('d.Tests.ps1: cannot load') }) } |
+            Should-Throw -ExceptionMessage 'Baseline suite is not green - fix the tests before mutating. Outside the tests, Pester reported: d.Tests.ps1: cannot load.'
+    }
+
+    It 'gives the error of a failed setup instead of the hint about where to look for it' {
+        { Assert-PSMutationBaselineGreen -Baseline ([pscustomobject]@{ Passed = $false; FailedTest = @('C.x'); Unexplained = 1; Errors = @('C: setup broke') }) } |
+            Should-Throw -ExceptionMessage 'Baseline suite is not green - fix the tests before mutating. Failed: C.x. Outside the tests, Pester reported: C: setup broke.'
+    }
+
+    It 'keeps the hint when all Pester reported is its own guard for break and continue' {
+        $guard = "C: A 'break' or 'continue' statement was used outside of a loop"
+        { Assert-PSMutationBaselineGreen -Baseline ([pscustomobject]@{ Passed = $false; FailedTest = @('C.x'); Unexplained = 1; Errors = @($guard) }) } |
+            Should-Throw -ExceptionMessage 'Baseline suite is not green - fix the tests before mutating. Failed: C.x. None of them carried an error.*'
+    }
+
+    It 'caps the errors outside the tests at ten as well' {
+        { Assert-PSMutationBaselineGreen -Baseline ([pscustomobject]@{ Passed = $false; FailedTest = @(); Errors = @(1..12 | ForEach-Object { "E$_" }) }) } |
+            Should-Throw -ExceptionMessage '*reported: E1; *E10 (and 2 more).'
     }
 
     It 'says that each test file runs on its own when there were several' {

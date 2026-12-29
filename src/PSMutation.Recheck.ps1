@@ -262,7 +262,9 @@ function Get-PSMutationMergedBaseline {
         # What each mapped test file measures NOW, which is what the rechecked verdicts were
         # decided against.
         [Parameter(Mandatory)] [hashtable]$TestFileLength,
-        $Equivalents
+        $Equivalents,
+        # The mutants inside ignored calls, as result rows. From this run: the report only counts them.
+        [AllowEmptyCollection()] [object[]]$IgnoredRow = @()
     )
     $merged = Get-PSMutationMergedMutant -Baseline @($Baseline.mutants) -Rechecked $Rechecked
     $doc = $Baseline
@@ -274,7 +276,8 @@ function Get-PSMutationMergedBaseline {
     $score = Get-PSMutationScore -Results $merged -Equivalents $Equivalents
     # The declarations are the config's as it is now, and the score above already excuses by them,
     # so the list of wrong ones has to be about the same declarations.
-    $stale = @($score.StaleEquivalents) + @(Get-PSMutationDeclarationCoverageFault -Results $merged -Equivalents $Equivalents)
+    $stale = @($score.StaleEquivalents) + @(Get-PSMutationDeclarationCoverageFault -Results $merged -Equivalents $Equivalents `
+            -Exclusion ([pscustomobject]@{ Uncovered = $Baseline.uncoveredMutants; IgnoredRow = $IgnoredRow }))
     # Add-Member -Force rather than assignment: setting a property a document does not already
     # carry THROWS on a PSCustomObject, so a report missing any one of these -- an older one, or a
     # hand-edited one -- would crash the merge instead of being merged. Every field is set the
@@ -711,6 +714,8 @@ function Invoke-PSMutationRecheckRun {
         [Parameter(Mandatory)] [string]$ReportPath,
         # Needed to skip declared equivalents when choosing what to re-run.
         $Equivalents,
+        # What the selection took out, from Get-PSMutationCoverageExclusion. Read only by the merge.
+        $Exclusion = $null,
         # A scriptblock, not a value: it is evaluated after the loop so the elapsed time it
         # records is the whole run rather than the moment the run started.
         [scriptblock]$Provenance = { @{} },
@@ -781,7 +786,8 @@ function Invoke-PSMutationRecheckRun {
                 'not evaluate. Run the full set to get a report that measured all of them.')
         }
         Save-PSMutationReportDocument -ReportPath $RecheckFrom -Document (
-            Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -TestFileLength $testLength -Equivalents $Equivalents)
+            Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -TestFileLength $testLength -Equivalents $Equivalents `
+                -IgnoredRow @($Exclusion.IgnoredRow | Where-Object { $_ }))
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Muted' `
                 -Text ("  Merged {0} rechecked verdict(s) into {1}; {2} mutant(s) carried over unverified." -f `
                         @($results).Count, $RecheckFrom, (@($prior.mutants).Count - @($results).Count)))

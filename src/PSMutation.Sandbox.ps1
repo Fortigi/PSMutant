@@ -39,6 +39,23 @@ function New-PSMutationSandboxName {
     return "psmut-sandbox-$PID-" + [System.BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
 }
 
+function Assert-PSMutationTempFolder {
+    # Refuse a temp folder with a wildcard character in its path.
+    #
+    # Before anything reads that folder, the sweep of old sandboxes included: Get-ChildItem already
+    # fails on an unclosed bracket, with an error that names no folder.
+    #
+    # Pester's TestDrive is made in that folder too, and PowerShell cannot read a file back from it
+    # there: the tests fail on code that is right, and a worker process does not start.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    if (-not [WildcardPattern]::ContainsWildcardCharacters($Path)) { return }
+    throw ("PSMutant cannot run with the temp folder '$([System.IO.Path]::TrimEndingDirectorySeparator($Path))': its path has a " +
+        'character that PowerShell reads as a wildcard ([ ] * or ?). Point TMP (Windows) or TMPDIR ' +
+        '(Linux and macOS) at another folder and start PowerShell again.')
+}
+
 function Assert-PSMutationSandboxPath {
     # Refuse a sandbox path that already exists, rather than clearing it.
     #

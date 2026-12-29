@@ -39,6 +39,11 @@ and recursively removing one asks the sweep to follow a path an attacker chose -
 module creates is ever a link, so skipping costs nothing and removes the sweep as a deletion
 primitive.
 
+**A temp folder with a wildcard character in its path is refused, not supported.** Measured with
+Pester 6.3.0 on Linux and the temp folder `/tmp/t[1]`: under plain Pester, without PSMutant, a file
+written to `TestDrive:` cannot be read back, so right tests fail there. Starting a worker process fails
+too. Escaping every path of our own would still leave the first, and its red baseline blames the tests.
+
 **Residual, and stated rather than left to be discovered:** the sandbox directory is created with
 the process umask, so on a typical Unix box it is world-READABLE while the run lasts. Closing that
 needs `File.SetUnixFileMode`, which is .NET 7 (PowerShell 7.3) and above this module's PowerShell 7.0 floor. The
