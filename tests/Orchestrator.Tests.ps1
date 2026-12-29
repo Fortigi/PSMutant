@@ -511,6 +511,14 @@ Describe 'Invoke-PSMutation' {
         Should-Invoke Clear-PSMutationStaleSandbox -Exactly 1
     }
 
+    It 'refuses the temp folder before the sweep reads it' {
+        # The sweep fails on an unclosed bracket itself, with an error that does not name the folder.
+        Mock Assert-PSMutationTempFolder { throw "refused $Path" }
+        { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } |
+            Should-Throw -ExceptionMessage "refused $([WildcardPattern]::Escape([System.IO.Path]::GetTempPath()))"
+        Should-Invoke Clear-PSMutationStaleSandbox -Exactly 0
+    }
+
     It 'hands -RecheckFrom to the recheck path and never writes the full report' {
         # A partial run overwriting the baseline would destroy the survivor list it was
         # derived from and hand CI a truncated number.
@@ -519,7 +527,7 @@ Describe 'Invoke-PSMutation' {
         $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -RecheckFrom 'prior.json' -Quiet
 
         $r.Mode | Should-Be 'Recheck'
-        Should-Invoke Invoke-PSMutationRecheckRun -Exactly 1
+        Should-Invoke Invoke-PSMutationRecheckRun -Exactly 1 -ParameterFilter { $null -ne $Exclusion.IgnoredRow }
         Should-Invoke Invoke-PSMutationLoop -Exactly 0
         Test-Path (Join-Path $script:root 'reports/run.json') | Should-BeFalse
     }
@@ -1263,6 +1271,28 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         @($script:sawUnexamined).Count | Should-Be 1
         "$($script:sawUnexamined[0].File)|$($script:sawUnexamined[0].Function)|$($script:sawUnexamined[0].Line)|$($script:sawUnexamined[0].Description)" |
             Should-Be 'src/a.ps1|Get-A|9|x -> y'
+    }
+
+    It 'tells the baseline check which mutants the coverage filter and ignoreCalls took out' {
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName survivorBaseline -NotePropertyValue 'baseline.json'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        '{ "schemaVersion": 1, "survivors": { "src/a.ps1:Get-A:x -> y": "", "src/a.ps1:Get-B:x -> y": "" } }' |
+            Set-Content (Join-Path $script:root 'baseline.json') -Encoding utf8
+        Mock Select-PSMutationCandidate {
+            $row = { param($Name) [pscustomobject]@{ Id = 1; File = (Join-Path $script:root 'sandbox/src/a.ps1'); Function = $Name; Line = 9; Operator = 'o'; Description = 'x -> y' } }
+            [pscustomobject]@{
+                Candidates  = @('cand-1')
+                Unchanged   = @()
+                Uncovered   = @(& $row 'Get-A')
+                IgnoredCall = @(& $row 'Get-B')
+                PerFile     = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 2; Kept = 1; Ignored = 1; ByOperator = [ordered]@{} })
+            }
+        }
+        Mock Write-PSMutationOutput { }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root | Out-Null
+        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { "$($Lines.Text)" -like '*Get-A:x -> y*not evaluated: no covering test*' }
+        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { "$($Lines.Text)" -like '*Get-B:x -> y*not evaluated: it is inside a call*' }
     }
 
     It 'hands the selection no line filter, and records none, without -ChangedLine' {

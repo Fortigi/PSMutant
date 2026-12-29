@@ -446,10 +446,14 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Get-PSMutationMergeFault { , @() }
         Mock Save-PSMutationReportDocument { }
 
+        $exclusion = [pscustomobject]@{ IgnoredRow = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'F'; Line = 3; Description = 'g' }) }
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -Equivalents ([pscustomobject]@{ 'src/a.ps1:F:g' = 'a reason' }) -Exclusion $exclusion `
             -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline | Out-Null
 
+        # The mutants inside ignored calls reach the merge: the report itself does not hold them.
+        Should-Invoke Save-PSMutationReportDocument -Times 1 -ParameterFilter { "$($Document.staleEquivalents)" -like '*F:g*not evaluated: it is inside a call*' }
         # Written back to the BASELINE path, not the recheck path -- that is the whole difference.
         Should-Invoke Save-PSMutationReportDocument -Times 1 -ParameterFilter { $ReportPath -eq $script:reportFile }
         # The COUNT, not just the phrase. The baseline holds two mutants and one was rechecked, so
@@ -1096,6 +1100,19 @@ Describe 'Get-PSMutationMergedBaseline' {
         $doc.staleEquivalents.Count | Should-Be 2
         $doc.staleEquivalents[0] | Should-BeLikeString 'a.ps1:F:d3 -- *killed it'
         $doc.staleEquivalents[1] | Should-BeLikeString 'a.ps1:F:d9 -- *no such mutant exists'
+    }
+
+    It 'says that the mutant of a declaration was not evaluated when the report lists it as uncovered' {
+        $base = script:Doc
+        $base | Add-Member -NotePropertyName uncoveredMutants -NotePropertyValue @([pscustomobject]@{ File = 'a.ps1'; Function = 'F'; Line = 9; Description = 'd9' })
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -Equivalents ([pscustomobject]@{ 'a.ps1:F:d9' = 'a reason' })
+        $doc.staleEquivalents | Should-BeCollection @('a.ps1:F:d9 -- declared equivalent but not evaluated: no covering test runs its line')
+    }
+
+    It 'says the same of a mutant inside an ignored call, which the report only counts' {
+        $row = [pscustomobject]@{ File = 'a.ps1'; Function = 'F'; Line = 9; Description = 'd9' }
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -IgnoredRow @($row) -Equivalents ([pscustomobject]@{ 'a.ps1:F:d9' = 'a reason' })
+        $doc.staleEquivalents | Should-BeCollection @('a.ps1:F:d9 -- declared equivalent but not evaluated: it is inside a call to a command that ignoreCalls names')
     }
 
     It 'leaves no wrong declaration as an empty list, not as null' {

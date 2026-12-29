@@ -124,6 +124,51 @@ function Get-PSMutationInlineFault {
     if (-not $parsed.Groups['reason'].Value.Trim()) { return 'it gives no reason -- an equivalence is an argument, or it is a mute button' }
 }
 
+function Get-PSMutationConfigEquivalent {
+    # The config's equivalents, key -> reason, with the file of each key written as `mutate` is: a
+    # declaration is matched by that name, so `./src/a.ps1:...` would otherwise read as one whose
+    # mutant is gone.
+    #
+    # Two keys that become one are refused: keeping either would drop an argument without a word. So
+    # are two that differ only in the case of the mutant's text. Those are two mutants, but every map
+    # from here on finds its keys without regard to case.
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Cfg,
+        [Parameter(Mandatory)] [string]$SourceRoot
+    )
+    $all = [ordered]@{}
+    $written = @{}
+    $full = $SourceRoot.Replace('\', '/').TrimEnd('/') + '/'
+    $faults = [System.Collections.Generic.List[string]]::new()
+    # No guard for a config without equivalents: its PSObject is $null there, and a loop over
+    # nothing adds nothing.
+    foreach ($p in $Cfg.equivalents.PSObject.Properties) {
+        # On Windows the first colon of a full path is the one of its drive, so this comes first.
+        if ($p.Name.Replace('\', '/').StartsWith($full, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $faults.Add("'$($p.Name)' has a full path: write the file relative to the source root, as mutate does")
+            continue
+        }
+        $file, $rest = $p.Name -split ':', 2
+        # A key without a file or without a colon names no mutant, and is reported as written.
+        $key = $file -and $rest ? "$(ConvertTo-PSMutationRootRelative -Path $file -Root $SourceRoot):$rest" : $p.Name
+        $match = ConvertTo-PSMutationMatchKey -Key $key
+        $first = $written[$key]
+        if ($first) {
+            $faults.Add("'$($first.Name)' and '$($p.Name)' " + ($first.Match -ceq $match ?
+                    'name the same mutant: keep one argument for it' :
+                    'differ only in upper and lower case, and the config cannot hold both: write one with its line number instead of the function'))
+        }
+        $written[$key] = @{ Name = $p.Name; Match = $match }
+        $all[$key] = $p.Value
+    }
+    if ($faults.Count -gt 0) {
+        throw "Config key 'equivalents' cannot be used: $($faults -join '; ')."
+    }
+    return $all
+}
+
 function Get-PSMutationAllEquivalent {
     # The config's equivalents with every declaration the mutated files make in their code added,
     # as one object of the shape the config holds -- so everything downstream reads one set.
@@ -138,10 +183,7 @@ function Get-PSMutationAllEquivalent {
         [Parameter(Mandatory)] $Cfg,
         [Parameter(Mandatory)] [string]$SourceRoot
     )
-    $all = [ordered]@{}
-    # No guard for a config without equivalents: its PSObject is $null there, and a loop over
-    # nothing adds nothing.
-    foreach ($p in $Cfg.equivalents.PSObject.Properties) { $all[$p.Name] = $p.Value }
+    $all = Get-PSMutationConfigEquivalent -Cfg $Cfg -SourceRoot $SourceRoot
     $faults = [System.Collections.Generic.List[string]]::new()
     foreach ($file in @($Cfg.mutate)) {
         $tokens = $null

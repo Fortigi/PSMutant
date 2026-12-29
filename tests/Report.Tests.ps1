@@ -1708,6 +1708,64 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
         @($f).Count | Should-Be 0
     }
 
+    It 'says that an accepted survivor was not evaluated, and why, when the run left it out' {
+        # Nobody caught any of these. Called fixed, each would send the reader to -UpdateBaseline,
+        # which drops the entry while the code is tested less than before. The last one WAS killed,
+        # in the same run, so the message cannot pass by calling everything left out.
+        $recorded = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/a.ps1:Get-Log:+ -> -": "", "src/a.ps1:Get-Bad:0 -> 1": "", "src/a.ps1:Get-Worse:0 -> 1": "", "src/a.ps1:Get-Done:1 -> 2": "" }' | ConvertFrom-Json
+        $exclusion = [pscustomobject]@{
+            Uncovered  = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-Thing'; Line = 7; Description = '-gt -> -le' })
+            IgnoredRow = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-Log'; Line = 9; Description = '+ -> -' })
+        }
+        $f = @(Get-PSMutationSurvivorBaselineFault -Baseline $recorded -MutateFiles $script:mutate -Exclusion $exclusion -Results @(
+                (script:Sv -File 'src/a.ps1' -Fn 'Get-Bad' -Desc '0 -> 1' -Status 'RuntimeError')
+                (script:Sv -File 'src/a.ps1' -Fn 'Get-Worse' -Desc '0 -> 1' -Status 'CompileError')
+                (script:Sv -File 'src/a.ps1' -Fn 'Get-Done' -Desc '1 -> 2' -Status 'Killed')
+            ))
+        $rest = ', or drop the entry with -UpdateBaseline.'
+        ($f | Sort-Object) -join "`n" | Should-Be ((@(
+                    "src/a.ps1:Get-Thing:-gt -> -le is accepted in the baseline but was not evaluated: no covering test runs its line. No test caught it. Make a covering test run that line$rest"
+                    "src/a.ps1:Get-Log:+ -> - is accepted in the baseline but was not evaluated: it is inside a call to a command that ignoreCalls names. No test caught it. Take that command out of ignoreCalls in the config$rest"
+                    "src/a.ps1:Get-Bad:0 -> 1 is accepted in the baseline but was not evaluated: its run ended without a verdict. No test caught it. Run it again$rest"
+                    "src/a.ps1:Get-Worse:0 -> 1 is accepted in the baseline but was not evaluated: its run ended without a verdict. No test caught it. Run it again$rest"
+                    'src/a.ps1:Get-Done:1 -> 2 is accepted in the baseline but no longer survives. Re-run with -UpdateBaseline so it cannot quietly come back.'
+                ) | Sort-Object) -join "`n")
+    }
+
+    It 'does not say that no test caught it when the tests caught a twin of the mutant left out' -ForEach @('Killed', 'TimedOut') {
+        # The text of the other mutant differs in case, so its verdict says nothing about this entry.
+        $recorded = '{ "src/a.ps1:Get-T:+ -> -": "", "src/a.ps1:Get-T:''a'' -> ''''": "" }' | ConvertFrom-Json
+        $exclusion = [pscustomobject]@{ Uncovered = @(
+                [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-T'; Line = 2; Description = '+ -> -' }
+                [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-T'; Line = 2; Description = "'a' -> ''" }) }
+        $f = @(Get-PSMutationSurvivorBaselineFault -Baseline $recorded -MutateFiles $script:mutate -Exclusion $exclusion -Results @(
+                (script:Sv -File 'src/a.ps1' -Fn 'Get-T' -Desc '+ -> -' -Status $_)
+                (script:Sv -File 'src/a.ps1' -Fn 'Get-T' -Desc "'A' -> ''" -Status $_)))
+        ($f | Sort-Object) -join "`n" | Should-Be ((@(
+                    'src/a.ps1:Get-T:+ -> - is accepted in the baseline, but more than one mutant has that key: the tests caught one, and another was not evaluated: no covering test runs its line. Make a covering test run that line to see whether it survives, or drop the entry with -UpdateBaseline.'
+                    "src/a.ps1:Get-T:'a' -> '' is accepted in the baseline but was not evaluated: no covering test runs its line. No test caught it. Make a covering test run that line, or drop the entry with -UpdateBaseline."
+                ) | Sort-Object) -join "`n")
+    }
+
+    It 'says nothing about an accepted survivor that survived beside a twin the run left out' {
+        # Two mutants of one function can share a key. One of them survived, so the entry holds.
+        $twin = [pscustomobject]@{ Uncovered = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-Thing'; Line = 9; Description = '-gt -> -le' }) }
+        $f = Get-PSMutationSurvivorBaselineFault -Baseline $script:base -MutateFiles $script:mutate -Exclusion $twin `
+            -Results @(script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc '-gt -> -le' -Status 'Survived')
+        @($f).Count | Should-Be 0
+    }
+
+    It 'does not call an entry declared equivalent when the declaration is about a mutant in other case' {
+        $eq = [pscustomobject]@{ "src/a.ps1:Get-Thing:'ABC' -> ''" = 'about the other one' }
+        $recorded = '{ "src/a.ps1:Get-Thing:''abc'' -> ''''": "" }' | ConvertFrom-Json
+        $rows = @(script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc "'abc' -> ''" -Status 'Survived')
+        @(Get-PSMutationSurvivorBaselineFault -Results $rows -Baseline $recorded -MutateFiles $script:mutate -Equivalents $eq).Count | Should-Be 0
+        # The file and the function are names, which PowerShell reads without case.
+        $same = [pscustomobject]@{ "SRC/a.ps1:get-thing:'abc' -> ''" = 'about this one' }
+        $f = Get-PSMutationSurvivorBaselineFault -Results $rows -Baseline $recorded -MutateFiles $script:mutate -Equivalents $same
+        $f | Should-BeLikeString '*both declared equivalent and accepted*'
+    }
+
     It 'does not accept a survivor whose description differs from the recorded one only in case' {
         # Two string literals are two mutants. Accepting one must not accept the other.
         $recorded = '{ "src/a.ps1:Get-Thing:''abc'' -> ''''": "" }' | ConvertFrom-Json
@@ -2537,6 +2595,94 @@ Describe 'Get-PSMutationDeclarationCoverageFault and the mutants -ChangedLine to
         $upper = [pscustomobject]@{ File = 'SRC/A.ps1'; Function = 'get-a'; Description = 'x -> y'; Line = 4 }
         $f = Get-PSMutationDeclarationCoverageFault -Results @() -Equivalents $script:lineDecl -Unexamined @($upper)
         @($f).Count | Should-Be 0
+    }
+}
+
+Describe 'declarations and the case of a mutant' {
+    BeforeAll {
+        $script:literal = { param($Text, $Line, $Status) [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-A'; Description = "'$Text' -> ''"; Line = $Line; Status = $Status } }
+        $script:both = @((& $script:literal 'ABC' 2 'Survived'), (& $script:literal 'abc' 3 'Survived'))
+    }
+
+    It 'takes only the mutant the declaration names, and finds nothing ambiguous' {
+        $eq = [pscustomobject]@{ "src/a.ps1:Get-A:'ABC' -> ''" = 'argued' }
+        $s = Get-PSMutationScore -Results $script:both -Equivalents $eq
+        $s.DeclaredEquivalent | Should-Be 1
+        $s.Survived | Should-Be 1
+        @(Get-PSMutationDeclarationCoverageFault -Results $script:both -Equivalents $eq).Count | Should-Be 0
+    }
+
+    It 'still reads the file and the function of a declaration without case' {
+        $eq = [pscustomobject]@{ "SRC/A.ps1:get-a:'abc' -> ''" = 'argued' }
+        (Get-PSMutationScore -Results $script:both -Equivalents $eq).DeclaredEquivalent | Should-Be 1
+        @(Get-PSMutationDeclarationCoverageFault -Results $script:both -Equivalents $eq).Count | Should-Be 0
+    }
+
+    It 'names the mutant that differs from the declaration only in case' {
+        # "No such mutant exists" alone would send the reader to look for a change in the code.
+        $eq = [pscustomobject]@{ "src/a.ps1:Get-A:'Abc' -> ''" = 'argued' }
+        $f = Get-PSMutationDeclarationCoverageFault -Results @($script:both[1]) -Equivalents $eq
+        $f | Should-Be "src/a.ps1:Get-A:'Abc' -> '' -- declared equivalent but no such mutant exists; src/a.ps1:Get-A:'abc' -> '' differs from it only in upper and lower case"
+    }
+
+    It 'names no other mutant when none differs only in case' {
+        $f = Get-PSMutationDeclarationCoverageFault -Results $script:both -Equivalents ([pscustomobject]@{ "src/a.ps1:Get-A:'xyz' -> ''" = 'argued' })
+        $f | Should-Be "src/a.ps1:Get-A:'xyz' -> '' -- declared equivalent but no such mutant exists"
+    }
+
+    It 'does not take a mutant that was left out for one in other case' {
+        $out = [pscustomobject]@{ Uncovered = @(& $script:literal 'abc' 3 $null) }
+        $f = Get-PSMutationDeclarationCoverageFault -Results @() -Exclusion $out -Equivalents ([pscustomobject]@{ "src/a.ps1:Get-A:'ABC' -> ''" = 'argued' })
+        $f | Should-Be "src/a.ps1:Get-A:'ABC' -> '' -- declared equivalent but no such mutant exists"
+    }
+
+    It 'does not let off a declaration because -ChangedLine took out a mutant in other case' {
+        $eq = [pscustomobject]@{ "src/a.ps1:Get-A:'ABC' -> ''" = 'argued' }
+        $f = Get-PSMutationDeclarationCoverageFault -Results @() -Equivalents $eq -Unexamined @(& $script:literal 'abc' 3 $null)
+        $f | Should-Be "src/a.ps1:Get-A:'ABC' -> '' -- declared equivalent but no such mutant exists"
+    }
+}
+
+Describe 'a declaration about a mutant the run left out' {
+    It 'says why it was not evaluated, under either form of the key' {
+        $row = [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-A'; Description = 'x -> y'; Line = 4 }
+        foreach ($key in 'src/a.ps1:Get-A:x -> y', 'src/a.ps1:4:x -> y') {
+            $f = Get-PSMutationDeclarationCoverageFault -Results @() -Equivalents ([pscustomobject]@{ $key = 'argued' }) `
+                -Exclusion ([pscustomobject]@{ Uncovered = @($row) })
+            $f | Should-Be "$key -- declared equivalent but not evaluated: no covering test runs its line"
+        }
+    }
+
+    It 'reaches the report and its summary' {
+        $row = [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-A'; Description = 'x -> y'; Line = 4 }
+        $exclusion = Get-PSMutationCoverageExclusion -PerFile @() -IgnoredRow @($row)
+        $out = Join-Path $TestDrive "$([guid]::NewGuid().ToString('N')).json"
+        $s = Write-PSMutationReport -Results @() -ReportPath $out -Equivalents ([pscustomobject]@{ 'src/a.ps1:Get-A:x -> y' = 'argued' }) -Exclusion $exclusion
+        $s.StaleEquivalents | Should-BeCollection @('src/a.ps1:Get-A:x -> y -- declared equivalent but not evaluated: it is inside a call to a command that ignoreCalls names')
+    }
+}
+
+Describe 'ConvertTo-PSMutationMatchKey' {
+    It 'takes the case out of the file and the function, and leaves the text of the mutant' -ForEach @(
+        @{ Key = "SRC/A.ps1:Get-A:'ABC' -> ''"; Match = "src/a.ps1:get-a:'ABC' -> ''" }
+        @{ Key = "SRC/A.ps1:12:'A:B' -> ''"; Match = "src/a.ps1:12:'A:B' -> ''" }
+        @{ Key = "A.ps1:Global:Get-A:'X' -> ''"; Match = "a.ps1:global:get-a:'X' -> ''" }
+        @{ Key = "A.ps1:script:Get-A:'X:Y' -> ''"; Match = "a.ps1:script:get-a:'X:Y' -> ''" }
+        @{ Key = "A.ps1:local:Get-A:'X' -> ''"; Match = "a.ps1:local:get-a:'X' -> ''" }
+        @{ Key = "A.ps1:private:Get-A:'X' -> ''"; Match = "a.ps1:private:get-a:'X' -> ''" }
+        # Not a scope, or no name behind it: the text of the mutant starts after the second colon.
+        @{ Key = "A.ps1:Other:'X:Y' -> ''"; Match = "a.ps1:other:'X:Y' -> ''" }
+        @{ Key = "A.ps1:Global:'X Y:Z' -> ''"; Match = "a.ps1:global:'X Y:Z' -> ''" }
+        @{ Key = 'A.ps1:Global:[X]::Y -> $null'; Match = 'a.ps1:global:[X]::Y -> $null' }
+        @{ Key = 'A.ps1:Rest'; Match = 'a.ps1:Rest' }
+        @{ Key = 'A.ps1'; Match = 'a.ps1' }
+    ) {
+        ConvertTo-PSMutationMatchKey -Key $Key | Should-BeString $Match -CaseSensitive
+    }
+
+    It 'gives one for each key, and none for none' {
+        @(ConvertTo-PSMutationMatchKey -Key 'A:b:c', 'D:e:f') -join ' ' | Should-BeString 'a:b:c d:e:f' -CaseSensitive
+        @(ConvertTo-PSMutationMatchKey -Key @()).Count | Should-Be 0
     }
 }
 

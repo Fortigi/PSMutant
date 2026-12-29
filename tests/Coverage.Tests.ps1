@@ -242,6 +242,13 @@ Describe 'Select-PSMutationCandidate and ignored calls (#263)' {
         @($some.Candidates.Id) | Should-BeCollection @($all.Candidates | Where-Object Line -NE 2 | ForEach-Object Id)
     }
 
+    It 'hands on the mutants inside an ignored call, and only those' {
+        $all = Select-PSMutationCandidate -MutateFiles @($script:loud) -Operators @('BinaryOperator', 'NumberLiteral') -IgnoreCall @() -CoveredLinesOnly $false
+        $some = Select-PSMutationCandidate -MutateFiles @($script:loud) -Operators @('BinaryOperator', 'NumberLiteral') -IgnoreCall @('write-verbose') -CoveredLinesOnly $false
+        @($some.IgnoredCall.Id) | Should-BeCollection @($all.Candidates | Where-Object Line -EQ 2 | ForEach-Object Id)
+        @($all.IgnoredCall).Count | Should-Be 0
+    }
+
     It 'takes them out before the coverage filter, so none is also counted as uncovered' {
         $covered = @{ ([System.IO.Path]::GetFullPath($script:loud)) = [System.Collections.Generic.HashSet[int]]@(3) }
         $sel = Select-PSMutationCandidate -MutateFiles @($script:loud) -Operators @('BinaryOperator', 'NumberLiteral') -IgnoreCall @('Write-Verbose') -CoveredLinesOnly $true -CoveredLines $covered
