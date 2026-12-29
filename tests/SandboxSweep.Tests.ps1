@@ -236,3 +236,29 @@ Describe 'two sweeps at once (#267)' {
         Test-Path -LiteralPath $plain | Should-BeFalse
     }
 }
+
+Describe 'a sandbox that could not be removed when its run ended' {
+    # On Windows a test that was cut off can still hold a file open. The sweep spares the folder, because
+    # its owner is this very process.
+    It 'is removed by the next run in the same process, and a sandbox still in use is not' {
+        $temp = [System.IO.Path]::GetTempPath()
+        $left, $busy = foreach ($n in 1, 2) { Join-Path $temp "psmut-sandbox-$PID-$([System.Guid]::NewGuid().ToString('N'))" }
+        New-Item -ItemType Directory -Path $left, $busy | Out-Null
+        try {
+            Mock Remove-PSMutationFolder { }
+            Remove-PSMutationSandbox -SandboxRoot $left
+            Clear-PSMutationStaleSandbox
+            # Still held, so it was tried, and is tried again.
+            Should-Invoke Remove-PSMutationFolder -Exactly 2 -ParameterFilter { $Path -eq $left }
+            Mock Remove-PSMutationFolder { [System.IO.Directory]::Delete($Path, $true) } -ParameterFilter { $Path -eq $left }
+            Clear-PSMutationStaleSandbox
+            Test-Path -LiteralPath $left | Should-BeFalse
+            Test-Path -LiteralPath $busy | Should-BeTrue
+            # Forgotten once it is gone.
+            Clear-PSMutationStaleSandbox
+            Should-Invoke Remove-PSMutationFolder -Exactly 3 -ParameterFilter { $Path -eq $left }
+            Should-NotInvoke Remove-PSMutationFolder -ParameterFilter { $Path -eq $busy }
+        }
+        finally { foreach ($d in $left, $busy) { if (Test-Path -LiteralPath $d) { [System.IO.Directory]::Delete($d, $true) } } }
+    }
+}

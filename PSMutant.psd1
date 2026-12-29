@@ -42,6 +42,13 @@
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
             ReleaseNotes = 'PSMutant 0.11.1
 
+- A run no longer deletes the files of another run after the system clock was set back.
+- Removing the sandbox no longer changes a file of yours that a test linked to.
+- A project with read-only source files can be mutated on Windows.
+- A test that fails under another Pester than yours is no longer a kill.
+- Folders that a run could not remove from the temp folder go at the next run in the same session.
+- A hidden test file named in tests gives a message that says what to do.
+- The messages about a damaged survivor baseline fit in more cases.
 - On PowerShell 7.0 and 7.1 a run no longer stops when the console has no width.
 - On PowerShell 7.0 and 7.1 a mutant that ends its worker process no longer stops the run.
 - On PowerShell 7.0 ConditionForcing works on a switch with a default.

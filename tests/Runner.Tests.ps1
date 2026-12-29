@@ -789,10 +789,13 @@ Describe "a worker's child runspace" {
         # Every later mutant there would fail on that Pester, and count as killed.
         Mock Close-PSMutationWarmRunspace { }
         Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; Killers = @("t"); PesterReplaced = $false }' }
-        $null = Invoke-ChildForTest
+        (Get-PSMutationVerdict -Run (Invoke-ChildForTest)).Status | Should-Be 'Killed'
         Should-Invoke Close-PSMutationWarmRunspace -Exactly 0
         Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; Killers = @("t"); PesterReplaced = $true }' }
-        (Invoke-ChildForTest).Killers | Should-Be 't'
+        # And this one gets no verdict: whatever its test checks, the next Should fails there.
+        $run = Invoke-ChildForTest
+        $run.Killers | Should-Be 't'
+        (Get-PSMutationVerdict -Run $run).Status | Should-Be 'RuntimeError'
         Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 0 }
     }
 
@@ -1295,10 +1298,10 @@ Describe 'a hard link that a test left in place of a file of the sandbox' {
     }
 
     It 'is told from an ordinary file and a file that is not there' {
-        Remove-PSMutationFileLink -Path $script:linked
+        Remove-PSMutationLink -Path $script:linked
         Test-Path -LiteralPath $script:linked | Should-BeFalse
-        Remove-PSMutationFileLink -Path $script:linked
-        Remove-PSMutationFileLink -Path $script:mine
+        Remove-PSMutationLink -Path $script:linked
+        Remove-PSMutationLink -Path $script:mine
         Test-Path -LiteralPath $script:mine | Should-BeTrue
     }
 
@@ -1589,6 +1592,16 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         @($kept.Path) | Should-BeCollection $files -IgnoreOrder
         foreach ($p in $files) { [System.IO.File]::ReadAllText($p) | Should-BeLikeString '*# psmutant mutant 8 *' }
         [System.IO.File]::ReadAllText($helper) | Should-Be 'd'
+    }
+
+    It 'marks a test file that the project reaches through a linked folder' {
+        # The sandbox holds what the link led to, and no link, which a listing would not go into.
+        New-Item -ItemType Directory -Path "$($script:mk)/real", "$($script:mk)/tests" | Out-Null
+        $null = Put 'real/x.Tests.ps1' 'x'
+        New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path "$($script:mk)/tests/linked" -Target "$($script:mk)/real" | Out-Null
+        $sb = New-PSMutationSandbox -RepoRoot $script:mk -Subtrees @('tests')
+        try { @(Get-PSMutationMarkedFile -Tests @("$sb/tests")) | Should-BeCollection @([System.IO.Path]::Combine($sb, 'tests', 'linked', 'x.Tests.ps1')) }
+        finally { Remove-PSMutationSandbox -SandboxRoot $sb }
     }
 
     It 'marks a file that is named itself, whatever its name' {

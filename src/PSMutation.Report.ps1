@@ -332,8 +332,13 @@ function Get-PSMutationAcceptedSurvivor {
     # -ErrorAction Stop, so a baseline that exists but cannot be READ fails the run rather than being
     # treated as absent. -AsHashtable, because an object cannot hold two names that differ only in case.
     $document = Get-Content -LiteralPath $BaselinePath -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
-    if ($document.survivors -is [System.Collections.IDictionary]) { return $document.survivors }
-    throw ("The survivor baseline '$BaselinePath' has no list named 'survivors', in lower case, so it does not say " +
+    if ($document.survivors -is [System.Collections.IDictionary]) {
+        if ($document.survivors.Contains('')) {
+            throw "The survivor baseline '$BaselinePath' has an entry without a name, which accepts no mutant. Delete that entry."
+        }
+        return $document.survivors
+    }
+    throw ("The survivor baseline '$BaselinePath' has no object named 'survivors', in lower case, so it does not say " +
         'which mutants are accepted. Write the file again with -UpdateBaseline, or correct it by hand: ' +
         '{ "schemaVersion": 1, "survivors": {} } accepts none.')
 }
@@ -377,7 +382,8 @@ function Get-PSMutationSurvivorBaselineFault {
     $faults = [System.Collections.Generic.List[string]]::new()
     if ($null -eq $Baseline) { return $faults.ToArray() }
 
-    $accepted = [string[]]@($Baseline.Keys | Sort-Object -CaseSensitive)
+    # Through psbase: .Keys gives the value of an entry named Keys instead, when there is one.
+    $accepted = [string[]]@($Baseline.psbase.Keys | Sort-Object -CaseSensitive)
     # Without case, as Test-PSMutationFileInScope compares: an entry the one check takes for a
     # dropped file and the other for a mutated one gets the wrong message.
     $known = [System.Collections.Generic.HashSet[string]]::new(
