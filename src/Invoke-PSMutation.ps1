@@ -302,8 +302,8 @@ function Invoke-PSMutationRun {
     if ($inputFault) { throw $inputFault }
     # The path the file system knows: .Path keeps a PowerShell drive's own name, which nothing in .NET
     # can open, and the folders above the root are then those of the drive.
-    $root = (Resolve-Path $SourceRoot).ProviderPath
-    $cfg = Get-Content $ConfigFile -Raw | ConvertFrom-Json
+    $root = (Resolve-Path -LiteralPath $SourceRoot).ProviderPath
+    $cfg = Get-Content -LiteralPath $ConfigFile -Raw | ConvertFrom-Json
     Assert-PSMutationConfig -Cfg $cfg
     # Patterns and pairing by name (#265), expanded here and once into the plain lists everything
     # below reads, and said out loud: the run still names exactly the files it covers.

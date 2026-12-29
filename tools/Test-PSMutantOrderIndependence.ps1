@@ -79,6 +79,9 @@ $cfg.Output.Verbosity = 'None'
 # pass over a suite the ordinary run would reject.
 $cfg.Should.DisableV5 = $true
 $result = Invoke-Pester -Configuration $cfg
+. (Join-Path $PSScriptRoot 'GateDecisions.ps1')
+# Pester itself is silent here, and these tests pass in the normal order, so the log has to name them.
+Get-PSMutantTestFailureLine -Result $result | ForEach-Object { Write-Output "  FAILED $_" }
 
 # Pester is asked for a specific list; a file silently dropped from it would leave the run green
 # over less than it was given, and the count is the only place that shows.
@@ -87,7 +90,6 @@ if ($result.Containers.Count -ne $files.Count) {
         'A reversed run over a subset proves nothing about the whole.')
 }
 
-. (Join-Path $PSScriptRoot 'GateDecisions.ps1')
 $fault = Get-PSMutantTestRunFault -FailedCount $result.FailedCount `
     -ContainerResult @($result.Containers | ForEach-Object { [string]$_.Result }) `
     -ContainerName @($result.Containers | ForEach-Object { Split-Path $_.Item -Leaf })

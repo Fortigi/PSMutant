@@ -26,6 +26,18 @@ is ordinary. For any other name it shows that nothing was checked: one that arri
 submodule, which git lists as its folder. A name that lost the dot before `ps1` to a Japanese console is
 refused, as other damaged names already were.
 
+**A changed PowerShell file on another drive than the project stops the run.** A drive made with `subst`, a
+mapped drive and a network share can be the folder the project is in. `-ChangedFile` with the full path
+through the other one matched nothing, and the run passed without looking at the file. Names as
+`git diff --name-only` prints them are relative and work as before.
+
+**A project in a folder with `[ ]` in its path can be run.** It stopped with a message that the config file
+does not exist.
+
+**A merged report says when it was merged, in `mergedAt`.** `generatedAt` stays the time of the run that
+measured the other mutants. After `-MergeIntoBaseline` with a test file added to `tests`, the report also
+leaves out `testsWithoutKills`: the new file ran against a few mutants only, and the list did not say so.
+
 ### Internal
 
 - `PSMutation.Killers.ps1` is gone. `docs/decisions/runner-and-workers.md` records why no mutant starts

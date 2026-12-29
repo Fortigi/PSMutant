@@ -25,7 +25,7 @@ mutate under another -- this same bug, from the inside.
   one this process loaded. Assemblies are per-process, so a mismatch kills the child
   outright. Fixed by `Get-PSMutationPesterPath`, which hands the child the loaded
   module's **path** (from the shared `Get-PSMutationLoadedPester`); the child script itself
-  lives in `Get-PSMutationBoundedPesterScript` so that contract sits in one named place.
+  lives in `Get-PSMutationWarmPesterScript` so that contract sits in one named place.
 - `Import-Module Pester -MinimumVersion 5.0.0` is **not** a no-op when a satisfying Pester
   is already loaded — PowerShell re-resolves the name to the newest installed and
   collides. Fixed by `Assert-PSMutationPester`, which accepts what is already loaded.

@@ -7,14 +7,8 @@
 # loading the files in reverse order behaves identically. The order there is a readable
 # convention, not a constraint.
 #
-# Two blind spots, both inherited from the module's own AST walk, and stated here rather
-# than rediscovered later:
-#
-#   - the child-runspace script is a here-string, so the parser never sees the code inside
-#     it. Turning it into a scriptblock would close this for free.
-#   - the operator map is dispatched with `& $fn`, whose callee is a variable.
-#
-# Both are within-file today, so neither hides a cross-file edge.
+# One blind spot, inherited from the module's own AST walk: the operator map is dispatched with
+# `& $fn`, whose callee is a variable. It is within one file today, so it hides no cross-file edge.
 
 BeforeAll {
     $script:srcDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
@@ -183,6 +177,44 @@ Describe 'the dependency graph in src/' {
             }
         }
         ($remaining -join ', ') | Should-Be ''
+    }
+}
+
+Describe 'the functions in src/' {
+    BeforeAll {
+        function script:Get-UnusedFunction {
+            # The functions nothing outside themselves names: not as a command, as text in a table of
+            # names, or as ${function:Name}.
+            param($Asts)
+            $named = foreach ($ast in $Asts) {
+                foreach ($n in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                            $n -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)) {
+                    @{ Node = $n; Name = $n.Value ?? ($n.VariablePath.UserPath -replace '^function:', '') }
+                }
+            }
+            $byName = $named | Group-Object { $_.Name } -AsHashTable -AsString
+            foreach ($ast in $Asts) {
+                foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+                    $outside = @($byName[$fn.Name] | Where-Object { $_ -and -not ($_.Node.Extent.File -eq $fn.Extent.File -and
+                                $_.Node.Extent.StartOffset -ge $fn.Extent.StartOffset -and $_.Node.Extent.EndOffset -le $fn.Extent.EndOffset) })
+                    if ($outside.Count -eq 0) { $fn.Name }
+                }
+            }
+        }
+    }
+
+    It 'are all used by src/ itself, or exported' {
+        # A function only its own test calls is covered and its mutants are killed, so no other gate sees it.
+        $exported = (Import-PowerShellDataFile (Join-Path (Split-Path -Parent $PSScriptRoot) 'PSMutant.psd1')).FunctionsToExport
+        $unused = @(Get-UnusedFunction -Asts (Get-SrcAst).Values)
+        # The exported one is called by nobody here, which shows that the search finds something.
+        ($unused | Sort-Object) -join ', ' | Should-Be (($exported | Sort-Object) -join ', ')
+    }
+
+    It 'count as unused when only they themselves, or a comment, name them' {
+        $code = 'function A { A; B } # C', 'function B { 1 }', 'function C { ${function:D} }', 'function D { 1 }' -join "`n"
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$null, [ref]$null)
+        @(Get-UnusedFunction -Asts @($ast)) | Should-BeCollection @('A', 'C')
     }
 }
 

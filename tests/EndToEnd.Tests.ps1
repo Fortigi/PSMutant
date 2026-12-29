@@ -321,6 +321,24 @@ Describe 'b' { It 'runs' { { Get-Flag 2 } | Should -Not -Throw } }
 
     AfterAll { Remove-Item $script:cf -Recurse -Force -ErrorAction SilentlyContinue }
 
+    It 'refuses a full path through a second drive letter for the same folder, both ways' -Skip:(-not $IsWindows) {
+        # Neither name says that the two drives are one, and the run passed over the changed file.
+        $used = [System.IO.DriveInfo]::GetDrives().Name.ForEach({ $_[0] })
+        $drive = "$([char[]](90..72) | Where-Object { $_ -notin $used } | Select-Object -First 1):"
+        subst $drive $script:cf
+        try {
+            foreach ($case in @{ Root = $script:cf; File = "$drive\src\a.ps1" }, @{ Root = "$drive\"; File = (Join-Path $script:cf 'src\a.ps1') }) {
+                { Invoke-PSMutation -ConfigFile $script:cfConfig -SourceRoot $case.Root -ChangedFile $case.File -ListOnly -Quiet } |
+                    Should-Throw -ExceptionMessage "-ChangedFile names '$($case.File)', which is on another drive*"
+            }
+            # Through the drive of the source root, and by the name git prints, the file is found.
+            foreach ($file in "$drive\src\a.ps1", 'src/a.ps1') {
+                (Invoke-PSMutation -ConfigFile $script:cfConfig -SourceRoot "$drive\" -ChangedFile $file -ListOnly -Quiet).Total | Should-Be 1
+            }
+        }
+        finally { subst $drive /D }
+    }
+
     It 'evaluates a strict subset of what the full run did' {
         # Both numbers. "Fewer" alone would hold for a scoped run that mutated nothing, which is
         # a different outcome with a different meaning.
@@ -1283,6 +1301,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         # That the merge HAPPENED, or this validates the full report a second time.
         $merged = $text | ConvertFrom-Json
         $merged.mergedFrom | Should-Be 2
+        $text | Should-MatchString '"mergedAt": *"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"'
         $merged.mutationScore | Should-Be 50
         # Every number beside it is about the same rows.
         $merged.totalMutationScore | Should-Be 50
@@ -1291,6 +1310,20 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         Should-BeTrue -Actual ($merged.testFiles.'tests/m.Tests.ps1' -gt $before)
         @($merged.incremental.files.PSObject.Properties).Count | Should-Be 0
         Should-BeTrue -Actual (Test-AgainstSchema -Json $text)
+    }
+
+    It 'refuses <Field> on a <Mode> report, which nothing is ever merged into' -ForEach @(
+        @{ Mode = 'Recheck'; Field = 'mergedFrom'; Value = '1' }
+        @{ Mode = 'Recheck'; Field = 'mergedAt'; Value = '"2026-12-29T10:00:00Z"' }
+        @{ Mode = 'Partial'; Field = 'mergedFrom'; Value = '1' }
+        @{ Mode = 'Partial'; Field = 'mergedAt'; Value = '"2026-12-29T10:00:00Z"' }
+    ) {
+        $text = $Mode -eq 'Recheck' ? $script:recheckText : $script:partialText
+        $bad = $text -replace '"producedBy"', "`"$Field`": $Value, `"producedBy`""
+        $bad | Should-NotBe $text -Because 'the fixture must actually differ, or this asserts nothing'
+        Should-BeFalse -Actual (Test-AgainstSchema -Json $bad)
+        # The same field where it belongs.
+        Should-BeTrue -Actual (Test-AgainstSchema -Json ($script:fullText -replace '"producedBy"', "`"$Field`": $Value, `"producedBy`""))
     }
 
     It 'refuses to merge a recheck into the partial report, and leaves it as it was' {
@@ -1885,6 +1918,44 @@ Describe 'a test file or folder with [ ] in its name kills what it catches' {
         $r.Survived | Should-Be 0
         $report = Get-Content -LiteralPath (Join-Path $script:oddRoot 'reports/r.json') -Raw | ConvertFrom-Json
         @($report.filesWithNoMutants) -join ',' | Should-Be 'src/a1.ps1'
+    }
+}
+
+Describe 'a project in a folder with [ ] in its name, with a linked source folder' {
+    BeforeAll {
+        $script:lkBase = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-lk-$([System.Guid]::NewGuid().ToString('N'))"
+        $script:lkRoot = Join-Path $script:lkBase 'p[1]'
+        $script:lkReal = Join-Path $script:lkBase 'real/b.ps1'
+        foreach ($d in 'real', 'p[1]/src', 'p[1]/tests') { [void][System.IO.Directory]::CreateDirectory((Join-Path $script:lkBase $d)) }
+        [System.IO.File]::WriteAllText($script:lkReal, 'function Get-B { param($x) if ($x -gt 3) { return $true } return $false }')
+        # Made elsewhere and moved: New-Item reads the path of a link as a pattern.
+        New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $script:lkBase 'link') -Target (Join-Path $script:lkBase 'real') | Out-Null
+        [System.IO.Directory]::Move((Join-Path $script:lkBase 'link'), (Join-Path $script:lkRoot 'src/lib'))
+        # It also reads the real file while the mutants run, because a run puts back what it changed.
+        $test = "Describe 'b' {
+            It 'catches one side' { . `"`$PSScriptRoot/../src/lib/b.ps1`"; Get-B 4 | Should -Be `$true }
+            It 'leaves the source alone' {
+                if ([System.IO.File]::ReadAllText('$script:lkReal') -cne 'CODE') { [System.IO.File]::WriteAllText('$script:lkBase/touched', 'x') }
+            }
+        }"
+        [System.IO.File]::WriteAllText((Join-Path $script:lkRoot 'tests/b.Tests.ps1'), $test.Replace('CODE', [System.IO.File]::ReadAllText($script:lkReal)))
+        $script:lkConfig = Join-Path $script:lkRoot 'c.json'
+    }
+
+    AfterAll { Remove-Item -LiteralPath $script:lkBase -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'is mutated and rechecked with <Workers> worker(s), and the files behind the link are never written to' -ForEach @{ Workers = 1 }, @{ Workers = 2 } {
+        @{ mutate = @('src/lib/b.ps1'); tests = @{ 'src/lib/b.ps1' = @('tests/b.Tests.ps1') }; workers = $Workers; recordAllKillers = $true; reportPath = 'reports/r.json' } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:lkConfig -Encoding utf8
+        $old = [datetime]::new(2020, 1, 1, 0, 0, 0, [System.DateTimeKind]::Utc)
+        [System.IO.File]::SetLastWriteTimeUtc($script:lkReal, $old)
+        $r = Invoke-PSMutation -ConfigFile $script:lkConfig -SourceRoot $script:lkRoot -Quiet
+        $r.Killed | Should-BeGreaterThan 0
+        $r.Survived | Should-BeGreaterThan 0
+        $again = Invoke-PSMutation -ConfigFile $script:lkConfig -SourceRoot $script:lkRoot -RecheckFrom (Join-Path $script:lkRoot 'reports/r.json') -Quiet
+        $again.StillSurviving | Should-Be $r.Survived
+        [System.IO.File]::GetLastWriteTimeUtc($script:lkReal) | Should-Be $old
+        [System.IO.File]::Exists((Join-Path $script:lkBase 'touched')) | Should-BeFalse
     }
 }
 

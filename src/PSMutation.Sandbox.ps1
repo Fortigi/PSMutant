@@ -104,8 +104,8 @@ function New-PSMutationSandbox {
         New-Item -ItemType Directory -Path $root | Out-Null
         Assert-PSMutationSandboxReal -Path $root
         $Subtrees |
-            Where-Object { Test-Path (Join-Path $RepoRoot $_) } |
-            ForEach-Object { Copy-Item (Join-Path $RepoRoot $_) (Join-Path $root $_) -Recurse -Force }
+            Where-Object { Test-Path -LiteralPath (Join-Path $RepoRoot $_) } |
+            ForEach-Object { Copy-Item -LiteralPath (Join-Path $RepoRoot $_) (Join-Path $root $_) -Recurse -Force }
     }
     return $root
 }
@@ -238,7 +238,7 @@ function Remove-PSMutationSandbox {
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
     param([Parameter(Mandatory)] [string]$SandboxRoot)
     if ($PSCmdlet.ShouldProcess($SandboxRoot, 'Remove mutation sandbox')) {
-        if (Test-Path $SandboxRoot) { Remove-Item $SandboxRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $SandboxRoot) { Remove-Item -LiteralPath $SandboxRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 

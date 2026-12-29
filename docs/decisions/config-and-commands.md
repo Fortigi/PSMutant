@@ -99,6 +99,11 @@
   A name that is no file is said and not refused, because a diff lists deleted files. More checks on the
   text would always leave gaps; asking the disk shows all of them. PSComplexity matches the same way.
 
+  A PowerShell file that exists on another drive or share is refused. No link says that `X:` is
+  `C:\repo`, so it cannot be matched, and said only in the output, `-Quiet` would hide it. PSComplexity
+  first compares the sizes of the two drives; here every other drive counts, except one that a mutated file
+  is really on. A file of another project is then refused too, which is loud and easy to fix.
+
 - **`-ChangedFile`, never `-ChangedSince <ref>`.** A diff is not a fact this module can compute:
   it needs a base, and every failure -- shallow clone, detached HEAD, wrong merge base -- happens
   in the CALLER's environment, several layers from where it can be fixed. The sibling module

@@ -246,12 +246,19 @@ function Get-PSMutationMergedBaseline {
         # What each mapped test file measures NOW, which is what the rechecked verdicts were
         # decided against.
         [Parameter(Mandatory)] [hashtable]$TestFileLength,
+        # When the merge happened. generatedAt stays the time of the run that measured the rest.
+        [Parameter(Mandatory)] [string]$MergedAt,
         $Equivalents
     )
     $merged = Get-PSMutationMergedMutant -Baseline @($Baseline.mutants) -Rechecked $Rechecked
     $doc = $Baseline
     $doc.mutants = $merged
     $doc.survivors = @($merged | Where-Object Status -eq 'Survived')
+    # A test file that was added since ran against the rechecked mutants only, so nobody knows whether it
+    # kills anything, and the list would leave it out without a word. Read before testFiles is replaced.
+    if (@($TestFileLength.Keys | Where-Object { $_ -notin $Baseline.testFiles.PSObject.Properties.Name }).Count -gt 0) {
+        $doc.PSObject.Properties.Remove('testsWithoutKills')
+    }
     # RE-SCORED from the merged rows. Writing the rows without re-folding the totals leaves the
     # document self-contradictory -- new verdicts under the old number -- which is worse than not
     # merging at all, because the number is what everything downstream reads.
@@ -282,6 +289,7 @@ function Get-PSMutationMergedBaseline {
     # how many of its mutants were carried over without being re-evaluated, so a reader can see
     # what fraction of the score this run actually stood behind.
     $doc | Add-Member -NotePropertyName mergedFrom -NotePropertyValue @($Rechecked).Count -Force
+    $doc | Add-Member -NotePropertyName mergedAt -NotePropertyValue $MergedAt -Force
     $doc | Add-Member -NotePropertyName carriedOverUnverified `
         -NotePropertyValue (@($merged).Count - @($Rechecked).Count) -Force
     return $doc
@@ -650,7 +658,7 @@ function Get-PSMutationResumeState {
     if (-not $ResumeFrom) {
         return [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $true; Lines = @() }
     }
-    $prior = Get-Content $ResumeFrom -Raw | ConvertFrom-Json
+    $prior = Get-Content -LiteralPath $ResumeFrom -Raw | ConvertFrom-Json
     $fault = Get-PSMutationResumeFault -Report $prior -SourceHashes $SourceHashes -Operators $Operators `
         -CurrentTests (Get-PSMutationTestFileLength -Path $Plan.AllTests -SandboxRoot $SandboxRoot)
     if ($fault) { throw "Cannot resume from '$ResumeFrom': $fault" }
@@ -705,7 +713,7 @@ function Invoke-PSMutationRecheckRun {
         # changed -- see Get-PSMutationMergeFault.
         [switch]$MergeIntoBaseline
     )
-    $prior = Get-Content $RecheckFrom -Raw | ConvertFrom-Json
+    $prior = Get-Content -LiteralPath $RecheckFrom -Raw | ConvertFrom-Json
     # Refuse rather than guess. Mutant ids are AST-walk positions: if the source or
     # the operator set moved, the ids in the report point at different mutants now,
     # and a recheck would answer confidently about the wrong ones.
@@ -740,9 +748,10 @@ function Invoke-PSMutationRecheckRun {
     # round can validate against them. Recomputing here would describe the CURRENT source
     # rather than the source these ids were numbered against, which is the opposite of what
     # the gate needs to check.
+    $made = & $Provenance
     $summary = Write-PSMutationRecheckReport -Results $results -ReportPath $recheckPath `
         -PriorSurvivorCount @($prior.survivors).Count -SourceReportPath $RecheckFrom `
-        -SourceHashes $SourceHashes -Operators $Operators -Provenance (& $Provenance)
+        -SourceHashes $SourceHashes -Operators $Operators -Provenance $made
     if ($MergeIntoBaseline) {
         # Refused, not warned about. A merged report is a FULL report -- it carries a score, and
         # everything downstream reads it as a measurement. Emitting one whose carried-over
@@ -761,7 +770,7 @@ function Invoke-PSMutationRecheckRun {
                 'not evaluate. Run the full set to get a report that measured all of them.')
         }
         Save-PSMutationReportDocument -ReportPath $RecheckFrom -Document (
-            Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -TestFileLength $testLength -Equivalents $Equivalents)
+            Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -TestFileLength $testLength -MergedAt $made.generatedAt -Equivalents $Equivalents)
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Muted' `
                 -Text ("  Merged {0} rechecked verdict(s) into {1}; {2} mutant(s) carried over unverified." -f `
                         @($results).Count, $RecheckFrom, (@($prior.mutants).Count - @($results).Count)))

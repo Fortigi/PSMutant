@@ -782,6 +782,10 @@ function Select-PSMutationScopedMutateFile {
     foreach ($f in $ChangedFile) {
         foreach ($key in ConvertTo-PSMutationChangedKey -Path $f @from) { [void]$wanted.Add($key) }
     }
+    $keyOf = @{}
+    foreach ($m in $Mutate) { $keyOf[$m] = Get-PSMutationMutateKey -File $m -SourceRoot $SourceRoot -SandboxRoot $SandboxRoot -Known $from.Known }
+    $fault = Get-PSMutationOtherDriveFault -ChangedFile $ChangedFile -Base $from.Base -Key @($keyOf.Values)
+    if ($fault) { throw $fault }
     # ORDER FROM $Mutate, not from $ChangedFile. The config's order is what every other run
     # reports in, and a scoped report that listed files in diff order would sort differently
     # from a full one over the same repository.
@@ -791,9 +795,55 @@ function Select-PSMutationScopedMutateFile {
     # request, which is the case this whole mode has to get right. The caller ASSIGNS this; it
     # must never wrap it in @( ) again.
     $scoped = [string[]]@(foreach ($m in $Mutate) {
-            if ($wanted.Contains((Get-PSMutationMutateKey -File $m -SourceRoot $SourceRoot -SandboxRoot $SandboxRoot -Known $from.Known))) { $m }
+            if ($wanted.Contains($keyOf[$m])) { $m }
         })
     return , $scoped
+}
+
+function Get-PSMutationOtherDriveFault {
+    <#
+    .SYNOPSIS
+        The message refusing a changed PowerShell file on a drive or network share the project is not
+        on, or empty.
+    .DESCRIPTION
+        A drive made with subst, a mapped drive and \\server\share can all be the folder the project is
+        in, and nothing in the names says so. Such a file matches nothing in `mutate` and does exist, so
+        the run would pass over it without a word. Names as git prints them are relative and never get
+        here.
+
+        The project is also on the drive of any file `mutate` reaches through a link, so a full path
+        there is compared as usual.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$ChangedFile,
+        # The directories the names are read against.
+        [Parameter(Mandatory)] [string[]]$Base,
+        # The real paths of the files in `mutate`.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Key
+    )
+    $own = @(foreach ($path in $Base + $Key) { Get-PSMutationPathRoot -Path $path })
+    foreach ($f in $ChangedFile) {
+        # A relative name is read against directories that are on a drive in $own, so only a full path gets past that.
+        foreach ($full in Get-PSMutationChangedCandidate -Name (Resolve-PSMutationChangedName -Path $f -Base $Base) -Base $Base) {
+            if ($full -notmatch '\.psm?1$' -or (Get-PSMutationPathRoot -Path $full) -in $own) { continue }
+            # A deleted file has nothing to check, and the output lists it.
+            if (-not [System.IO.File]::Exists($full)) { continue }
+            return ("-ChangedFile names '{0}', which is on another drive or network share than the project in '{1}'. Both can " +
+                'be the same folder, and the file would then pass unchecked. Name it relative to the repository, as ' +
+                '`git diff --name-only` does, or through the same drive as -SourceRoot. Leave it out if it belongs to another project.') -f $f, $Base[0]
+        }
+    }
+    return ''
+}
+
+function Get-PSMutationPathRoot {
+    # The drive or network share a full path is on.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    return [System.IO.Path]::GetPathRoot($Path)
 }
 
 function ConvertFrom-PSMutationGitPath {

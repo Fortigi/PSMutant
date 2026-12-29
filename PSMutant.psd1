@@ -47,6 +47,9 @@
 - -ChangedFile now finds a changed file that is reached through a link.
 - A Windows path in quotes is read as a path.
 - A changed name that is no file on disk is now listed in the output.
+- A changed PowerShell file on another drive than the project stops the run.
+- A project in a folder with [ ] in its path can be run.
+- A merged report says when it was merged, in mergedAt.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.0'
         }

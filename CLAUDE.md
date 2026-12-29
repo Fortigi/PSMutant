@@ -251,7 +251,8 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
 - Exclude a lint rule by name with a reason, never by severity.
 - Don't write a count that changes into prose; let a script print it.
 - Every workflow has a concurrency group and `timeout-minutes`.
-- The branch ruleset and `publish.yml` read one check, `test`. A new job in `ci.yml` goes in its `needs`.
+- The branch ruleset and `publish.yml` read one check, `test`. A new job in `ci.yml` goes in its `needs`,
+  and every job and step in `$script:PSMutantJobStep`.
 - CI divides self-mutation into the parts of `tools/MutationParts.ps1`. All parts together are the gate.
   A part mutates its files whole, and a file is in exactly one.
 - The gate plan lists **safe** paths; an unknown path or empty list runs everything. Only pull requests

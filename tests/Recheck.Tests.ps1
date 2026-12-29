@@ -448,10 +448,13 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline | Out-Null
+            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline `
+            -Provenance { @{ generatedAt = '2026-12-29T10:00:00Z' } } | Out-Null
 
         # Written back to the BASELINE path, not the recheck path -- that is the whole difference.
-        Should-Invoke Save-PSMutationReportDocument -Times 1 -ParameterFilter { $ReportPath -eq $script:reportFile }
+        Should-Invoke Save-PSMutationReportDocument -Times 1 -ParameterFilter {
+            $ReportPath -eq $script:reportFile -and $Document.mergedAt -eq '2026-12-29T10:00:00Z'
+        }
         # The COUNT, not just the phrase. The baseline holds two mutants and one was rechecked, so
         # exactly one is carried over -- and a message that got the arithmetic backwards would
         # still contain the words.
@@ -995,7 +998,7 @@ Describe 'Get-PSMutationMergedBaseline' {
     It 'RE-SCORES from the merged rows' {
         # Writing new verdicts under the old number leaves the document self-contradictory, which
         # is worse than not merging: the score is what everything downstream reads.
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
         $doc.mutationScore | Should-Be 66.7
         $doc.killed | Should-Be 2
         $doc.survived | Should-Be 1
@@ -1004,14 +1007,14 @@ Describe 'Get-PSMutationMergedBaseline' {
     It 'rebuilds the survivor list from the merged rows' {
         # The list a later -RecheckFrom reads. Left stale it would seed the next round with a
         # mutant this one just killed.
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
         @($doc.survivors | ForEach-Object { $_.Description }) | Should-BeCollection @('d2')
     }
 
     It 'records the caveat IN the artifact, not only on the console' {
         # Most of a merged report was measured by an earlier run. A reader has to be able to see
         # what fraction of the score this run actually stood behind, from the file itself.
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
         $doc.mergedFrom | Should-Be 1
         $doc.carriedOverUnverified | Should-Be 2
     }
@@ -1020,7 +1023,7 @@ Describe 'Get-PSMutationMergedBaseline' {
         # The score is a fold over the rows and excuses declared mutants; re-scoring without them
         # would report a different number from the run that produced the baseline.
         $eq = [pscustomobject]@{ 'a.ps1:F:d2' = 'cannot be killed' }
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -Equivalents $eq
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z' -Equivalents $eq
         $doc.declaredEquivalent | Should-Be 1
         $doc.mutationScore | Should-Be 100
     }
@@ -1029,7 +1032,7 @@ Describe 'Get-PSMutationMergedBaseline' {
         # 2 killed of 3 scored and 1 skipped. Left alone it would disagree with the score beside it.
         $base = script:Doc
         $base | Add-Member -NotePropertyMembers @{ totalMutationScore = 25; skippedAsUncovered = 1 }
-        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{}
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
         $doc.totalMutationScore | Should-Be 50
         $doc.skippedAsUncovered | Should-Be 1
     }
@@ -1037,7 +1040,7 @@ Describe 'Get-PSMutationMergedBaseline' {
     It 'recomputes the score of each file' {
         $base = script:Doc
         $base | Add-Member -NotePropertyName perFile -NotePropertyValue @([pscustomobject]@{ file = 'a.ps1'; score = 33.3 })
-        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{}
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
         $doc.perFile.Count | Should-Be 1
         $doc.perFile[0].score | Should-Be 66.7
         $doc.perFile[0].killed | Should-Be 2
@@ -1045,7 +1048,7 @@ Describe 'Get-PSMutationMergedBaseline' {
 
     It 'excuses a declared equivalent in the score of its file too' {
         $eq = [pscustomobject]@{ 'a.ps1:F:d2' = 'cannot be killed' }
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -Equivalents $eq
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z' -Equivalents $eq
         $doc.perFile[0].score | Should-Be 100
     }
 
@@ -1054,7 +1057,7 @@ Describe 'Get-PSMutationMergedBaseline' {
         $base | Add-Member -NotePropertyMembers @{ compileErrors = 0; runtimeErrors = 0 }
         $base.mutants[2].Status = 'CompileError'
         $broken = [pscustomobject]@{ Id = 2; File = 'a.ps1'; Status = 'RuntimeError'; KilledBy = @() }
-        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked @($broken) -TestFileLength @{}
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked @($broken) -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
         $doc.compileErrors | Should-Be 1
         $doc.runtimeErrors | Should-Be 1
     }
@@ -1064,7 +1067,7 @@ Describe 'Get-PSMutationMergedBaseline' {
         $eq = [pscustomobject]@{ 'a.ps1:F:d3' = 'a reason'; 'a.ps1:F:d9' = 'a reason' }
         $base = script:Doc
         $base | Add-Member -NotePropertyName staleEquivalents -NotePropertyValue @('old')
-        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -Equivalents $eq
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z' -Equivalents $eq
         $doc.staleEquivalents.Count | Should-Be 2
         $doc.staleEquivalents[0] | Should-BeLikeString 'a.ps1:F:d3 -- *killed it'
         $doc.staleEquivalents[1] | Should-BeLikeString 'a.ps1:F:d9 -- *no such mutant exists'
@@ -1072,7 +1075,7 @@ Describe 'Get-PSMutationMergedBaseline' {
 
     It 'leaves no wrong declaration as an empty list, not as null' {
         # The schema wants an array, and an empty result unrolls to $null on its way out.
-        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
         Should-BeTrue -Actual ($doc.staleEquivalents -is [array])
         $doc.staleEquivalents.Count | Should-Be 0
     }
@@ -1082,16 +1085,36 @@ Describe 'Get-PSMutationMergedBaseline' {
         # again would not look like a file that got shorter, and the kill would be carried over.
         $base = script:Doc
         $base | Add-Member -NotePropertyName testFiles -NotePropertyValue ([pscustomobject]@{ 't.ps1' = 100 })
-        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{ 't.ps1' = 150 }
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{ 't.ps1' = 150 } -MergedAt '2026-12-29T10:00:00Z'
         $doc.testFiles.'t.ps1' | Should-Be 150
         (Get-PSMutationMergeFault -BaselineTests $doc.testFiles -CurrentTests @{ 't.ps1' = 100 }).Count | Should-Be 1
+    }
+
+    It 'says when the merge happened, and keeps the time of the run that measured the rest' {
+        $base = script:Doc
+        $base | Add-Member -NotePropertyName generatedAt -NotePropertyValue '2026-12-01T08:00:00Z'
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
+        $doc.mergedAt | Should-Be '2026-12-29T10:00:00Z'
+        $doc.generatedAt | Should-Be '2026-12-01T08:00:00Z'
+    }
+
+    It 'drops the list of tests without kills when a test file was added, and keeps it otherwise' {
+        # The added file met the rechecked mutants only. Left out of the list, it reads as a file that kills.
+        $survived = @([pscustomobject]@{ Id = 1; File = 'a.ps1'; Line = 1; Status = 'Survived'; KilledBy = @() })
+        foreach ($case in @{ Now = @{ 't.ps1' = 100 }; Kept = $true }, @{ Now = @{ 't.ps1' = 100; 'new.ps1' = 5 }; Kept = $false }) {
+            $base = script:Doc
+            $base | Add-Member -NotePropertyName testFiles -NotePropertyValue ([pscustomobject]@{ 't.ps1' = 100 }) -Force
+            $base | Add-Member -NotePropertyName testsWithoutKills -NotePropertyValue @('t.ps1')
+            $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $survived -TestFileLength $case.Now -MergedAt '2026-12-29T10:00:00Z'
+            [bool]$doc.PSObject.Properties['testsWithoutKills'] | Should-Be $case.Kept
+        }
     }
 
     It 'corrects what the baseline recorded about how its rows were decided' {
         # Update-PSMutationMergedRunRecord decides it; this is that the merge asks it.
         $base = script:Doc
         $base | Add-Member -NotePropertyName killersComplete -NotePropertyValue $true
-        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{}
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
         Should-BeFalse -Actual $doc.killersComplete
     }
 }
