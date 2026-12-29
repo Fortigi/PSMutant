@@ -2205,7 +2205,7 @@ Describe 'Get-PSMutationRealPath' {
         function script:RealPath {
             param([string]$Path)
             $full = [System.IO.Path]::GetFullPath((Join-Path $script:rpBase $Path))
-            $out = Get-PSMutationRealPath -Path $full -Known ([System.Collections.Generic.Dictionary[string, string]]::new())
+            $out = Get-PSMutationRealPath -Path $full -Known ([System.Collections.Generic.Dictionary[string, object]]::new())
             [System.IO.Path]::GetRelativePath($script:rpBase, $out).Replace('\', '/')
         }
     }
@@ -2233,15 +2233,194 @@ Describe 'Get-PSMutationRealPath' {
     }
 
     It 'takes an answer that is already known, instead of asking the disk again' {
-        $known = [System.Collections.Generic.Dictionary[string, string]]::new()
+        $known = [System.Collections.Generic.Dictionary[string, object]]::new()
         $path = Join-Path $script:rpBase 'real'
-        $known[$path] = 'elsewhere'
-        Get-PSMutationRealPath -Path $path -Known $known | Should-Be 'elsewhere'
+        $known[$path] = [pscustomobject]@{ Real = $script:rpBase }
+        Get-PSMutationRealPath -Path $path -Known $known | Should-Be $script:rpBase
     }
 }
 
-Describe 'Get-PSMutationLinkTarget' {
-    It 'gives an empty text for <Name>, without asking for an item' -ForEach @(
+Describe 'a link that names a volume by its id' {
+    # Any junction can be made that way, and a mounted folder always is. Windows only.
+    It 'turns <Target> into <Path>' -ForEach @(
+        @{ Target = 'Volume{1-a}\src\a'; Path = 'D:\src\a' }
+        @{ Target = 'Volume{1-a}\'; Path = 'D:\' }
+        @{ Target = '\\?\Volume{1-a}\src'; Path = 'D:\src' }
+        # No letter: only its id names it.
+        @{ Target = 'Volume{2-b}\src'; Path = '\\?\Volume{2-b}\src' }
+        @{ Target = 'C:\Volume{1-a}\src'; Path = 'C:\Volume{1-a}\src' }
+        @{ Target = '..\src'; Path = '..\src' }
+    ) {
+        Mock Get-PSMutationVolumeLetter { $Volume -eq '\\?\Volume{1-a}\' ? 'D:' : $null }
+        Resolve-PSMutationVolumeTarget -Target $Target | Should-Be $Path
+    }
+
+    It 'asks Windows for the letter' {
+        # Not a command on Linux, so there is nothing to mock without this.
+        Set-Item -Path function:Get-CimInstance -Value { }
+        Mock Get-CimInstance {
+            [pscustomobject]@{ DeviceID = '\\?\Volume{0}\'; DriveLetter = 'C:' }
+            [pscustomobject]@{ DeviceID = '\\?\Volume{1}\'; DriveLetter = 'D:' }
+            [pscustomobject]@{ DeviceID = '\\?\Volume{2}\'; DriveLetter = $null }
+        }
+        Get-PSMutationVolumeLetter -Volume '\\?\Volume{1}\' | Should-Be 'D:'
+        Get-PSMutationVolumeLetter -Volume '\\?\Volume{2}\' | Should-BeFalsy
+        Get-PSMutationVolumeLetter -Volume '\\?\Volume{3}\' | Should-BeFalsy
+    }
+
+    It 'follows one <Case> on this disk' -Skip:(-not $IsWindows) -ForEach @(@{ Case = 'by its letter' }, @{ Case = 'without a letter' }) {
+        $root = [System.IO.Path]::GetFullPath((New-Item -ItemType Directory -Path (Join-Path $TestDrive "id-$([System.Guid]::NewGuid().ToString('N'))")).FullName)
+        $folder = Join-Path $root 'inner'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        'x' | Set-Content -LiteralPath (Join-Path $folder 'a.ps1')
+        $drive = $root.Substring(0, 2)
+        $id = (Get-CimInstance -ClassName Win32_Volume | Where-Object DriveLetter -EQ $drive).DeviceID
+        New-Item -ItemType Junction -Path (Join-Path $root 'plain') -Target $folder | Out-Null
+        cmd /c mklink /J (Join-Path $root 'byId') "$id$($root.Substring(3))" | Out-Null
+        if ($Case -eq 'without a letter') { Mock Get-PSMutationVolumeLetter { } }
+        # Through a second link behind the id, so a folder named by an id can be looked in too.
+        $named = [System.IO.Path]::Combine($root, 'byId', 'plain', 'a.ps1')
+        [System.IO.File]::ReadAllText($named).Trim() | Should-Be 'x'
+        Get-PSMutationRealPath -Path $named -Known ([System.Collections.Generic.Dictionary[string, object]]::new()) | Should-Be (Join-Path $folder 'a.ps1')
+        $behind = [System.IO.Path]::Combine($root, 'byId', 'inner', 'a.ps1')
+        Get-PSMutationRealPath -Path $behind -Known ([System.Collections.Generic.Dictionary[string, object]]::new()) |
+            Should-Be ($Case -eq 'by its letter' ? (Join-Path $folder 'a.ps1') : "$id$($folder.Substring(3))\a.ps1")
+    }
+}
+
+Describe 'a link that was read wrong' {
+    BeforeAll {
+        $script:wrongLink = Join-Path $TestDrive "wrong-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $script:wrongLink | Out-Null
+        Mock Get-PSMutationPlace { [pscustomobject]@{ Real = "$Path-elsewhere" } }
+    }
+
+    It 'refuses a file that is there and seems to lead to nothing' {
+        { Get-PSMutationRealPath -Path $script:wrongLink -Known ([System.Collections.Generic.Dictionary[string, object]]::new()) } |
+            Should-Throw -ExceptionMessage "Cannot tell where '$($script:wrongLink)' really is.*seems to lead to '$($script:wrongLink)-elsewhere'*"
+    }
+
+    It 'takes a deleted file, which is nowhere under either name' {
+        Get-PSMutationRealPath -Path "$($script:wrongLink)-gone" -Known ([System.Collections.Generic.Dictionary[string, object]]::new()) | Should-Be "$($script:wrongLink)-gone-elsewhere"
+    }
+}
+
+Describe 'a link whose target has .. in it' {
+    # Each system reads one its own way. The same links for both blocks below; J marks a junction, which
+    # only Windows has.
+    BeforeAll {
+        $script:linked = [ordered]@{
+            'hop'         = @{ Target = 'real/deep' }
+            'hopJ'        = @{ Target = '*/real/deep'; J = $true }
+            'pkg'         = @{ Target = 'hop/../x' }
+            'pkgJ'        = @{ Target = 'hopJ/../x' }
+            'far/a/b/up'  = @{ Target = '../x' }
+            'near/S'      = @{ Target = '*/far/a/b' }
+            'near/J'      = @{ Target = '*/far/a/b'; J = $true }
+            'near/JJ'     = @{ Target = '*/near/J'; J = $true }
+            'near/SJ'     = @{ Target = 'J' }
+            'near/chain'  = @{ Target = 'J/up' }
+            'near/toUp'   = @{ Target = '*/near/J/up'; J = $true }
+            'far/a/b/sub' = @{ Target = 'in' }
+            'far/a/b/in/up' = @{ Target = '../x' }
+        }
+        $script:linkedFolder = 'real/deep', 'real/x', 'x', 'far/a/b/in', 'far/a/b/x', 'far/a/x', 'near/x'
+    }
+
+    It 'steps back from where a link leads where the links are followed first, and stays at the top' {
+        $sep = [System.IO.Path]::DirectorySeparatorChar
+        $top = [System.IO.Path]::GetPathRoot($TestDrive)
+        $known = [System.Collections.Generic.Dictionary[string, object]]::new()
+        $known["${top}l"] = [pscustomobject]@{ Named = "${top}r${sep}d"; Real = "${top}r${sep}d" }
+        (Get-PSMutationPlace -ByText $false -Path "${top}l${sep}..${sep}.${sep}gone-x" -Known $known).Real | Should-Be "${top}r${sep}gone-x"
+        (Get-PSMutationPlace -ByText $false -Path "$top..${sep}gone-x" -Known $known).Real | Should-Be "${top}gone-x"
+    }
+
+    Context 'by the rule of either system' {
+        BeforeAll {
+            # A full path that is not there, so only the mocked links are links.
+            $script:ruleRoot = Join-Path $TestDrive 'rule'
+            Mock Get-PSMutationLink {
+                $name = [System.IO.Path]::GetRelativePath($script:ruleRoot, $Path).Replace('\', '/')
+                # A link in a folder is also there under the name of a junction to that folder.
+                foreach ($junction in 'near/JJ/', 'near/J/') {
+                    if ($name.StartsWith($junction)) { $name = 'far/a/b/' + $name.Substring($junction.Length) }
+                }
+                $link = $script:linked[$name]
+                if ($link) { [pscustomobject]@{ Target = $link.Target.Replace('*', $script:ruleRoot); Junction = [bool]$link.J } }
+            }
+            function script:Place {
+                param([string]$Path, [bool]$ByText)
+                $full = [System.IO.Path]::GetFullPath((Join-Path $script:ruleRoot $Path))
+                $real = (Get-PSMutationPlace -Path $full -Known ([System.Collections.Generic.Dictionary[string, object]]::new()) -ByText $ByText).Real
+                return [System.IO.Path]::GetRelativePath($script:ruleRoot, $real).Replace('\', '/')
+            }
+        }
+
+        It 'sees <Path> as <Text> where .. is read as text' -ForEach @(
+            @{ Path = 'pkg/a.ps1'; Text = 'x/a.ps1' }
+            @{ Path = 'pkgJ/a.ps1'; Text = 'x/a.ps1' }
+            # The same link, reached through a symbolic link and through a junction.
+            @{ Path = 'near/S/up/a.ps1'; Text = 'far/a/x/a.ps1' }
+            @{ Path = 'near/J/up/a.ps1'; Text = 'near/x/a.ps1' }
+            @{ Path = 'near/JJ/up/a.ps1'; Text = 'near/x/a.ps1' }
+            @{ Path = 'near/SJ/up/a.ps1'; Text = 'near/x/a.ps1' }
+            @{ Path = 'near/chain/a.ps1'; Text = 'near/x/a.ps1' }
+            @{ Path = 'near/toUp/a.ps1'; Text = 'near/x/a.ps1' }
+            @{ Path = 'near/J/sub/up/a.ps1'; Text = 'far/a/b/x/a.ps1' }
+        ) {
+            Place $Path $true | Should-Be $Text
+        }
+
+        It 'sees <Path> as <Followed> where the links are followed first' -ForEach @(
+            @{ Path = 'pkg/a.ps1'; Followed = 'real/x/a.ps1' }
+            @{ Path = 'near/S/up/a.ps1'; Followed = 'far/a/x/a.ps1' }
+        ) {
+            Place $Path $false | Should-Be $Followed
+        }
+    }
+
+    Context 'on this disk' {
+        BeforeDiscovery {
+            # Windows makes a symbolic link only for an administrator or in developer mode.
+            $probe = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-link-$([System.Guid]::NewGuid().ToString('N'))"
+            if ($IsWindows) { cmd /c mklink /D $probe . *> $null }
+            $canLink = -not $IsWindows -or (Test-Path -LiteralPath $probe)
+            if ($IsWindows -and $canLink) { [System.IO.Directory]::Delete($probe) }
+        }
+
+        BeforeAll {
+            $script:disk = Join-Path $TestDrive 'disk'
+            foreach ($folder in $script:linkedFolder) {
+                [void][System.IO.Directory]::CreateDirectory((Join-Path $script:disk $folder))
+                [System.IO.File]::WriteAllText(([System.IO.Path]::Combine($script:disk, $folder, 'a.ps1')), $folder)
+            }
+            foreach ($name in $script:linked.Keys) {
+                $link = $script:linked[$name]
+                $path = [System.IO.Path]::GetFullPath((Join-Path $script:disk $name))
+                $target = $link.Target.Replace('*', $script:disk)
+                if ($link.J) {
+                    New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $path -Target ([System.IO.Path]::GetFullPath($target)) | Out-Null
+                }
+                # Not New-Item, which on Windows looks for a relative target in the current directory to
+                # tell whether it is a folder.
+                elseif ($IsWindows) { cmd /c mklink /D $path $target.Replace('/', '\') | Out-Null }
+                else { New-Item -ItemType SymbolicLink -Path $path -Target $target | Out-Null }
+            }
+        }
+
+        It 'finds the file the system opens for <_>' -Skip:(-not $canLink) -ForEach @(
+            'pkg', 'pkgJ', 'near/S/up', 'near/J/up', 'near/JJ/up', 'near/SJ/up', 'near/chain', 'near/toUp', 'near/J/sub/up'
+        ) {
+            $named = [System.IO.Path]::GetFullPath(([System.IO.Path]::Combine($script:disk, $_, 'a.ps1')))
+            $folder = [System.IO.File]::ReadAllText($named)
+            Get-PSMutationRealPath -Path $named -Known ([System.Collections.Generic.Dictionary[string, object]]::new()) | Should-Be ([System.IO.Path]::GetFullPath(([System.IO.Path]::Combine($script:disk, $folder, 'a.ps1'))))
+        }
+    }
+}
+
+Describe 'Get-PSMutationLink' {
+    It 'gives nothing for <Name>, without asking for an item' -ForEach @(
         # Asking for an item that is not there is an error, and a deleted file is ordinary in a diff.
         @{ Name = 'a path that is not there'; Leaf = 'gone' }
         # A long diff asks this about every file and folder in it, and an item costs more than its attributes.
@@ -2249,7 +2428,29 @@ Describe 'Get-PSMutationLinkTarget' {
     ) {
         '1' | Set-Content -LiteralPath (Join-Path $TestDrive 'plain')
         Mock Get-Item { throw 'asked for an item' }
-        Get-PSMutationLinkTarget -Path (Join-Path $TestDrive $Leaf) | Should-Be ''
+        Get-PSMutationLink -Path (Join-Path $TestDrive $Leaf) | Should-BeNull
+    }
+
+    Context 'for a link' {
+        BeforeAll {
+            $script:aLink = Join-Path $TestDrive 'a-link'
+            New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $script:aLink -Target $TestDrive | Out-Null
+        }
+
+        It 'tells a <Type> from the other kind, and gives where it points' -ForEach @(
+            @{ Type = 'Junction'; Junction = $true }
+            @{ Type = 'SymbolicLink'; Junction = $false }
+        ) {
+            Mock Get-Item { [pscustomobject]@{ Target = 'there'; LinkType = $Type } }
+            $link = Get-PSMutationLink -Path $script:aLink
+            $link.Target | Should-Be 'there'
+            $link.Junction | Should-Be $Junction
+        }
+
+        It 'gives nothing for a reparse point that leads nowhere, such as a file kept in the cloud' {
+            Mock Get-Item { [pscustomobject]@{ Target = $null; LinkType = $null } }
+            Get-PSMutationLink -Path $script:aLink | Should-BeNull
+        }
     }
 }
 
