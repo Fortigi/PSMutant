@@ -1594,6 +1594,11 @@ Describe 'Get-PSMutationDamagedNameFault' {
         NameFault -Files @('src/caf??.ps1') | Should-BeLikeString "-ChangedFile names 'src/caf`?`?.ps1'*"
     }
 
+    It 'refuses a name that lost the dot before its extension as well' {
+        # The bytes of a name ending in U+00DF, read in code page 932: the last byte takes the dot along.
+        NameFault -Files @("src/stra$([char]0xFF83)$([char]0x30FB)ps1") | Should-BeLikeString '-ChangedFile names*'
+    }
+
     It 'finds the damaged name behind entries that are fine' {
         NameFault -Files @('', 'src/gone.ps1', $script:dnReal, "$script:dnDamaged.ps1") |
             Should-BeLikeString "-ChangedFile names '$script:dnDamaged.ps1'*"
@@ -2082,57 +2087,195 @@ Describe 'ConvertFrom-PSMutationGitPath' {
     }
 }
 
-Describe 'ConvertTo-PSMutationChangedPath' {
-    It 'resolves a -ChangedFile entry and a -ChangedLine key to the same sandbox path' {
-        $root = Join-Path $TestDrive 'cp-repo'
-        $sb = Join-Path $TestDrive 'cp-sb'
-        $expected = [System.IO.Path]::GetFullPath((Join-Path $sb 'src/a.ps1'))
-        ConvertTo-PSMutationChangedPath -Path 'src/a.ps1' -SourceRoot $root -SandboxRoot $sb -RepoRoot $root | Should-Be $expected
-        ConvertTo-PSMutationChangedPath -Path 'src/./a.ps1' -SourceRoot $root -SandboxRoot $sb -RepoRoot $root | Should-Be $expected
-    }
-
-    It 'resolves a name git quoted to the file it names' {
-        # Unread, it matches no mutate entry, and the run passes as a documentation change does.
-        $root = Join-Path $TestDrive 'cp-repo'
-        $sb = Join-Path $TestDrive 'cp-sb'
-        ConvertTo-PSMutationChangedPath -Path '"src/caf\303\251.ps1"' -SourceRoot $root -SandboxRoot $sb -RepoRoot $root |
-            Should-Be ([System.IO.Path]::GetFullPath((Join-Path $sb "src/caf$([char]0xE9).ps1")))
-    }
-
-    It 'reads <Path> against the source root<Also>' -ForEach @(
-        @{ Path = 'pkg/src/a.ps1'; Expected = 'pkg/src/a.ps1', 'src/a.ps1'; Also = ' and the repository root' }
-        @{ Path = 'PKG/src/a.ps1'; Expected = 'PKG/src/a.ps1', 'src/a.ps1'; Also = ' and the repository root, ignoring case as mutate does' }
-        @{ Path = 'src/a.ps1'; Expected = , 'src/a.ps1'; Also = ' alone, when the repository holds that path outside it' }
-        @{ Path = 'pkg-two/src/a.ps1'; Expected = , 'pkg-two/src/a.ps1'; Also = ' alone, when only the start of the folder name is the same' }
-    ) {
-        # A trailing separator is what tab completion leaves on -SourceRoot.
-        $repo = Join-Path $TestDrive 'cp-mono'
-        $sb = Join-Path $TestDrive 'cp-sb'
-        foreach ($root in (Join-Path $repo 'pkg'), ((Join-Path $repo 'pkg') + [System.IO.Path]::DirectorySeparatorChar)) {
-            $paths = ConvertTo-PSMutationChangedPath -Path $Path -SourceRoot $root -SandboxRoot $sb -RepoRoot $repo
-            $wanted = foreach ($e in $Expected) { [System.IO.Path]::GetFullPath((Join-Path $sb $e)) }
-            $paths -join '|' | Should-Be ($wanted -join '|')
-        }
-    }
-}
-
-Describe 'Get-PSMutationRepositoryRoot' {
+Describe 'Get-PSMutationChangedRoot' {
     BeforeAll {
         $script:rrBase = Join-Path $TestDrive 'rr'
         New-Item -ItemType Directory -Path (Join-Path $script:rrBase 'clone/.git'), (Join-Path $script:rrBase 'clone/a/b'),
             (Join-Path $script:rrBase 'clone/tree/c'), (Join-Path $script:rrBase 'none') -Force | Out-Null
         # A worktree and a submodule hold a FILE of that name.
         'gitdir: elsewhere' | Set-Content (Join-Path $script:rrBase 'clone/tree/.git')
+        # A junction, because a symbolic link needs extra rights on Windows.
+        New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $script:rrBase 'link') `
+            -Target (Join-Path $script:rrBase 'clone/a') | Out-Null
     }
 
     It 'gives <Expected> for <From>' -ForEach @(
-        @{ From = 'clone'; Expected = 'clone' }
-        @{ From = 'clone/a/b'; Expected = 'clone' }
-        @{ From = 'clone/tree/c'; Expected = 'clone/tree' }
-        @{ From = 'none'; Expected = 'none' }
+        @{ From = 'clone'; Expected = , 'clone' }
+        @{ From = 'clone/a/b'; Expected = 'clone/a/b', 'clone' }
+        @{ From = 'clone/tree/c'; Expected = 'clone/tree/c', 'clone/tree', 'clone' }
+        @{ From = 'none'; Expected = , 'none' }
+        # The repository is above the folder the link points to, and not above the link.
+        @{ From = 'link/b'; Expected = 'link/b', 'clone/a/b', 'clone' }
     ) {
-        Get-PSMutationRepositoryRoot -SourceRoot ([System.IO.Path]::GetFullPath((Join-Path $script:rrBase $From))) |
-            Should-Be ([System.IO.Path]::GetFullPath((Join-Path $script:rrBase $Expected)))
+        $out = Get-PSMutationChangedRoot -SourceRoot ([System.IO.Path]::GetFullPath((Join-Path $script:rrBase $From)))
+        $wanted = [string[]]@(foreach ($e in $Expected) { [System.IO.Path]::GetFullPath((Join-Path $script:rrBase $e)) })
+        $out.Base | Should-BeCollection $wanted
+    }
+}
+
+Describe 'Get-PSMutationRealPath' {
+    BeforeAll {
+        $script:rpBase = Join-Path $TestDrive 'rp'
+        New-Item -ItemType Directory -Path (Join-Path $script:rpBase 'real/sub') -Force | Out-Null
+        '1' | Set-Content -LiteralPath (Join-Path $script:rpBase 'real/sub/a.ps1')
+        $script:rpKind = $IsWindows ? 'Junction' : 'SymbolicLink'
+        New-Item -ItemType $script:rpKind -Path (Join-Path $script:rpBase 'one') -Target (Join-Path $script:rpBase 'real') | Out-Null
+        New-Item -ItemType $script:rpKind -Path (Join-Path $script:rpBase 'two') -Target (Join-Path $script:rpBase 'one/sub') | Out-Null
+        function script:RealPath {
+            param([string]$Path)
+            $full = [System.IO.Path]::GetFullPath((Join-Path $script:rpBase $Path))
+            $out = Get-PSMutationRealPath -Path $full -Known ([System.Collections.Generic.Dictionary[string, string]]::new())
+            [System.IO.Path]::GetRelativePath($script:rpBase, $out).Replace('\', '/')
+        }
+    }
+
+    It 'gives <Expected> for <Path>' -ForEach @(
+        @{ Path = 'real/sub/a.ps1'; Expected = 'real/sub/a.ps1' }
+        @{ Path = 'one/sub/a.ps1'; Expected = 'real/sub/a.ps1' }
+        # A link to a path that goes through a link.
+        @{ Path = 'two/a.ps1'; Expected = 'real/sub/a.ps1' }
+        # A deleted file is not there, and is an ordinary entry in a diff.
+        @{ Path = 'one/gone/b.ps1'; Expected = 'real/gone/b.ps1' }
+    ) {
+        RealPath -Path $Path | Should-Be $Expected
+    }
+
+    It 'follows a link that is written relative to its own folder' -Skip:$IsWindows {
+        New-Item -ItemType SymbolicLink -Path (Join-Path $script:rpBase 'real/up') -Target '../real/sub' | Out-Null
+        RealPath -Path 'real/up/a.ps1' | Should-Be 'real/sub/a.ps1'
+    }
+
+    It 'comes back from links that lead round in a circle' -Skip:$IsWindows {
+        New-Item -ItemType SymbolicLink -Path (Join-Path $script:rpBase 'x') -Target (Join-Path $script:rpBase 'y') | Out-Null
+        New-Item -ItemType SymbolicLink -Path (Join-Path $script:rpBase 'y') -Target (Join-Path $script:rpBase 'x') | Out-Null
+        RealPath -Path 'x/a.ps1' | Should-MatchString '^[xy]/a\.ps1$'
+    }
+
+    It 'takes an answer that is already known, instead of asking the disk again' {
+        $known = [System.Collections.Generic.Dictionary[string, string]]::new()
+        $path = Join-Path $script:rpBase 'real'
+        $known[$path] = 'elsewhere'
+        Get-PSMutationRealPath -Path $path -Known $known | Should-Be 'elsewhere'
+    }
+}
+
+Describe 'Get-PSMutationLinkTarget' {
+    It 'gives an empty text for <Name>, without asking for an item' -ForEach @(
+        # Asking for an item that is not there is an error, and a deleted file is ordinary in a diff.
+        @{ Name = 'a path that is not there'; Leaf = 'gone' }
+        # A long diff asks this about every file and folder in it, and an item costs more than its attributes.
+        @{ Name = 'a file that is no link'; Leaf = 'plain' }
+    ) {
+        '1' | Set-Content -LiteralPath (Join-Path $TestDrive 'plain')
+        Mock Get-Item { throw 'asked for an item' }
+        Get-PSMutationLinkTarget -Path (Join-Path $TestDrive $Leaf) | Should-Be ''
+    }
+}
+
+Describe 'Test-PSMutationChangedFile' {
+    It 'is true for a file under any of the directories, and false for a folder or a missing name' {
+        $folder = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'cf/sub') -Force
+        '1' | Set-Content -LiteralPath (Join-Path $folder 'a.ps1')
+        $base = @((Join-Path $TestDrive 'cf'), $folder.FullName)
+        Test-PSMutationChangedFile -Name 'a.ps1' -Base $base | Should-BeTrue
+        Test-PSMutationChangedFile -Name 'sub' -Base $base | Should-BeFalse
+        Test-PSMutationChangedFile -Name 'b.ps1' -Base $base | Should-BeFalse
+    }
+}
+
+Describe 'Resolve-PSMutationChangedName' {
+    BeforeAll {
+        $script:cnBase = Join-Path $TestDrive 'cn'
+        New-Item -ItemType Directory -Path (Join-Path $script:cnBase 'src') -Force | Out-Null
+        foreach ($n in 'test.ps1', "caf$([char]0xE9).ps1") { '1' | Set-Content -LiteralPath (Join-Path $script:cnBase "src/$n") }
+    }
+
+    It 'reads <Path> as <Expected>' -ForEach @(
+        @{ Path = 'src/test.ps1'; Expected = 'src/test.ps1' }
+        @{ Path = '"src/test.ps1"'; Expected = 'src/test.ps1' }
+        # To git the \t is a tab. The caller who put a Windows path in quotes meant a folder.
+        @{ Path = '"src\test.ps1"'; Expected = 'src\test.ps1' }
+        @{ Path = '"src/caf\303\251.ps1"'; Expected = "src/caf$([char]0xE9).ps1" }
+        # There in neither reading, as a deleted file is: git is what lists those.
+        @{ Path = '"src/gon\303\251.ps1"'; Expected = "src/gon$([char]0xE9).ps1" }
+        @{ Path = ''; Expected = '' }
+    ) {
+        Resolve-PSMutationChangedName -Path $Path -Base $script:cnBase | Should-Be $Expected
+    }
+
+    It 'finds the file in any of the directories a name is read against' {
+        Resolve-PSMutationChangedName -Path '"src\test.ps1"' -Base (Join-Path $script:cnBase 'none'), $script:cnBase |
+            Should-Be 'src\test.ps1'
+    }
+}
+
+Describe 'Get-PSMutationMissingNameText' {
+    BeforeAll {
+        $script:mnRepo = Join-Path $TestDrive 'mn'
+        $script:mnRoot = Join-Path $script:mnRepo 'pkg'
+        New-Item -ItemType Directory -Path (Join-Path $script:mnRepo '.git'), $script:mnRoot, (Join-Path $script:mnRepo 'module') -Force | Out-Null
+        '1' | Set-Content -LiteralPath (Join-Path $script:mnRoot 'test.ps1')
+        '1' | Set-Content -LiteralPath (Join-Path $script:mnRepo 'README.md')
+    }
+
+    It 'names the entries that are no file, a folder among them, and none of the others' {
+        # git lists a changed submodule as its folder, which matches no mutate file and passed unseen.
+        $text = Get-PSMutationMissingNameText -ChangedFile 'pkg/test.ps1', 'gone.ps1', '', '"pkg\test.ps1"', 'module', 'README.md' -SourceRoot $script:mnRoot
+        $text | Should-Be ('  -ChangedFile names no file on disk, so nothing is checked, for: gone.ps1, module. ' +
+                'That is right for a deleted file, and not for a submodule, which git lists as its folder.')
+    }
+
+    It 'says nothing when every entry is a file' {
+        @(Get-PSMutationMissingNameText -ChangedFile 'pkg/test.ps1', '' -SourceRoot $script:mnRoot).Count | Should-Be 0
+        @(Get-PSMutationMissingNameText -ChangedFile $null -SourceRoot $script:mnRoot).Count | Should-Be 0
+    }
+}
+
+Describe 'a changed file that is reached another way than git names it' {
+    # Each of these matched nothing, and the run passed with no mutant.
+    BeforeAll {
+        $script:rwBase = Join-Path $TestDrive 'rw'
+        $script:rwSb = Join-Path $TestDrive 'rw-sb'
+        New-Item -ItemType Directory -Path (Join-Path $script:rwBase 'repo/.git'), (Join-Path $script:rwBase 'repo/sub/pkg/src'),
+            (Join-Path $script:rwBase 'repo/shared') -Force | Out-Null
+        # A submodule: a repository of its own inside the one that made the list.
+        'gitdir: elsewhere' | Set-Content (Join-Path $script:rwBase 'repo/sub/.git')
+        '1' | Set-Content (Join-Path $script:rwBase 'repo/sub/pkg/src/test.ps1')
+        '1' | Set-Content (Join-Path $script:rwBase 'repo/shared/c.ps1')
+        foreach ($link in @{ Path = 'outside'; Target = 'repo/sub/pkg' }, @{ Path = 'repo/inside'; Target = 'repo/sub/pkg' },
+            @{ Path = 'repo/sub/pkg/lib'; Target = 'repo/shared' }) {
+            New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $script:rwBase $link.Path) `
+                -Target (Join-Path $script:rwBase $link.Target) | Out-Null
+        }
+        $script:rwMutate = [string[]]@(foreach ($f in 'src/test.ps1', 'lib/c.ps1', 'src/other.ps1') {
+                [System.IO.Path]::GetFullPath((Join-Path $script:rwSb $f)) })
+    }
+
+    It 'finds <Name> with the source root <Root>' -ForEach @(
+        @{ Name = 'sub/pkg/src/test.ps1'; Root = 'repo/sub/pkg'; Index = 0 }
+        @{ Name = 'pkg/src/test.ps1'; Root = 'repo/sub/pkg'; Index = 0 }
+        @{ Name = 'SUB/pkg/src/TEST.ps1'; Root = 'repo/sub/pkg'; Index = 0 }
+        @{ Name = '"sub\pkg\src\test.ps1"'; Root = 'repo/sub/pkg'; Index = 0 }
+        @{ Name = 'sub/pkg/src/test.ps1'; Root = 'outside'; Index = 0 }
+        @{ Name = 'sub/pkg/src/test.ps1'; Root = 'repo/inside'; Index = 0 }
+        @{ Name = 'inside/src/test.ps1'; Root = 'repo/inside'; Index = 0 }
+        # A folder of the package that is a link: git lists the file under its real name.
+        @{ Name = 'shared/c.ps1'; Root = 'repo/sub/pkg'; Index = 1 }
+    ) {
+        $where = @{ SourceRoot = Join-Path $script:rwBase $Root; SandboxRoot = $script:rwSb }
+        $out = Select-PSMutationScopedMutateFile -Mutate $script:rwMutate -ChangedFile @($Name) @where
+        $out | Should-BeCollection @($script:rwMutate[$Index])
+        Get-PSMutationChangedLineFault -ChangedLine @{ $Name = 4 } -Changed $true -ChangedFile @($Name) -SourceRoot $where.SourceRoot |
+            Should-Be ''
+        $lines = ConvertTo-PSMutationScopedChangedLine -Mutate $script:rwMutate -ChangedLine @{ $Name = 4 } @where
+        @($lines.Keys) | Should-BeCollection @($script:rwMutate[$Index])
+        @($lines[$script:rwMutate[$Index]]) | Should-BeCollection @(4)
+    }
+
+    It 'finds a file given by its full path' {
+        $out = Select-PSMutationScopedMutateFile -Mutate $script:rwMutate -SourceRoot (Join-Path $script:rwBase 'outside') `
+            -SandboxRoot $script:rwSb -ChangedFile @((Join-Path $script:rwBase 'repo/sub/pkg/src/test.ps1'))
+        $out | Should-BeCollection @($script:rwMutate[0])
     }
 }
 

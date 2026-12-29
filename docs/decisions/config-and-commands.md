@@ -90,6 +90,15 @@
   case, not the cheap one. The first version of that test proved the no-baseline path against a
   config that does not take it.
 
+- **A changed file is matched by its real path, against every directory its name can be relative to.**
+  Those are `-SourceRoot`, each directory above it that holds `.git`, and the same for the real path of
+  `-SourceRoot`. The text of a name does not say which was meant, and a wrong choice is a pass over the
+  file that changed; matching one too many only mutates a file that did not. The nearest `.git` alone is
+  not enough: in a submodule that is the submodule's own.
+
+  A name that is no file is said and not refused, because a diff lists deleted files. More checks on the
+  text would always leave gaps; asking the disk shows all of them. PSComplexity matches the same way.
+
 - **`-ChangedFile`, never `-ChangedSince <ref>`.** A diff is not a fact this module can compute:
   it needs a base, and every failure -- shallow clone, detached HEAD, wrong merge base -- happens
   in the CALLER's environment, several layers from where it can be fixed. The sibling module

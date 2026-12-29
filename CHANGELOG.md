@@ -11,6 +11,21 @@ test files, so a config without the setting runs and scores as before.
 `-ResumeFrom` made an exception for a run that had the setting on too. A report from before 0.10.1 does
 not say whether it was on and is refused as well: run the full set once.
 
+**`-ChangedFile` now finds a changed file that is reached through a link.** With `-SourceRoot` on a
+junction or symbolic link to a package, or on a PowerShell drive, and with a folder in the package that is
+a link, the names git prints matched nothing, and the run passed with no mutant. The same went for a
+package in a submodule when the names came from the repository around it. All of these are now matched by
+the real path, and so are the keys of `-ChangedLine`. A gate can fail where it passed before.
+
+**A Windows path in quotes is read as a path.** In `"src\test.ps1"`, `-ChangedFile` took the `\t` for a tab,
+as git writes one, and the run passed without looking at the file. When only the path as written is a
+file, that is now the one checked.
+
+**A changed name that is no file on disk is now listed in the output.** The run goes on, because a deleted file
+is ordinary. For any other name it shows that nothing was checked: one that arrived damaged, or a
+submodule, which git lists as its folder. A name that lost the dot before `ps1` to a Japanese console is
+refused, as other damaged names already were.
+
 ### Internal
 
 - `PSMutation.Killers.ps1` is gone. `docs/decisions/runner-and-workers.md` records why no mutant starts

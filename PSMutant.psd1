@@ -44,6 +44,9 @@
 
 - killersFirst is gone, and a config that still has it stops with an error.
 - A report made with killersFirst on is never merged into or resumed.
+- -ChangedFile now finds a changed file that is reached through a link.
+- A Windows path in quotes is read as a path.
+- A changed name that is no file on disk is now listed in the output.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.0'
         }
