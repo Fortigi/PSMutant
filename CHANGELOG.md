@@ -59,6 +59,16 @@ reads `[`, `]`, `*` and `?` as wildcards, so Pester's `TestDrive` does not work 
 one worker stopped on an unclear error. A run that needed neither did work, and now has to be started
 with another temp folder.
 
+**A folder in `tests` works when the source holds a class or an enum.** The run stopped before the first
+mutant with "Access to the path is denied", and only naming each test file helped.
+
+**`-MergeIntoBaseline` works when `-RecheckFrom` is a file name without a folder.** The recheck ran all its
+mutants and then failed on an empty path.
+
+**The survivor baseline holds two mutants that differ only in upper and lower case.** `-UpdateBaseline`
+recorded one of `'ABC' -> ''` and `'abc' -> ''`, and every later run called the other one new. An older
+PSMutant cannot read a baseline that holds such a pair; any other baseline is the same file as before.
+
 ### Internal
 
 - `PSMutation.Killers.ps1` is gone. `docs/decisions/runner-and-workers.md` records why no mutant starts

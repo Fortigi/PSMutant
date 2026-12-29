@@ -309,7 +309,9 @@ function Invoke-PSMutationSurvivorBaseline {
         # caller feeds this straight into a parameter that refuses one.
         return , [string[]]@()
     }
-    # An EMPTY object when the file is not there yet, never $null: $null is the decision
+    # -AsHashtable, because an object cannot hold two names that differ only in case.
+    #
+    # An EMPTY map when the file is not there yet, never $null: $null is the decision
     # function's signal for "no baseline configured at all", and a config that NAMES a baseline it
     # has not created must not silently enforce nothing. Missing means every survivor is new,
     # which is what sends somebody to run -UpdateBaseline.
@@ -317,8 +319,8 @@ function Invoke-PSMutationSurvivorBaseline {
     # -ErrorAction Stop, so a baseline that exists but cannot be READ fails the run rather than
     # being treated as absent -- an unreadable baseline enforcing nothing is the same defect.
     $prior = (Test-Path -LiteralPath $BaselinePath) ?
-        ((Get-Content -LiteralPath $BaselinePath -Raw -ErrorAction Stop | ConvertFrom-Json).survivors) :
-        ([pscustomobject]@{})
+        ((Get-Content -LiteralPath $BaselinePath -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable).survivors) :
+        @{}
     $faults = @(Get-PSMutationSurvivorBaselineFault -Results $Results -Baseline $prior `
             -MutateFiles $MutateFiles -Equivalents $Equivalents -InScopeFile $InScopeFile -Unexamined $Unexamined -Exclusion $Exclusion)
     foreach ($f in $faults) {
@@ -339,7 +341,7 @@ function Get-PSMutationSurvivorBaselineFault {
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results,
         # The baseline document's `survivors` map: key -> anything. Only the keys are read.
-        $Baseline,
+        [System.Collections.IDictionary]$Baseline,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         # The equivalence declarations, so an entry that is BOTH can be refused.
         $Equivalents,
@@ -368,12 +370,7 @@ function Get-PSMutationSurvivorBaselineFault {
     $faults = [System.Collections.Generic.List[string]]::new()
     if ($null -eq $Baseline) { return $faults.ToArray() }
 
-    # Where-Object, because member enumeration over an object with NO properties yields $null and
-    # @($null) is a one-element array holding it. Unfiltered, an EMPTY baseline -- the state a
-    # project reaches once the debt is paid off -- produced a phantom entry whose file is the empty
-    # string, which is never in the mutate list, so a clean run reported a scope-shrink fault.
-    $accepted = [System.Collections.Generic.HashSet[string]]::new(
-        [string[]]@($Baseline.PSObject.Properties.Name | Where-Object { $_ }))
+    $accepted = [string[]]@($Baseline.Keys | Sort-Object -CaseSensitive)
     # Without case, as Test-PSMutationFileInScope compares: an entry the one check takes for a
     # dropped file and the other for a mutated one gets the wrong message.
     $known = [System.Collections.Generic.HashSet[string]]::new(
@@ -544,14 +541,16 @@ function Get-PSMutationUpdatedSurvivorBaseline {
     # equivalence is an argument a person makes and the gate checks; debt is a fact a run
     # observed. Demanding a sentence per entry would make the file impossible to generate and
     # would turn every accepted survivor into a claim nobody actually wrote.
-    $map = [ordered]@{}
+    # Compared exactly, which [ordered]@{} and a pscustomobject do not: 'ABC' -> '' and 'abc' -> '' are
+    # two survivors, and with one of them recorded the next run calls the other new.
+    $map = [System.Collections.Specialized.OrderedDictionary]::new([System.StringComparer]::Ordinal)
     foreach ($r in ($Results | Where-Object Status -eq 'Survived' |
                 Sort-Object -Property @{ Expression = 'File' }, @{ Expression = 'Function' }, @{ Expression = 'Description' })) {
         $map[@(Get-PSMutationEquivalentKey -Result $r)[0]] = ''
     }
     return [pscustomobject]@{
         schemaVersion = 1
-        survivors = [pscustomobject]$map
+        survivors = $map
     }
 }
 
@@ -1072,11 +1071,15 @@ function Save-PSMutationReportDocument {
     #
     # .NET rather than New-Item for the directory: New-Item has no -LiteralPath, so a bracket
     # in the path is a wildcard to it, and it reports failure without stopping the run.
-    [System.IO.Directory]::CreateDirectory((Split-Path -Parent $ReportPath)) | Out-Null
+    #
+    # The full path first: a file name alone has no folder to create, and .NET would create the
+    # folder of a relative path in the folder the process started in, not in the current location.
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
+    [System.IO.Directory]::CreateDirectory((Split-Path -Parent $full)) | Out-Null
     # -LiteralPath so a bracket is a character rather than a character class, and
     # -ErrorAction Stop so the run dies at the real error instead of carrying on to report a
     # score for output that does not exist.
-    $Document | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ReportPath -ErrorAction Stop
+    $Document | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $full -ErrorAction Stop
 }
 
 function ConvertTo-PSMutationList {
