@@ -618,7 +618,7 @@ Measured with three workers on a four-core machine, the total time of a run, fro
 
 | run | mutants | try tests first | off | on |
 |---|---|---|---|---|
-| PSMutant 0.10.0, on itself | 2843 | 1793 | 57 min | 34 min |
+| PSMutant 0.11.0, on itself | 3408 | 1969 | 45 min | 36 min |
 | PSComplexity, on itself | 1709 | 1089 | 8:12 | 7:09 |
 
 Every mutant that was killed with it off was killed with it on, and the other way round. The gain is

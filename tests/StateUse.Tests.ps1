@@ -93,6 +93,16 @@ Describe 'who reads it, outside a function' {
     }
 }
 
+Describe 'Get-PSMutationDecidingAst' {
+    It 'gives only what decides who runs a piece of code, from the inside out' {
+        # Everything else around it would be looked at for every variable of every file.
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput('function F { if (1) { Mock X { $y } } }', [ref]$null, [ref]$null)
+        $variable = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)
+        @(Get-PSMutationDecidingAst -Ast $variable | ForEach-Object { $_.GetType().Name }) -join ',' |
+            Should-Be 'ScriptBlockExpressionAst,CommandAst,FunctionDefinitionAst'
+    }
+}
+
 Describe 'Get-PSMutationStateUse' {
     BeforeAll {
         function script:F { param([object[]]$Read, [string[]]$Global = @()) [pscustomobject]@{ Read = $Read; Global = $Global } }
