@@ -401,8 +401,7 @@ function Get-PSMutationSurvivorBaselineFault {
     $unseen = @(Get-PSMutationEquivalentKeyList -Rows $Unexamined)
     $seen.UnionWith([string[]]@(ConvertTo-PSMutationMatchKey -Key $unseen))
     $leftOut = Get-PSMutationLeftOutReason -Exclusion $Exclusion -Results $Results
-    $caught = [string[]]@(ConvertTo-PSMutationMatchKey -Key @(
-            Get-PSMutationEquivalentKeyList -Rows @($Results | Where-Object { $_.Status -in 'Killed', 'TimedOut' })))
+    $caught = @(Get-PSMutationCaughtKey -Results $Results)
     $declared = Get-PSMutationDeclaredEquivalent -Equivalents $Equivalents
     foreach ($key in $accepted) {
         # No split LIMIT: taking element [0] makes the limit inert, so a literal there is a
@@ -436,6 +435,15 @@ function Get-PSMutationSurvivorBaselineFault {
         }
     }
     return $faults.ToArray()
+}
+
+function Get-PSMutationCaughtKey {
+    # The match keys of the mutants the tests caught in this run. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results)
+    $caught = @($Results | Where-Object { $_.Status -in 'Killed', 'TimedOut' })
+    ConvertTo-PSMutationMatchKey -Key @(Get-PSMutationEquivalentKeyList -Rows $caught)
 }
 
 function Get-PSMutationGoneSurvivorFault {
