@@ -2522,6 +2522,39 @@ Describe 'last' { It 'runs' { `$null = Get-Last 9 } }
     }
 }
 
+Describe 'a test that fails before it cleans up' {
+    It 'leaves no file or variable for the next mutant, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-left-$([System.Guid]::NewGuid().ToString('N'))"
+        try {
+            foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+            'function Get-A { return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
+            'function Get-B($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 }' | Set-Content -LiteralPath "$proj/src/b.ps1"
+            @'
+BeforeAll { . "$PSScriptRoot/../src/a.ps1" }
+Describe 'a' { It 'counts' {
+    'x' > "$PSScriptRoot/left.txt"; [Environment]::SetEnvironmentVariable('PSMutE2ELeft', '1'); $global:PSMutE2ELeft = 1
+    Get-A | Should -Be 2
+    Remove-Item "$PSScriptRoot/left.txt"; [Environment]::SetEnvironmentVariable('PSMutE2ELeft', [NullString]::Value); Remove-Variable PSMutE2ELeft -Scope Global
+} }
+'@ | Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            @'
+BeforeAll { . "$PSScriptRoot/../src/b.ps1" }
+Describe 'b' {
+    It 'finds no file' { $null = Get-B 3; "$PSScriptRoot/left.txt" | Should -Not -Exist }
+    It 'finds no environment variable' { [Environment]::GetEnvironmentVariable('PSMutE2ELeft') | Should -BeNullOrEmpty }
+    It 'finds no global variable' { Test-Path variable:global:PSMutE2ELeft | Should -BeFalse }
+}
+'@ | Set-Content -LiteralPath "$proj/tests/b.Tests.ps1"
+            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
+                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '1 killed, 3 survived'
+        }
+        finally { Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore }
+    }
+}
+
 Describe 'a test that leaves a link in place of a folder of the sandbox' {
     # Everything behind the link is the user's own. The mutant makes the test fail before it takes the link
     # away, and what PSMutant then puts back or removes must stay inside the sandbox.

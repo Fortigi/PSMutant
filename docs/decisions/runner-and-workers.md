@@ -500,7 +500,11 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **Not after a run that loaded a module.** A module sets its variables once, while it loads. Removed, they do
     not come back, and the tests that need them fail for every later mutant. Modules from the sandbox do not
     count, because they are loaded again for every run. Nor do modules whose file is gone when the run ends,
-    such as one a test makes in `TestDrive`: each run loads a new one, so nothing would ever be put back.
+    such as one a test makes in `TestDrive`: each run loads a new one, so nothing would ever be put back. Nor
+    do the modules that come with PowerShell: any command can load one, and they set no variables.
+  - **A killed run that is the first to load a module still leaves its variables.** Replacing the worker then
+    was considered. A new worker has loaded nothing, so in a project whose module sets a variable the next
+    killed mutant would replace it again, and the run would take a new process for nearly every mutant.
   - **What is left** is everything else: files outside the sandbox, ports, global functions, static properties,
     what a test changes INSIDE a global hashtable or list, and what the first run that loads a module leaves
     in variables.

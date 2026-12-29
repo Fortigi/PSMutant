@@ -607,6 +607,8 @@ Describe 'a link that a test left in place of a folder or file of the sandbox' {
     It 'leaves everything alone behind a link in place of the sandbox itself' {
         Remove-Item -LiteralPath $script:lBox -Recurse
         New-Item -ItemType $script:folderLink -Path $script:lBox -Target $script:outside | Out-Null
+        # Also when the folder behind it would pass for the sandbox.
+        { Get-PSMutationFolderState -Root $script:lBox } | Should-Throw -ExceptionMessage "$($script:lBox) is not there, or a link stands in for it."
         Restore-PSMutationSandbox -SandboxRoot $script:lBox -Spare $script:lSpare | Should-BeFalse
         Remove-PSMutationSandbox -SandboxRoot $script:lBox
         OutsideText | Should-Be $script:before

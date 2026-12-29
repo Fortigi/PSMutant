@@ -801,15 +801,22 @@ function Invoke-PSMutationChild {
     function Get-WorkerState {
         $globals = @{}
         foreach ($v in Get-Variable -Scope Global) { $globals[$v.Name] = $v.Value }
-        [pscustomobject]@{ Env = [System.Environment]::GetEnvironmentVariables(); Globals = $globals; Modules = @((Get-Module).Path) }
+        [pscustomobject]@{
+            Env = [System.Environment]::GetEnvironmentVariables(); Globals = $globals; Modules = @((Get-Module).Path)
+            Folder = [System.Environment]::CurrentDirectory
+        }
     }
     function Restore-WorkerState($Was, $Own) {
+        # The one .NET uses, which is not $PWD: a test that fails can leave it on a folder that is gone.
+        [System.Environment]::CurrentDirectory = $Was.Folder
         $now = Get-WorkerState
         # A module that this run loaded stays loaded, and what it set while loading belongs to it. Taken
         # away, it is not set again, and the tests that need it fail for every later mutant. A module of
-        # the sandbox, or one whose file a test made and removed, is loaded again by every run.
+        # the sandbox, or one whose file a test made and removed, is loaded again by every run. PowerShell's
+        # own are loaded by the first use of a command, and set nothing.
+        $shipped = [WildcardPattern]::Escape($PSHOME) + '*'
         foreach ($m in $now.Modules) {
-            if ($m -notlike $Own -and $m -notin $Was.Modules -and [System.IO.File]::Exists($m)) { return }
+            if ($m -notlike $Own -and $m -notlike $shipped -and $m -notin $Was.Modules -and [System.IO.File]::Exists($m)) { return }
         }
         foreach ($n in @($now.Env.Keys) + @($Was.Env.Keys)) {
             # Only what differs: before .NET 9, setting an empty value removes the variable.

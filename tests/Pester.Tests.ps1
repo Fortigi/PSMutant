@@ -595,8 +595,11 @@ Describe 'fixture' {
         '' | Set-Content -LiteralPath "$dir/box/$($tag)Own.psm1"
         $again = "Import-Module '$dir/box/$($tag)Own.psm1' -Global; '' > '$dir/$($tag)Gone.psm1'; Import-Module '$dir/$($tag)Gone.psm1' -Global; Remove-Item '$dir/$($tag)Gone.psm1'"
         $body = "$again; `$global:$($tag)New = 1; `$global:$($tag)Old = 'changed'; Remove-Variable $($tag)Gone -Scope Global; " +
-            "[Environment]::SetEnvironmentVariable('$($tag)New', '1'); [Environment]::SetEnvironmentVariable('$($tag)Old', 'BEFORE')"
+            "[Environment]::SetEnvironmentVariable('$($tag)New', '1'); [Environment]::SetEnvironmentVariable('$($tag)Old', 'BEFORE'); " +
+            "[Environment]::CurrentDirectory = '$dir'"
         "Describe 'd' { It 'leaves' { $body; 1 | Should-Be 2 } }" | Set-Content -LiteralPath "$dir/leaves.Tests.ps1"
+        # One that comes with PowerShell, which any command can load.
+        "Describe 'd' { It 'leaves' { $body; Import-Module Microsoft.PowerShell.Archive -Global; 1 | Should-Be 2 } }" | Set-Content -LiteralPath "$dir/shipped.Tests.ps1"
         "Describe 'd' { It 'loads' { Import-Module '$dir/$tag.psm1' -Global; `$global:$($tag)Old = 'changed' } }" | Set-Content -LiteralPath "$dir/loads.Tests.ps1"
         $shell = [powershell]::Create()
         try {
@@ -609,15 +612,17 @@ Describe 'fixture' {
                 Set-Variable 'q' 'q' -Scope Global
                 [Environment]::SetEnvironmentVariable("$($Tag)Old", 'before')
                 $run = [scriptblock]::Create($Child)
+                $folder = [Environment]::CurrentDirectory
                 $show = {
                     foreach ($n in 'New', 'Old', 'Gone', 'Loaded') { "$n=$(Get-Variable "$Tag$n" -Scope Global -ValueOnly -ErrorAction Ignore)" }
                     foreach ($n in 'New', 'Old') { "env$n=$([Environment]::GetEnvironmentVariable("$Tag$n"))" }
                     (Get-Variable "$($Tag)Old" -Scope Global).Description
                     # Not taken for $?, whose name is a pattern that fits it.
                     Get-Variable 'q' -Scope Global -ValueOnly
+                    [Environment]::CurrentDirectory -eq $folder
                 }
                 # Once for the modules that PowerShell loads by itself on first use.
-                foreach ($f in 'leaves', 'leaves', 'loads') {
+                foreach ($f in 'leaves', 'leaves', 'shipped', 'loads') {
                     $null = & $run -tests "$Dir/$f.Tests.ps1" -recordAllKillers $true -sandboxRoot "$Dir/box"
                     (& $show) -join ' '
                     Set-Variable "$($Tag)Old", "$($Tag)Gone" 'before' -Scope Global
@@ -632,10 +637,11 @@ Describe 'fixture' {
             "$($shell.Streams.Error)" | Should-Be ''
         }
         finally { $shell.Dispose() }
+        $seen[2] | Should-Be $seen[1]
         # Which case it has counts too.
-        $seen[1] | Should-BeString -CaseSensitive 'New= Old=before Gone=before Loaded= envNew= envOld=before kept q'
+        $seen[1] | Should-BeString -CaseSensitive 'New= Old=before Gone=before Loaded= envNew= envOld=before kept q True'
         # What a module sets while it loads is not set again, so it stays.
-        $seen[2] | Should-Be 'New= Old=changed Gone=before Loaded=1 envNew= envOld=before kept q'
+        $seen[3] | Should-Be 'New= Old=changed Gone=before Loaded=1 envNew= envOld=before kept q True'
     }
 
     It 'says whether the run ended with another Pester than it began with' {
