@@ -991,7 +991,7 @@ $h.Dispose()
         $rows = Invoke-PSMutationLoop -TimeoutRule ([pscustomobject]@{ Factor = 4; Floor = 15 }) -Sink ([System.Collections.Generic.List[object]]::new()) `
             -Candidates $cands -TestsByFile @{} -AllTests @((Join-Path $script:crashPrimary 'a.Tests.ps1')) -TimeoutSeconds 60 `
             -SandboxRoot $script:crashPrimary -WorkerSandbox @($script:crashSecond) -Quiet
-        # Joined, because Should-BeCollection does not compare the order.
+        # Joined, because the order is part of the claim.
         @($rows | ForEach-Object { $_.Status }) -join ',' | Should-Be 'Survived,Killed,Survived,Survived'
         foreach ($r in $script:crashPrimary, $script:crashSecond) {
             Get-Content -Raw -LiteralPath (Join-Path $r 'src/a.ps1') | Should-Be 'function F { 1 }'

@@ -421,7 +421,7 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         $versions = @((Get-PSMutantPinValue -Line $script:pinLines -Name 'PESTER_COMPAT_VERSIONS') -split ' ' |
                 Where-Object { $_ })
         $minors = @($versions | ForEach-Object { $v = [version]$_; "$($v.Major).$($v.Minor)" })
-        foreach ($m in '5.2', '5.3', '5.4', '5.5', '5.6', '5.7', '5.8', '5.9', '6.0', '6.1', '6.2') {
+        foreach ($m in '5.2', '5.3', '5.4', '5.5', '5.6', '5.7', '5.8', '5.9', '6.0', '6.1', '6.2', '6.3') {
             $minors | Should-ContainCollection $m -Because "no leg covers Pester $m"
         }
     }
@@ -507,7 +507,7 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         $floor = [version]$manifest.PowerShellVersion
         $minors | Should-ContainCollection "$($floor.Major).$($floor.Minor)" `
             -Because 'the declared floor must be one of the versions actually run'
-        foreach ($m in '7.0', '7.1', '7.2', '7.3', '7.4', '7.5') {
+        foreach ($m in '7.0', '7.1', '7.2', '7.3', '7.4', '7.5', '7.7') {
             $minors | Should-ContainCollection $m -Because "no leg covers PowerShell $m"
         }
     }
