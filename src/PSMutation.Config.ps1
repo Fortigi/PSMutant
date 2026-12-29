@@ -1522,6 +1522,29 @@ function Get-PSMutationMissingSandboxPath {
         "'sandboxSubtrees', or point -SourceRoot at the directory that contains them all.")
 }
 
+function Assert-PSMutationVisibleTest {
+    # Refuse test files that are named themselves and are hidden. Pester runs a hidden file as part of its
+    # folder and refuses to open it by its own path; its error names no config key.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param(
+        # Sandbox paths, as the plan holds them. A copy keeps the hidden mark.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Tests,
+        [Parameter(Mandatory)] [string]$SandboxRoot
+    )
+    $hidden = @(foreach ($t in $Tests) {
+            # Not a folder: a hidden one is searched like any other. And nothing for a path that is gone.
+            foreach ($item in Get-Item -LiteralPath $t -Force -ErrorAction Ignore) {
+                if (-not $item.PSIsContainer -and $item.Attributes.HasFlag([System.IO.FileAttributes]::Hidden)) {
+                    ConvertFrom-PSMutationSandboxPath -Path $t -SandboxRoot $SandboxRoot
+                }
+            }
+        })
+    if ($hidden.Count -eq 0) { return }
+    throw ("'tests' names hidden test files: $($hidden -join ', '). Pester does not open a hidden file by its " +
+        'own path. Name the folder it is in instead, or make the file visible.')
+}
+
 function Get-PSMutationDuplicateMutateFault {
     <#
     .SYNOPSIS

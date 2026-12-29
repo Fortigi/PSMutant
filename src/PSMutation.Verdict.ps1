@@ -89,6 +89,11 @@ function Get-PSMutationVerdict {
     # out of the score. The unmutated suite ran tests in this same shell, or the run was refused.
     if ($outcome -eq 'Passed' -and $Run.Ran -eq 0) { return [pscustomobject]@{ Status = 'RuntimeError'; Killers = @() } }
     if ($outcome -eq 'Passed') { return [pscustomobject]@{ Status = 'Survived'; Killers = @() } }
+    # A failure under another Pester than the run began with is not a kill. A mutant that removes every
+    # loaded module takes Pester too, and the newest one installed is then loaded in its place, beside the
+    # assembly of the first: the next `Should` fails whatever it checks. Running it again gives the
+    # same. A pass there stays a survivor, because leaving that out would flatter the score.
+    if ($outcome -eq 'Failed' -and $Run.PesterReplaced) { return [pscustomobject]@{ Status = 'RuntimeError'; Killers = @() } }
     if ($outcome -eq 'TimedOut') { return [pscustomobject]@{ Status = 'TimedOut'; Killers = @() } }
     # 'Crashed' -- the mutant ended the worker PROCESS running its tests (#256): [Environment]::Exit,
     # or a recursion deep enough to overflow the stack -- falls through to Killed, with no killer

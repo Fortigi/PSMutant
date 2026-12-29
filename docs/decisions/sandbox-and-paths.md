@@ -55,6 +55,26 @@ reader still has to find the name first.
   a mutant, passed it the temp folder that a test had named as the sandbox, and everything in temp was
   gone. The tests now use a folder of their own, and the removal refuses any other name.
 
+- **A sandbox counts as abandoned when its process is gone, or started more than a day after the folder was
+  last written** (#417). The day was 2 seconds. Windows set its clock back 37 seconds during busy runs, and one
+  run then deleted the files of another that was still going. Writing the owner's start time in the name
+  was considered: .NET works that time out from the clock on Linux, so there it moves with the clock too,
+  and each system would need a way of its own. A day too much costs disk space, and only until the process
+  that now has the id ends.
+
+- **Links go before the folder they are in, one by one** (#419). `Remove-Item -Recurse -Force` clears the
+  read-only, hidden and system marks of each file it deletes. For a link those are the marks of the user's own
+  file. Measured on Linux: a file with mode 464 became 664 behind a hard link, and 444 became 644 behind
+  a symbolic one. Windows deletes no read-only file at all, so there the mark is cleared, the file is opened
+  to be deleted when it is closed, and the mark is put back before that. A link that cannot be removed
+  leaves the folder where it is.
+
+- **A copy is made writable** (#420), or a project with read-only source files cannot be mutated on Windows.
+  It stays hidden when the original is: Pester treats a hidden test file differently.
+
+- **A sandbox that cannot be removed is tried again by the next run in the same process** (#411). The sweep
+  leaves it alone, because its owner is alive, and only the process itself knows that it is done with it.
+
 - **Every path in a config is mapped into the sandbox, and the mapper checks where the path
   landed.** Not whether it contains `..` -- `src/../src/a.ps1` is `src/a.ps1` and was never
   ambiguous -- but whether the mapped result is still inside. The caller writes to whatever the

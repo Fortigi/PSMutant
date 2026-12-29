@@ -149,6 +149,7 @@ function Get-PSMutationRunContext {
     # naming a path the sandbox never received is wrong whether or not anything runs.
     $missing = Get-PSMutationMissingSandboxPath -Paths (@($t.Mutate) + @($t.AllTests)) -Subtrees $Subtrees
     if ($missing) { throw $missing }
+    Assert-PSMutationVisibleTest -Tests $t.AllTests -SandboxRoot $SandboxRoot
 
     $coveredOnly = Get-PSMutationCoveredLinesOnly -Cfg $Cfg
     $baselineNeeded = Test-PSMutationBaselineNeeded -ListOnly $ListOnly.IsPresent -CoveredLinesOnly $coveredOnly

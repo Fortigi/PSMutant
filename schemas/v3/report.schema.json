@@ -136,7 +136,7 @@
     "runtimeErrors": {
       "type": "integer",
       "minimum": 0,
-      "description": "Full runs only. Mutants whose covering run ended without a verdict -- the mutated code stopped the runspace itself, for example by reaching `exit`. EXCLUDED from total and from the score, and listed in mutants, because neither a kill nor a survival was observed."
+      "description": "Full runs only. Mutants whose covering run ended without a verdict -- the mutated code stopped the runspace itself, for example by reaching `exit`, or removed the Pester its tests ran under and a failure came from another version. EXCLUDED from total and from the score, and listed in mutants, because neither a kill nor a survival was observed."
     },
     "declaredEquivalent": {
       "type": "integer",

@@ -607,6 +607,14 @@ Describe 'Invoke-PSMutation' {
             Should-Throw -ExceptionMessage '*Baseline suite is not green*'
     }
 
+    It 'refuses a hidden test file that is named itself, BEFORE running the baseline' {
+        Mock Assert-PSMutationVisibleTest { throw "hidden: $($Tests -join ',')" }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{} } }
+        { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } |
+            Should-Throw -ExceptionMessage 'hidden: *a.Tests.ps1'
+        Should-NotInvoke Invoke-PSMutationBaseline
+    }
+
     It 'refuses a config path that never reached the sandbox, BEFORE running the baseline' {
         # An empty sandbox: the subtrees copied nothing the config points at, which is what a
         # consumer-shaped layout does when sandboxSubtrees still names this module's own.
