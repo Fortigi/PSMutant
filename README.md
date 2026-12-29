@@ -950,7 +950,7 @@ Every one of these runs in the CI `test` job and blocks the merge on failure:
 - **Self-mutation** — PSMutant mutation-tests itself; the score must stay above the
   `thresholds.break` floor in `psmutant.self.config.json`.
 - **Compatibility** — a real mutation run under every supported Pester and every supported
-  PowerShell.
+  PowerShell, and the tests of the module on each of those PowerShell versions.
 
 The two Fortigi modules dogfood each other: PSMutant gates its complexity with PSComplexity,
 and PSComplexity gates its test quality with PSMutant. Separately, `code-scanning.yml`

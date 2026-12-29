@@ -271,6 +271,8 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
   in a sandboxed folder reuses nothing. Skip with `if:` in the job, never with `paths:`.
 - The order gate runs the suite reversed **and** compares the environment before and after.
 - Failure messages name environment variables, never their values.
+- `src/` and the tests of the module must work on PowerShell 7.0 and later: use the form that means the same on
+  all, never a branch on the version. A test may not be skipped on an older one.
 - A compatibility leg is the newest patch of its minor. An exemption carries a reason that is checked.
 - GitHub release lists are paged, `@(Invoke-RestMethod ...)` nests, and `Find-Module` versions are
   strings.

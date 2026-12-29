@@ -292,6 +292,73 @@ Describe 'Get-PSMutantPesterLegFault' {
     }
 }
 
+Describe 'Get-PSMutantHostSuitePlan' {
+    It 'runs a file on every version, a long one on the oldest and newest, first, and a tool test nowhere' {
+        # 7.10 is newer than 7.9, which a comparison as text gets wrong.
+        $plan = Get-PSMutantHostSuitePlan -Version '7.10.1', '7.0.13', '7.9.2' -File 'a', 'long', 'tool', 'b' -ToolFile 'tool' -OuterFile 'long'
+        @($plan | ForEach-Object { "$($_.File) $($_.Version)" }) | Should-BeCollection @(
+            'long 7.0.13', 'long 7.10.1', 'a 7.0.13', 'a 7.9.2', 'a 7.10.1', 'b 7.0.13', 'b 7.9.2', 'b 7.10.1')
+    }
+
+    It 'runs a long file once when there is one version' {
+        @(Get-PSMutantHostSuitePlan -Version '7.0.13' -File 'long' -OuterFile 'long').Count | Should-Be 1
+    }
+
+    It 'names only files that exist' {
+        # A renamed file would run where it was meant not to, and its old name would say nothing.
+        foreach ($f in $script:PSMutantToolTestFile + $script:PSMutantOuterVersionTestFile) {
+            Should-BeTrue -Actual (Test-Path -LiteralPath (Join-Path $PSScriptRoot $f)) -Because $f
+        }
+    }
+
+    It 'leaves out no suite that covers a source file' {
+        $config = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'psmutant.self.config.json') -Raw | ConvertFrom-Json
+        $covering = @($config.tests.PSObject.Properties.Value | ForEach-Object { $_ } | Split-Path -Leaf | Select-Object -Unique)
+        $plan = Get-PSMutantHostSuitePlan -Version '7.0.13', '7.1.7', '7.7.1' -File $covering
+        $covering.Count | Should-BeGreaterThan 0
+        @($plan).Count | Should-Be (3 * $covering.Count)
+    }
+}
+
+Describe 'Get-PSMutantHostSuiteFault' {
+    BeforeAll {
+        function LegFault {
+            param([int]$Code = 0, $Output = @('STARTED 7.0.13'), $Found = @("a.ps1`tone", "a.ps1`ttwo", "b.ps1`tthree"), $Passed = @("a.ps1`tone", "a.ps1`ttwo"))
+            Get-PSMutantHostSuiteFault -Version '7.0.13' -File 'a.ps1' -ExitCode $Code -Output $Output -Found $Found -Passed $Passed
+        }
+    }
+
+    It 'passes when every test this host finds in the file passed there' {
+        LegFault | Should-BeNull
+    }
+
+    It 'says why nothing was proven: <Say>' -ForEach @(
+        @{ Case = @{ Output = @('No usable version of libssl was found'); Code = 134 }; Say = '*never started (exit code 134)*' }
+        @{ Case = @{ Output = $null }; Say = '*never started (exit code 0)*' }
+        @{ Case = @{ Output = @('STARTED 7.0.1') }; Say = '*another version ran (STARTED 7.0.1)*' }
+        @{ Case = @{ Code = 2 }; Say = '*Pester did not load there*' }
+        @{ Case = @{ Found = @("b.ps1`tthree") }; Say = '*this host found no test in it*' }
+        @{ Case = @{ Passed = $null }; Say = '*stopped before their end*' }
+    ) {
+        LegFault @Case | Should-BeLikeString "PowerShell 7.0.13, a.ps1: $Say"
+    }
+
+    It 'blames a test for any other exit code: <Code>' -ForEach @{ Code = 1 }, @{ Code = 134 } {
+        LegFault -Code $Code | Should-BeLikeString '*a test fails there, named above*'
+    }
+
+    It 'names a test that did not run there, and only that one' {
+        LegFault -Passed "a.ps1`tone" | Should-Be 'PowerShell 7.0.13, a.ps1: 1 test(s) that run on this host were skipped or not found there: two.'
+        # A run without any passed test comes to its end too, with an empty list.
+        LegFault -Passed @() | Should-BeLikeString '*2 test(s)*'
+    }
+
+    It 'counts the cases of a test, and tells names apart by case' {
+        LegFault -Found "a.ps1`tone", "a.ps1`tone" -Passed "a.ps1`tone" | Should-BeLikeString '*: one.'
+        LegFault -Found "a.ps1`tone", "a.ps1`tONE" -Passed "a.ps1`tone", "a.ps1`tone" | Should-BeLikeString '*: ONE.'
+    }
+}
+
 Describe 'Get-PSMutantYamlText' {
     It 'reads <Text> as <Value>' -ForEach @(
         @{ Text = ' Unit tests '; Value = 'Unit tests' }
@@ -851,9 +918,13 @@ Describe 'Get-PSMutantGatePlan' {
         $p = Plan @('tests/GateDecisions.Tests.ps1', 'tools/Test-PSMutantPackage.ps1')
         Should-BeFalse -Actual $p.SelfMutation
         Should-BeFalse -Actual $p.Compatibility
-        $p = Plan @('tests/Runner.Tests.ps1')
-        Should-BeTrue -Actual $p.SelfMutation
-        Should-BeFalse -Actual $p.Compatibility
+    }
+
+    It 'runs compatibility for a test the other PowerShell versions run, also one that covers nothing' {
+        Should-BeTrue -Actual (Plan @('tests/Runner.Tests.ps1')).Compatibility
+        $p = Plan @('tests/EndToEnd.Tests.ps1')
+        Should-BeTrue -Actual $p.Compatibility
+        Should-BeFalse -Actual $p.SelfMutation
     }
 
     It 'runs compatibility, and only it, for the scripts the compatibility legs execute' {
@@ -1155,11 +1226,12 @@ Describe 'Get-PSMutantMissingCheckFault' {
     }
 
     It 'catches a plan step whose id is <Case>' -ForEach @{ Case = 'renamed'; To = @('        id: gateplan') }, @{ Case = 'removed'; To = @() } {
-        # Two jobs read it, the second through an alias of the same step.
+        # Three jobs read it, two of them through an alias of the same step.
         $f = @(MissingFault -Find '        id: plan' -Replace $To)
-        $f.Count | Should-Be 2
+        $f.Count | Should-Be 3
         $f[0] | Should-BeLikeString "The job 'gates' reads steps.plan, but no step before that has 'id: plan'*"
-        $f[1] | Should-BeLikeString "The job 'mutation' reads steps.plan, but no step before that has 'id: plan'*"
+        $f[1] | Should-BeLikeString "The job 'powershell' reads steps.plan, but no step before that has 'id: plan'*"
+        $f[2] | Should-BeLikeString "The job 'mutation' reads steps.plan, but no step before that has 'id: plan'*"
     }
 
     It 'accepts the id written as <_>' -ForEach '        id: "plan"', "        id: 'plan' # read below" {
@@ -1213,11 +1285,13 @@ Describe 'Get-PSMutantMissingCheckFault' {
         $f[0].StartsWith("The job '$Job' has no step '$Step'. If it was renamed or removed on purpose, change PSMutantJobStep") | Should-BeTrue -Because $f[0]
     }
 
-    It 'catches the plan taken out of the mutation job, although gates still has it' {
+    It 'catches the plan taken out of the jobs that have an alias of it, although gates still has it' {
         $f = @(MissingFault -Find '      - *plan')
-        $f.Count | Should-Be 2
-        $f[0].StartsWith("The job 'mutation' has no step '*plan'.") | Should-BeTrue -Because $f[0]
-        $f[1] | Should-BeLikeString "The job 'mutation' reads steps.plan*"
+        $f.Count | Should-Be 4
+        foreach ($job in 'mutation', 'powershell') {
+            @($f | Where-Object { $_.StartsWith("The job '$job' has no step '*plan'.") }).Count | Should-Be 1
+            @($f | Where-Object { $_.StartsWith("The job '$job' reads steps.plan") }).Count | Should-Be 1
+        }
     }
 
     It 'accepts a listed step whose name is in quotes, with a comment' {
@@ -1372,7 +1446,7 @@ Describe 'Test-PSMutantJobResult.ps1' {
         try {
             foreach ($e in @(
                     @{ At = '  gates:'; Add = '  gates:', '    continue-on-error: true'; Say = "*'gates' has continue-on-error*" }
-                    @{ At = '    needs: [gates, suite, mutation]'; Add = @('    needs: [mutation]'); Say = "*does not wait for the job 'gates'*" }
+                    @{ At = '    needs: [gates, suite, powershell, mutation]'; Add = @('    needs: [mutation]'); Say = "*does not wait for the job 'gates'*" }
                     @{ At = "        if: steps.plan.outputs.selfmutation != 'false'"; Add = @('        if: false'); Say = "*has the condition 'false'*" }
                     @{ At = '        id: plan'; Add = @(); Say = '*reads steps.plan*' })) {
                 @(foreach ($l in $lines) { if ($l -eq $e.At) { $e.Add } else { $l } }) | Set-Content -LiteralPath $file
