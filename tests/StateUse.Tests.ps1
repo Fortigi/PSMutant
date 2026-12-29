@@ -86,8 +86,10 @@ Describe 'who reads it, outside a function' {
     }
 
     It 'lists the names spelled as global, and no others' {
-        $null = Reads '$global:One = 1; $two; function F { $global:Three }'
+        $null = Reads '$global:One = 1; $two; function F { $global:Three; $global:PSMutantRecorder.Point; $psmutantRun }'
         ($script:file.Global | Sort-Object) -join ',' | Should-Be 'one,three'
+        # The recorder's own, which PSMutant's source names.
+        @($script:file.Read.State) -join ',' | Should-Be 'two,three'
     }
 }
 

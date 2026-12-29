@@ -12,7 +12,7 @@ function Invoke-PSMutationRecorder {
         in a run of its own, with what every test found and ran.
     .DESCRIPTION
         Its TEXT is what runs there, as Invoke-PSMutationChild's is, so it calls nothing of this
-        module. Its variables and functions carry a prefix of their own, because a test sees them.
+        module. Its variables and functions start with psmutant, because a test sees them.
 
         Lines are counted by breakpoints that stay for the whole job, read at the start and the end of
         each test. What runs between two tests is setup, counted apart.
@@ -28,17 +28,17 @@ function Invoke-PSMutationRecorder {
     [CmdletBinding()]
     param(
         # This worker's sandbox, and the files in it, relative to it with forward slashes.
-        [string]$psmRoot, [string[]]$psmTests, [string[]]$psmSource,
+        [string]$psmutantRoot, [string[]]$psmutantTests, [string[]]$psmutantSource,
         # The commands to count, from an earlier job; empty finds them.
-        [object[]]$psmCommand = @(),
+        [object[]]$psmutantCommand = @(),
         # The tests to run alone, by the path a filter matches; empty runs the files whole.
-        [string[]]$psmAlone = @(),
+        [string[]]$psmutantAlone = @(),
         # From Get-PSMutationStateUse: the state to read, the $global: names among it, and the functions.
-        [string[]]$psmWatch = @(), [string[]]$psmGlobal = @(), [string[]]$psmFunction = @()
+        [string[]]$psmutantWatch = @(), [string[]]$psmutantGlobal = @(), [string[]]$psmutantFunction = @()
     )
     function Get-PSMutantRecorderConfig($Filter) {
         $c = New-PesterConfiguration
-        $c.Run.Path = [string[]]@(foreach ($t in $psmTests) { [WildcardPattern]::Escape("$psmRoot/$t") })
+        $c.Run.Path = [string[]]@(foreach ($t in $psmutantTests) { [WildcardPattern]::Escape("$psmutantRoot/$t") })
         $c.Run.PassThru = $true
         $c.Output.Verbosity = 'None'
         foreach ($ciFormat in $c.Output.PSObject.Properties['CIFormat']) { $ciFormat.Value = 'None' }
@@ -50,13 +50,13 @@ function Invoke-PSMutationRecorder {
         # call that line covered. No test has the name, so this runs none.
         $c = Get-PSMutantRecorderConfig -Filter "psmutant $([guid]::NewGuid())"
         $c.CodeCoverage.Enabled = $true
-        $c.CodeCoverage.Path = [string[]]@(foreach ($s in $psmSource) { [WildcardPattern]::Escape("$psmRoot/$s") })
-        $c.CodeCoverage.OutputPath = "$psmRoot/coverage.xml"
+        $c.CodeCoverage.Path = [string[]]@(foreach ($s in $psmutantSource) { [WildcardPattern]::Escape("$psmutantRoot/$s") })
+        $c.CodeCoverage.OutputPath = "$psmutantRoot/coverage.xml"
         foreach ($k in (Invoke-Pester -Configuration $c).CodeCoverage.CommandsMissed) {
-            [pscustomobject]@{ File = [System.IO.Path]::GetRelativePath($psmRoot, $k.File).Replace('\', '/')
+            [pscustomobject]@{ File = [System.IO.Path]::GetRelativePath($psmutantRoot, $k.File).Replace('\', '/')
                 StartLine = $k.StartLine; StartColumn = $k.StartColumn; EndLine = $k.EndLine }
         }
-        Remove-Item -LiteralPath "$psmRoot/coverage.xml" -ErrorAction Ignore
+        Remove-Item -LiteralPath "$psmutantRoot/coverage.xml" -ErrorAction Ignore
     }
     function Get-PSMutantRecorderWritten([string]$Path) {
         # A path as it stands in serialized text, where some characters are written another way: a
@@ -83,28 +83,28 @@ function Invoke-PSMutationRecorder {
     }
     function Get-PSMutantRecorderState {
         # What a test finds: every watched name with a value, the files of the sandbox, and the location.
-        # Every name in here has the prefix: a watched name is looked up from here, and a test's own $m
-        # would be hidden by another $m. -psmBefore gives the variables an earlier call found, so that a
+        # Every name in here starts with psmutant: a watched name is looked up from here, and a test's own $m
+        # would be hidden by another $m. -psmutantBefore gives the variables an earlier call found, so that a
         # test's own locals do not hide them.
-        param([hashtable]$psmBefore = @{})
-        $psmX = $global:PSMutantRecorder
-        $psmX.Written = @($psmX.Root, $ExecutionContext.SessionState.PSVariable.GetValue('TestDrive', $psmX.Root) | ForEach-Object { Get-PSMutantRecorderWritten $_ })
-        $psmModules = @(foreach ($psmM in Get-Module) { if ($psmM.Path -and $psmM.Path.StartsWith($psmX.Own, [System.StringComparison]::OrdinalIgnoreCase)) { $psmM } })
-        $psmState = @{}
-        $psmFound = @{}
-        foreach ($psmName in $psmX.Watch) {
-            if ($psmName.StartsWith('env:')) { $psmState[$psmName] = [string][System.Environment]::GetEnvironmentVariable($psmName.Substring(4)); continue }
-            $psmVariables = @(
-                $psmBefore.Count ? ($psmBefore[$psmName] ?? $ExecutionContext.SessionState.PSVariable.Get("script:$psmName")) : $ExecutionContext.SessionState.PSVariable.Get($psmName)
-                foreach ($psmM in $psmModules) { $psmM.SessionState.PSVariable.Get($psmName) }
+        param([hashtable]$psmutantBefore = @{})
+        $psmutantX = $global:PSMutantRecorder
+        $psmutantX.Written = @($psmutantX.Root, $ExecutionContext.SessionState.PSVariable.GetValue('TestDrive', $psmutantX.Root) | ForEach-Object { Get-PSMutantRecorderWritten $_ })
+        $psmutantModules = @(foreach ($psmutantM in Get-Module) { if ($psmutantM.Path -and $psmutantM.Path.StartsWith($psmutantX.Own, [System.StringComparison]::OrdinalIgnoreCase)) { $psmutantM } })
+        $psmutantState = @{}
+        $psmutantFound = @{}
+        foreach ($psmutantName in $psmutantX.Watch) {
+            if ($psmutantName.StartsWith('env:')) { $psmutantState[$psmutantName] = [string][System.Environment]::GetEnvironmentVariable($psmutantName.Substring(4)); continue }
+            $psmutantVariables = @(
+                $psmutantBefore.Count ? ($psmutantBefore[$psmutantName] ?? $ExecutionContext.SessionState.PSVariable.Get("script:$psmutantName")) : $ExecutionContext.SessionState.PSVariable.Get($psmutantName)
+                foreach ($psmutantM in $psmutantModules) { $psmutantM.SessionState.PSVariable.Get($psmutantName) }
             ).Where({ $_ })
-            if ($psmVariables.Count -eq 0) { continue }
-            $psmFound[$psmName] = $psmVariables[0]
-            $psmState[$psmName] = Get-PSMutantRecorderPrint -Value @(foreach ($psmV in $psmVariables) { , $psmV.Value })
+            if ($psmutantVariables.Count -eq 0) { continue }
+            $psmutantFound[$psmutantName] = $psmutantVariables[0]
+            $psmutantState[$psmutantName] = Get-PSMutantRecorderPrint -Value @(foreach ($psmutantV in $psmutantVariables) { , $psmutantV.Value })
         }
-        $psmState['<files>'] = Get-PSMutantRecorderPrint -Value @(foreach ($psmF in Get-PSMutantRecorderFile) { "$($psmF.FullName) $($psmF.Length)" })
-        $psmState['<location>'] = Get-PSMutantRecorderPrint -Value "$PWD"
-        return @{ State = $psmState; Found = $psmFound }
+        $psmutantState['<files>'] = Get-PSMutantRecorderPrint -Value @(foreach ($psmutantF in Get-PSMutantRecorderFile) { "$($psmutantF.FullName) $($psmutantF.Length)" })
+        $psmutantState['<location>'] = Get-PSMutantRecorderPrint -Value "$PWD"
+        return @{ State = $psmutantState; Found = $psmutantFound }
     }
     function Get-PSMutantRecorderHit {
         # What ran since the last call: index -> times.
@@ -129,54 +129,54 @@ function Invoke-PSMutationRecorder {
         }
         return $left
     }
-    if ($psmCommand.Count -eq 0) { $psmCommand = @(Get-PSMutantRecorderCommand) }
-    $psmOwn = $psmRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if ($psmutantCommand.Count -eq 0) { $psmutantCommand = @(Get-PSMutantRecorderCommand) }
+    $psmutantOwn = $psmutantRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
     $global:PSMutantRecorder = @{
-        Root = $psmRoot; Own = $psmOwn; Written = @(Get-PSMutantRecorderWritten $psmRoot); Watch = $psmWatch; Global = $psmGlobal
+        Root = $psmutantRoot; Own = $psmutantOwn; Written = @(Get-PSMutantRecorderWritten $psmutantRoot); Watch = $psmutantWatch; Global = $psmutantGlobal
         Hash = [System.Security.Cryptography.SHA256]::Create()
         Point = @(
-            foreach ($psmC in $psmCommand) { Set-PSBreakpoint -Script ([WildcardPattern]::Escape("$psmRoot/$($psmC.File)")) -Line $psmC.StartLine -Column $psmC.StartColumn -Action {} }
-            foreach ($psmF in $psmFunction) { Set-PSBreakpoint -Command ([WildcardPattern]::Escape($psmF)) -Action {} }
+            foreach ($psmutantC in $psmutantCommand) { Set-PSBreakpoint -Script ([WildcardPattern]::Escape("$psmutantRoot/$($psmutantC.File)")) -Line $psmutantC.StartLine -Column $psmutantC.StartColumn -Action {} }
+            foreach ($psmutantF in $psmutantFunction) { Set-PSBreakpoint -Command ([WildcardPattern]::Escape($psmutantF)) -Action {} }
         )
         Enter = {
-            param($psmKey)
-            $psmX = $global:PSMutantRecorder
-            $psmSetup = Get-PSMutantRecorderHit
-            $psmStart = Get-PSMutantRecorderState
-            $psmX.Found = $psmStart.Found
-            $psmX.Open = [pscustomobject]@{ Key = $psmKey; Setup = $psmSetup; Start = $psmStart.State; Hit = $null; End = $null }
+            param($psmutantKey)
+            $psmutantX = $global:PSMutantRecorder
+            $psmutantSetup = Get-PSMutantRecorderHit
+            $psmutantStart = Get-PSMutantRecorderState
+            $psmutantX.Found = $psmutantStart.Found
+            $psmutantX.Open = [pscustomobject]@{ Key = $psmutantKey; Setup = $psmutantSetup; Start = $psmutantStart.State; Hit = $null; End = $null }
             # Reading the state can run code of a module, which is not the test's.
             $null = Get-PSMutantRecorderHit
         }
         Leave = {
-            $psmX = $global:PSMutantRecorder
-            $psmX.Open.Hit = Get-PSMutantRecorderHit
+            $psmutantX = $global:PSMutantRecorder
+            $psmutantX.Open.Hit = Get-PSMutantRecorderHit
             # A table that holds something, so that a test that found nothing still asks for the script's.
-            $psmX.Open.End = (Get-PSMutantRecorderState -psmBefore ($psmX.Found + @{ '<left>' = '' })).State
-            $psmX.Record.Add($psmX.Open)
+            $psmutantX.Open.End = (Get-PSMutantRecorderState -psmutantBefore ($psmutantX.Found + @{ '<left>' = '' })).State
+            $psmutantX.Record.Add($psmutantX.Open)
             $null = Get-PSMutantRecorderHit
         }
     }
     $global:PSMutantRecorder.Count = [int[]]::new($global:PSMutantRecorder.Point.Count)
     try {
-        $psmRun = foreach ($psmName in ($psmAlone.Count ? $psmAlone : @(''))) {
+        $psmutantRun = foreach ($psmutantName in ($psmutantAlone.Count ? $psmutantAlone : @(''))) {
             # As before each mutant: the next import has to read the file, not a module still loaded.
-            Get-Module | Where-Object { $_.Path -and $_.Path.StartsWith($psmOwn, [System.StringComparison]::OrdinalIgnoreCase) } | Remove-Module -Force
+            Get-Module | Where-Object { $_.Path -and $_.Path.StartsWith($psmutantOwn, [System.StringComparison]::OrdinalIgnoreCase) } | Remove-Module -Force
             $global:PSMutantRecorder.Record = [System.Collections.Generic.List[object]]::new()
             $null = Get-PSMutantRecorderHit
-            $psmBefore = Get-PSMutantRecorderLeftover
-            $psmResult = Invoke-Pester -Configuration (Get-PSMutantRecorderConfig -Filter @($psmName).Where({ $_ }))
-            $psmAfter = Get-PSMutantRecorderLeftover
+            $psmutantBefore = Get-PSMutantRecorderLeftover
+            $psmutantResult = Invoke-Pester -Configuration (Get-PSMutantRecorderConfig -Filter @($psmutantName).Where({ $_ }))
+            $psmutantAfter = Get-PSMutantRecorderLeftover
             [pscustomobject]@{
-                Name = $psmName; Result = [string]$psmResult.Result; Seconds = $psmResult.Duration.TotalSeconds
+                Name = $psmutantName; Result = [string]$psmutantResult.Result; Seconds = $psmutantResult.Duration.TotalSeconds
                 Record = $global:PSMutantRecorder.Record.ToArray(); Tail = Get-PSMutantRecorderHit
-                Test = @(foreach ($t in $psmResult.Tests) {
+                Test = @(foreach ($t in $psmutantResult.Tests) {
                         if ($t.Executed -and -not $t.Skip) {
                             [pscustomobject]@{ Path = $t.Path -join '.'; Seconds = $t.Duration.TotalSeconds
-                                Key = "$([System.IO.Path]::GetRelativePath($psmRoot, $t.ScriptBlock.File).Replace('\', '/')):$($t.StartLine)" }
+                                Key = "$([System.IO.Path]::GetRelativePath($psmutantRoot, $t.ScriptBlock.File).Replace('\', '/')):$($t.StartLine)" }
                         }
                     })
-                Left = @(foreach ($k in @(@($psmBefore.Keys) + @($psmAfter.Keys) | Select-Object -Unique)) { if ($psmBefore[$k] -cne $psmAfter[$k]) { $k } })
+                Left = @(foreach ($k in @(@($psmutantBefore.Keys) + @($psmutantAfter.Keys) | Select-Object -Unique)) { if ($psmutantBefore[$k] -cne $psmutantAfter[$k]) { $k } })
             }
         }
     }
@@ -184,7 +184,7 @@ function Invoke-PSMutationRecorder {
         $global:PSMutantRecorder.Point | Remove-PSBreakpoint
         Remove-Variable -Name PSMutantRecorder -Scope Global
     }
-    return [System.Management.Automation.PSSerializer]::Serialize([pscustomobject]@{ Command = $psmCommand; Run = @($psmRun) }, [int]::MaxValue)
+    return [System.Management.Automation.PSSerializer]::Serialize([pscustomobject]@{ Command = $psmutantCommand; Run = @($psmutantRun) }, [int]::MaxValue)
 }
 
 # Recording a suite costs it whole once, slowed by the breakpoints, and each test that reaches a mutant
@@ -280,7 +280,7 @@ function Start-PSMutationRecorderJob {
     )
     $ps = Get-PSMutationWarmShell -WorkerId $WorkerId -Process
     $ps.Commands.Clear()
-    [void]$ps.AddScript(${function:Invoke-PSMutationRecorder}.ToString()).AddParameter('psmRoot', $Root).AddParameters($Work.Argument)
+    [void]$ps.AddScript(${function:Invoke-PSMutationRecorder}.ToString()).AddParameter('psmutantRoot', $Root).AddParameters($Work.Argument)
     return [pscustomobject]@{
         WorkerId = $WorkerId; Work = $Work; Shell = $ps; Async = $ps.BeginInvoke()
         Clock = [System.Diagnostics.Stopwatch]::StartNew(); TimeoutSeconds = $TimeoutSeconds
@@ -389,9 +389,9 @@ function Get-PSMutationAloneWork {
     foreach ($g in @($Test | Group-Object -Property { $_.File -join "`n" } -CaseSensitive)) {
         for ($i = 0; $i -lt $g.Count; $i += $script:PSMutationAloneBatch) {
             $argument = $Suite.Argument.Clone()
-            $argument.psmTests = [string[]]@($g.Group.File | Select-Object -Unique)
-            $argument.psmCommand = $Command
-            $argument.psmAlone = [string[]]@(foreach ($t in $g.Group | Select-Object -Skip $i -First $script:PSMutationAloneBatch) { $t.Name })
+            $argument.psmutantTests = [string[]]@($g.Group.File | Select-Object -Unique)
+            $argument.psmutantCommand = $Command
+            $argument.psmutantAlone = [string[]]@(foreach ($t in $g.Group | Select-Object -Skip $i -First $script:PSMutationAloneBatch) { $t.Name })
             [pscustomobject]@{ Suite = $Suite; Argument = $argument }
         }
     }
@@ -419,9 +419,9 @@ function Add-PSMutationSuiteUse {
         $s | Add-Member -NotePropertyName Use -NotePropertyValue $use
         $s | Add-Member -NotePropertyName Function -NotePropertyValue $function
         $s | Add-Member -NotePropertyName Argument -NotePropertyValue @{
-            psmTests = [string[]]@(foreach ($f in $s.Tests) { ConvertFrom-PSMutationSandboxPath -Path $f -SandboxRoot $SandboxRoot })
-            psmSource = [string[]]@(foreach ($f in $s.Source) { ConvertFrom-PSMutationSandboxPath -Path $f -SandboxRoot $SandboxRoot })
-            psmWatch = $use.Watch; psmGlobal = $use.Global; psmFunction = $function
+            psmutantTests = [string[]]@(foreach ($f in $s.Tests) { ConvertFrom-PSMutationSandboxPath -Path $f -SandboxRoot $SandboxRoot })
+            psmutantSource = [string[]]@(foreach ($f in $s.Source) { ConvertFrom-PSMutationSandboxPath -Path $f -SandboxRoot $SandboxRoot })
+            psmutantWatch = $use.Watch; psmutantGlobal = $use.Global; psmutantFunction = $function
         }
     }
 }

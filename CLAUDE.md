@@ -144,7 +144,7 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   file, on unmutated source; anything else goes to the whole files. The map is made after the check of every
   worker, in processes of its own that end before the first mutant.
 - `Invoke-PSMutationRecorder` runs among the tests' own variables: every name in it that a test's lookup can
-  meet has the `psm` prefix.
+  meet starts with `psmutant`, and `PSMutation.StateUse.ps1` leaves such names out.
 - A killer list is complete only when `killersComplete` says so; only then may
   `testsWithoutKills` exist.
 - Changing `workers` (3 in the self config) needs the same mutant count and the same verdicts as a

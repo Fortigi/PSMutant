@@ -25,6 +25,15 @@ function Get-PSMutationStateName {
     return $name.ToLowerInvariant()
 }
 
+function Test-PSMutationStateOfTest {
+    # True when a test can depend on the variable of this name. The recorder's own variables all start
+    # with psmutant: they differ in every test, and writing out its whole record takes a second. Pure.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Name)
+    return -not $script:PSMutationAutomaticVariable.Contains($Name) -and -not $Name.StartsWith('psmutant')
+}
+
 function Get-PSMutationAssignedVariable {
     # The variables that an assignment to this target replaces whole. An assignment to a member or an
     # element changes a value that was there, so it replaces none.
@@ -82,7 +91,7 @@ function Test-PSMutationOutsideRead {
         # From Get-PSMutationVariableWrite, for the body the variable stands in.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Write
     )
-    if ($script:PSMutationAutomaticVariable.Contains((Get-PSMutationStateName -Path $Variable.VariablePath))) { return $false }
+    if (-not (Test-PSMutationStateOfTest -Name (Get-PSMutationStateName -Path $Variable.VariablePath))) { return $false }
     foreach ($w in $Write) {
         if ($w.Name -eq $Variable.VariablePath.UserPath -and
             $Variable.Extent.StartOffset -ge $w.Start -and $Variable.Extent.EndOffset -le $w.End) { return $false }
@@ -159,7 +168,7 @@ function Get-PSMutationFileRead {
     $global = [System.Collections.Generic.HashSet[string]]::new()
     $read = foreach ($v in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)) {
         $name = Get-PSMutationStateName -Path $v.VariablePath
-        if ($v.VariablePath.IsGlobal) { [void]$global.Add($name) }
+        if ($v.VariablePath.IsGlobal -and (Test-PSMutationStateOfTest -Name $name)) { [void]$global.Add($name) }
         $owner = Get-PSMutationReadOwner -Ast $v -IsTest $Test.IsPresent
         # Nothing asks what setup reads.
         if ($owner.Kind -eq 'Setup') { continue }

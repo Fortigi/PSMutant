@@ -64,9 +64,9 @@ Describe 'd' {
         # started this run has set is left out, because the recorder runs in this process here.
         $script:ordinary = 'x', 'm', 'v', 'i', 'key', 'state', 'found', 'before', 'variables', 'modules', 'setup', 'start', 'hit', 'times', 'value' |
             Where-Object { -not (Get-Variable -Name $_ -ErrorAction Ignore) }
-        $script:argument = @{ psmRoot = $script:root; psmTests = @($script:label); psmSource = @('src/v.psm1')
-            psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper', 'process', 'number', 'type', 'same_process', 'loaded', 'rooted', 'driven') + $script:ordinary
-            psmGlobal = @('psmutrecorderfixture', 'lastexitcode'); psmFunction = @('Get-Never', 'Get-Double') }
+        $script:argument = @{ psmutantRoot = $script:root; psmutantTests = @($script:label); psmutantSource = @('src/v.psm1')
+            psmutantWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper', 'process', 'number', 'type', 'same_process', 'loaded', 'rooted', 'driven') + $script:ordinary
+            psmutantGlobal = @('psmutrecorderfixture', 'lastexitcode'); psmutantFunction = @('Get-Never', 'Get-Double') }
         function script:Clear-Left {
             Remove-Item (Join-Path $script:root 'left.txt') -ErrorAction Ignore
             foreach ($e in 'PSMUT_RECORDER_FIXTURE', 'PSMUT_RECORDER_CASE') { Remove-Item "env:$e" -ErrorAction Ignore }
@@ -85,7 +85,7 @@ Describe 'd' {
         }
         $script:whole = Record
         $script:run = $script:whole.Run[0]
-        $script:alone = Record @{ psmCommand = @($script:whole.Command | Select-Object -SkipLast 1); psmAlone = @('d.reads the cache', 'd.fills [the] cache', 'd.leaves things') }
+        $script:alone = Record @{ psmutantCommand = @($script:whole.Command | Select-Object -SkipLast 1); psmutantAlone = @('d.reads the cache', 'd.fills [the] cache', 'd.leaves things') }
         # Command -> its index, by the line it starts on. Line 1 is the module's own code.
         $script:at = @{}
         for ($i = 0; $i -lt $script:whole.Command.Count; $i++) { $script:at[[int]$script:whole.Command[$i].StartLine] = $i }
@@ -275,14 +275,14 @@ Describe 'one recording job' {
             [void]$shell.AddScript('an earlier job')
             # A source and a test that are not there: only what the job is told is asked here.
             $root = New-Dir
-            $job = Start-PSMutationRecorderJob -WorkerId 7 -Root $root -Work ([pscustomobject]@{ Argument = @{ psmTests = @('t'); psmSource = @() } }) -TimeoutSeconds 9
+            $job = Start-PSMutationRecorderJob -WorkerId 7 -Root $root -Work ([pscustomobject]@{ Argument = @{ psmutantTests = @('t'); psmutantSource = @() } }) -TimeoutSeconds 9
             Should-Invoke Get-PSMutationWarmShell -Exactly 1 -ParameterFilter { $WorkerId -eq 7 -and $Process }
             $command = $shell.Commands.Commands
             $command.Count | Should-Be 1
             $command[0].CommandText | Should-Be ${function:Invoke-PSMutationRecorder}.ToString()
-            (@($command[0].Parameters | ForEach-Object { "$($_.Name)=$($_.Value)" }) | Sort-Object) -join '|' | Should-Be "psmRoot=$root|psmSource=|psmTests=t"
+            (@($command[0].Parameters | ForEach-Object { "$($_.Name)=$($_.Value)" }) | Sort-Object) -join '|' | Should-Be "psmutantRoot=$root|psmutantSource=|psmutantTests=t"
             "$($job.WorkerId) $($job.TimeoutSeconds) $($job.Clock.IsRunning)" | Should-Be '7 9 True'
-            $job.Work.Argument.psmTests | Should-Be 't'
+            $job.Work.Argument.psmutantTests | Should-Be 't'
         }
         finally { $shell.Stop(); $shell.Dispose() }
     }
@@ -355,7 +355,7 @@ Describe 'which tests run alone' {
                 Record = @(for ($i = 0; $i -lt $Tests; $i++) { [pscustomobject]@{ Key = "t:$i"; Setup = @{}; Start = @{}; End = @{}; Hit = @{ $i = 1 } } }) }
         }
         function script:Suite { param([int]$Mutants = 10, [double]$Seconds = 1) [pscustomobject]@{ Candidate = @(1) * $Mutants; Seconds = $Seconds
-                Argument = @{ psmTests = @('t'); psmWatch = @('w') } } }
+                Argument = @{ psmutantTests = @('t'); psmutantWatch = @('w') } } }
     }
     It 'is the ones that reach a mutant and have a record' {
         $run = Whole 4
@@ -379,7 +379,7 @@ Describe 'which tests run alone' {
         $tests = @(foreach ($i in 1..41) { [pscustomobject]@{ Name = "a$i"; File = @('a') } }) + [pscustomobject]@{ Name = 'both'; File = @('a', 'b') }
         $suite = Suite
         $got = @(Get-PSMutationAloneWork -Suite $suite -Test $tests -Command @('c1', 'c2'))
-        ($got | ForEach-Object { "$($_.Argument.psmTests -join '+') $($_.Argument.psmAlone.Count) $($_.Argument.psmAlone[0]) $($_.Argument.psmCommand -join '+') $($_.Argument.psmWatch)" }) -join '|' |
+        ($got | ForEach-Object { "$($_.Argument.psmutantTests -join '+') $($_.Argument.psmutantAlone.Count) $($_.Argument.psmutantAlone[0]) $($_.Argument.psmutantCommand -join '+') $($_.Argument.psmutantWatch)" }) -join '|' |
             Should-Be 'a 40 a1 c1+c2 w|a 1 a41 c1+c2 w|a+b 1 both c1+c2 w'
         [object]::ReferenceEquals($got[0].Suite, $suite) | Should-BeTrue
         # The whole run's own arguments are not changed by it.
@@ -401,11 +401,11 @@ Describe 'Add-PSMutationSuiteUse' {
         Mock Get-PSMutationFileRead { & $script:realRead -Path $Path -Test:$Test }
         $script:realRead = ${function:Get-PSMutationFileRead}
         Add-PSMutationSuiteUse -Suite $suites -SandboxRoot $root
-        ($suites[0].Argument.psmWatch | Sort-Object) -join ',' | Should-Be 'froma,fromm,fromtest'
-        ($suites[1].Argument.psmWatch | Sort-Object) -join ',' | Should-Be 'froma,fromm,fromother,fromtest'
-        "$($suites[0].Argument.psmTests) $($suites[0].Argument.psmSource) $($suites[0].Argument.psmGlobal)" | Should-Be 'tests/a.Tests.ps1 src/a.ps1 froma'
+        ($suites[0].Argument.psmutantWatch | Sort-Object) -join ',' | Should-Be 'froma,fromm,fromtest'
+        ($suites[1].Argument.psmutantWatch | Sort-Object) -join ',' | Should-Be 'froma,fromm,fromother,fromtest'
+        "$($suites[0].Argument.psmutantTests) $($suites[0].Argument.psmutantSource) $($suites[0].Argument.psmutantGlobal)" | Should-Be 'tests/a.Tests.ps1 src/a.ps1 froma'
         ($suites[0].Function | Sort-Object) -join ',' | Should-Be 'Get-A,Get-M'
-        $suites[0].Argument.psmFunction -join ',' | Should-Be ($suites[0].Function -join ',')
+        $suites[0].Argument.psmutantFunction -join ',' | Should-Be ($suites[0].Function -join ',')
         @($suites[0].Use.Test.Keys) -join ',' | Should-Be 'tests/a.Tests.ps1:1'
     }
 }
