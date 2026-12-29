@@ -129,38 +129,6 @@ function Get-PSMutationPesterPath {
     return $loaded.Path
 }
 
-function Get-PSMutationBoundedPesterScript {
-    <#
-    .SYNOPSIS
-        The script a mutant's child runspace runs: import the pinned Pester, run the
-        covering tests, emit the one-word result.
-    .DESCRIPTION
-        Named rather than inlined because it is the child's whole contract. Two things
-        in it are load-bearing and easy to "simplify" away:
-
-        * `Import-Module $pester` imports by PATH. Importing by name lets the runspace
-          resolve Pester itself, which picks the newest installed rather than the one
-          this process loaded -- the collision Get-PSMutationPesterPath exists to stop.
-        * `-ErrorAction Stop` makes a failed import terminate the child, so the caller
-          gets an exception instead of an empty result that reads as a dead mutant.
-    .OUTPUTS
-        [string] the script text.
-    #>
-    [OutputType([string])]
-    [CmdletBinding()]
-    param()
-    return @'
-param($tests, $pester)
-Import-Module $pester -Force -ErrorAction Stop
-$c = New-PesterConfiguration
-$c.Run.Path = [string[]]@(foreach ($t in $tests) { [WildcardPattern]::Escape($t) })
-$c.Run.PassThru = $true
-$c.Output.Verbosity = 'None'
-if ($c.Run.PSObject.Properties['SkipRemainingOnFailure']) { $c.Run.SkipRemainingOnFailure = 'Run' }
-(Invoke-Pester -Configuration $c).Result
-'@
-}
-
 function Get-PSMutationRunspaceError {
     # Whatever the child wrote to its error stream, as one line. Reported rather than
     # swallowed: without it a failed child is indistinguishable from a killed mutant.

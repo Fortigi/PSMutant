@@ -91,6 +91,32 @@ Describe 'New/Remove-PSMutationSandbox' {
         }
     }
 
+    It 'copies a source folder with [ ] in its path, and what a linked folder holds instead of the link' {
+        # With the link itself in the sandbox, a mutant would be written into the real source.
+        $base = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-src-$([System.Guid]::NewGuid().ToString('N'))"
+        $repo = Join-Path $base 'p[1]'
+        $kind = $IsWindows ? 'Junction' : 'SymbolicLink'
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $base 'real'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $repo 'src'))
+        [System.IO.File]::WriteAllText((Join-Path $base 'real/b.ps1'), 'b')
+        New-Item -ItemType $kind -Path (Join-Path $base 'in') -Target (Join-Path $base 'real') | Out-Null
+        [System.IO.Directory]::Move((Join-Path $base 'in'), (Join-Path $repo 'src/in'))
+        New-Item -ItemType $kind -Path (Join-Path $base 'top') -Target (Join-Path $base 'real') | Out-Null
+        [System.IO.Directory]::Move((Join-Path $base 'top'), (Join-Path $repo 'top'))
+        $sb = $null
+        try {
+            $sb = New-PSMutationSandbox -RepoRoot $repo -Subtrees @('src', 'top') -Name "psmut-sandbox-test-$([System.Guid]::NewGuid().ToString('N'))"
+            foreach ($folder in 'src/in', 'top') {
+                Test-Path -LiteralPath (Join-Path $sb "$folder/b.ps1") | Should-BeTrue
+                (Get-Item -LiteralPath (Join-Path $sb $folder)).LinkType | Should-BeNull
+            }
+        }
+        finally {
+            if ($sb) { Remove-Item -LiteralPath $sb -Recurse -Force -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'REFUSES a path that already exists rather than clearing it' {
         # This replaces a test that asserted the opposite, and the reversal is the security fix.
         #

@@ -225,6 +225,86 @@ Describe 'Get-PSMutantTestRunFault' {
         Get-PSMutantTestRunFault -FailedCount 0 -ContainerResult @('Failed', 'Failed') -ContainerName @('x.Tests.ps1', 'y.Tests.ps1') |
             Should-BeLikeString '*x.Tests.ps1, y.Tests.ps1*'
     }
+
+    It 'does not claim that the file never ran, because a failing AfterAll looks the same' {
+        Get-PSMutantTestRunFault -FailedCount 0 -ContainerResult @('Failed') -ContainerName @('x.Tests.ps1') |
+            Should-Be '1 test file(s) failed without a failing test: x.Tests.ps1. The file did not load, or a setup or clean-up block in it failed, and the number of failed tests shows neither.'
+    }
+}
+
+Describe 'Get-PSMutantTestFailureLine' {
+    BeforeAll {
+        # Shaped like Pester's own result object, which keeps three separate lists.
+        function script:Failure([string]$Message) { , @([pscustomobject]@{ Exception = [pscustomobject]@{ Message = $Message } }) }
+        function script:Block([string]$File, [string]$Path, $ErrorRecord) {
+            [pscustomobject]@{ ScriptBlock = [pscustomobject]@{ File = "/t/$File" }; ExpandedPath = $Path; ErrorRecord = $ErrorRecord }
+        }
+        $script:run = [pscustomobject]@{
+            Failed           = @((Block 'a.Tests.ps1' 'd.adds' (Failure "`nExpected 2,`nbut got 1.")), (Block 'b.Tests.ps1' 'e.runs' @()))
+            FailedBlocks     = @(Block 'b.Tests.ps1' 'e' (Failure 'no server'))
+            FailedContainers = @([pscustomobject]@{ Item = '/t/c.Tests.ps1'; ErrorRecord = (Failure "At /t/c.Tests.ps1:1 char:15`n+ Describe {`n+  ~`nMissing closing '}'.") })
+        }
+    }
+
+    It 'names the failed tests, blocks and files, each with its reason' {
+        @(Get-PSMutantTestFailureLine -Result $script:run) | Should-BeCollection @(
+            'a.Tests.ps1: d.adds -- Expected 2,'
+            'b.Tests.ps1: e.runs -- it did not run, because its setup failed'
+            "b.Tests.ps1: a setup or clean-up block of 'e' -- no server"
+            "c.Tests.ps1: the file itself -- At /t/c.Tests.ps1:1 char:15 Missing closing '}'.")
+    }
+
+    It 'stops at the limit and says how many there are more' {
+        @(Get-PSMutantTestFailureLine -Result $script:run -Limit 4).Count | Should-Be 4
+        $f = @(Get-PSMutantTestFailureLine -Result $script:run -Limit 1)
+        $f | Should-BeCollection @('a.Tests.ps1: d.adds -- Expected 2,', 'and 3 more.')
+    }
+
+    It 'says nothing about a green run' {
+        @(Get-PSMutantTestFailureLine -Result ([pscustomobject]@{ Failed = @(); FailedBlocks = @(); FailedContainers = @() })).Count | Should-Be 0
+    }
+
+    It 'is printed by <_>, which runs Pester without output' -ForEach 'Measure-PSMutantCoverage.ps1', 'Test-PSMutantOrderIndependence.ps1' {
+        $text = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "tools/$_") -Raw
+        $text | Should-MatchString '(?m)^Get-PSMutantTestFailureLine -Result \$result \|'
+    }
+}
+
+Describe 'Get-PSMutantPesterLegFault' {
+    It 'blames the module only for a child that started and failed: exit code <Code>' -ForEach @(
+        @{ Code = 1; Say = 'Pester 5.7.1: PSMutant does not drive it correctly*' }
+        @{ Code = 134; Say = 'Pester 5.7.1: PSMutant does not drive it correctly*' }
+        @{ Code = 2; Say = 'Pester 5.7.1: unusable on this PowerShell*' }
+        @{ Code = 3; Say = 'Pester 5.7.1: not installed*' }
+    ) {
+        Get-PSMutantPesterLegFault -Version '5.7.1' -ExitCode $Code -Output 'STARTED 7.6.0', 'x' | Should-BeLikeString $Say
+    }
+
+    It 'says that a child which wrote no STARTED line never started, whatever its exit code: <Code>' -ForEach @{ Code = 134 }, @{ Code = 0 }, @{ Code = 2 } {
+        foreach ($output in $null, @(), @('No usable version of libssl was found')) {
+            Get-PSMutantPesterLegFault -Version '5.7.1' -ExitCode $Code -Output $output |
+                Should-Be "Pester 5.7.1: the child PowerShell never started (exit code $Code), so nothing was proven about this module."
+        }
+    }
+
+    It 'passes a leg that started and ended well' {
+        Get-PSMutantPesterLegFault -Version '5.7.1' -ExitCode 0 -Output 'STARTED 7.6.0' | Should-BeNull
+    }
+}
+
+Describe 'Get-PSMutantYamlText' {
+    It 'reads <Text> as <Value>' -ForEach @(
+        @{ Text = ' Unit tests '; Value = 'Unit tests' }
+        @{ Text = ' "Unit tests" # why'; Value = 'Unit tests' }
+        @{ Text = " 'it''s # one'"; Value = "it's # one" }
+        @{ Text = " Main's report # why"; Value = "Main's report" }
+        @{ Text = ' a#b'; Value = 'a#b' }
+        @{ Text = ' # only a comment'; Value = '' }
+        # Not decoded, so it is refused instead of guessed.
+        @{ Text = ' "a\tb"'; Value = '"a\tb"' }
+    ) {
+        Get-PSMutantYamlText -Text $Text | Should-Be $Value
+    }
 }
 
 Describe 'Get-PSMutantProcessStateFault' {
@@ -1043,6 +1123,15 @@ Describe 'Get-PSMutantStepConditionFault' {
         $f[0] | Should-BeLikeString "The step 'Unit tests*"
     }
 
+    It 'reads a listed condition with a comment behind it, and a listed name in quotes' {
+        $if = "        if: matrix.os == 'ubuntu-latest'"
+        @(ConditionFault -Find $if -Replace "$if # not about the platform") -join ' ' | Should-Be ''
+        @(ConditionFault -Find '      - name: Block isolation (every Describe/Context passes alone)' `
+                -Replace '      - name: "Block isolation (every Describe/Context passes alone)"') -join ' ' | Should-Be ''
+        # The same quotes do not hide a condition that is not the listed one.
+        @(ConditionFault -Find $if -Replace "        if: `"matrix.os == 'windows-latest'`"").Count | Should-Be 1
+    }
+
     It 'catches a condition that comes before the name' {
         $f = @(ConditionFault -Find $script:suite -Replace '      - if: false', $script:suite.Replace('- name', '  name'))
         $f.Count | Should-Be 1
@@ -1066,9 +1155,32 @@ Describe 'Get-PSMutantMissingCheckFault' {
     }
 
     It 'catches a plan step whose id is <Case>' -ForEach @{ Case = 'renamed'; To = @('        id: gateplan') }, @{ Case = 'removed'; To = @() } {
+        # Two jobs read it, the second through an alias of the same step.
         $f = @(MissingFault -Find '        id: plan' -Replace $To)
-        $f.Count | Should-Be 1
-        $f[0] | Should-BeLikeString "ci.yml reads steps.plan, but no step has 'id: plan'*"
+        $f.Count | Should-Be 2
+        $f[0] | Should-BeLikeString "The job 'gates' reads steps.plan, but no step before that has 'id: plan'*"
+        $f[1] | Should-BeLikeString "The job 'mutation' reads steps.plan, but no step before that has 'id: plan'*"
+    }
+
+    It 'accepts the id written as <_>' -ForEach '        id: "plan"', "        id: 'plan' # read below" {
+        @(MissingFault -Find '        id: plan' -Replace $_) -join ' ' | Should-Be ''
+    }
+
+    It 'catches an id that only <Case> has' -ForEach @(
+        @{ Case = 'another job'; Step = '  a:', '    steps:', '      - name: x', '        id: p', '  b:', '    steps:', '      - run: echo ${{ steps.p.outputs.y }}' }
+        @{ Case = 'a later step'; Step = '  b:', '    steps:', '      - run: echo ${{ steps.p.outputs.y }}', '      - name: x', '        id: p' }
+        @{ Case = 'the step itself'; Step = '  b:', '    steps:', '      - name: x', '        id: p', '        run: echo ${{ steps.p.outputs.y }}' }
+    ) {
+        @(Get-PSMutantStepIdFault -Line (@('jobs:') + $Step)) |
+            Should-BeCollection @("The job 'b' reads steps.p, but no step before that has 'id: p' in the same job. Its outputs are then empty, without an error.")
+    }
+
+    It 'accepts the outputs of a job, written <Where> its steps' -ForEach @(
+        @{ Where = 'above'; Job = 'jobs:', '  b:', '    outputs:', '      y: ${{ steps.p.outputs.y }}', '    steps:', '      - name: x', '        id: p' }
+        @{ Where = 'below'; Job = 'jobs:', '  b:', '    steps:', '      - name: x', '        id: p', '    outputs:', '      y: ${{ steps.p.outputs.y }}' }
+    ) {
+        @(Get-PSMutantStepIdFault -Line $job).Count | Should-Be 0
+        @(Get-PSMutantStepIdFault -Line ($job -replace 'id: p', 'id: q')).Count | Should-Be 1
     }
 
     It 'catches both legs of the matrix running on Linux' {
@@ -1093,16 +1205,74 @@ Describe 'Get-PSMutantMissingCheckFault' {
     It 'catches a step that is gone from the job <Job>: <Step>' -ForEach @(
         @{ Job = 'gates'; Step = 'Unit tests'; Line = '      - name: Unit tests' }
         @{ Job = 'suite'; Step = 'Coverage gate (100%)'; Line = '      - name: Coverage gate (100%)' }
-        @{ Job = 'mutation'; Step = '*plan'; Line = '      - *plan' }
+        @{ Job = 'mutation'; Step = 'Keep the self-mutation report'; Line = '      - name: Keep the self-mutation report' }
         @{ Job = 'test'; Step = 'Every job passed'; Line = '      - name: Every job passed' }
     ) {
         $f = @(MissingFault -Find $Line -Replace "      # $($Line.Trim())")
         $f.Count | Should-Be 1
-        $f[0].StartsWith("The job '$Job' has no step '$Step',") | Should-BeTrue -Because $f[0]
+        $f[0].StartsWith("The job '$Job' has no step '$Step'. If it was renamed or removed on purpose, change PSMutantJobStep") | Should-BeTrue -Because $f[0]
     }
 
-    It 'allows a step nobody listed' {
-        @(MissingFault -Find '      - name: Unit tests' -Replace '      - name: Something new', '        run: x', '      - name: Unit tests') -join ' ' | Should-Be ''
+    It 'catches the plan taken out of the mutation job, although gates still has it' {
+        $f = @(MissingFault -Find '      - *plan')
+        $f.Count | Should-Be 2
+        $f[0].StartsWith("The job 'mutation' has no step '*plan'.") | Should-BeTrue -Because $f[0]
+        $f[1] | Should-BeLikeString "The job 'mutation' reads steps.plan*"
+    }
+
+    It 'accepts a listed step whose name is in quotes, with a comment' {
+        @(MissingFault -Find '      - name: Unit tests' -Replace '      - name: "Unit tests" # all of them') -join ' ' | Should-Be ''
+    }
+
+    It 'asks for a new step to be listed, so that it cannot disappear later: <Case>' -ForEach @(
+        @{ Case = 'named'; New = @('      - name: Something new', '        run: x'); Say = "The step 'Something new' in the job 'gates' is not in PSMutantJobStep*" }
+        @{ Case = 'without a name'; New = @('      - run: x'); Say = "The job 'gates' has a step without a name*" }
+        @{ Case = 'an alias'; New = @('      - *extra'); Say = "The step '*extra' in the job 'gates' is not in PSMutantJobStep*" }
+    ) {
+        $f = @(MissingFault -Find '      - name: Unit tests' -Replace ($New + '      - name: Unit tests'))
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString $Say.Replace('*extra', '`*extra')
+    }
+
+    It 'reads a step whose dash stands alone on its line, so an empty step cannot take the name of a real one' {
+        $f = @(MissingFault -Find '      - &checkout' -Replace '      -', '        name: Unit tests', '        run: echo ok', '      - &checkout')
+        # The name is there twice now, which hides that the real one is gone.
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The job 'gates' has the step 'Unit tests' 2 times*"
+        $f = @(MissingFault -Find '      - &checkout' -Replace '      -', '        run: echo ok', '      - &checkout')
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The job 'gates' has a step without a name*"
+    }
+
+    It 'sees the condition of a step whose dash stands alone, and does not lend it the name before it' {
+        $line = 'jobs:', '  gates:', '    steps:', '      - name: a', '      -', '        if: false'
+        @(Get-PSMutantStepConditionFault -Line $line -Allowed @{ a = 'false' }).Count | Should-Be 1
+        @(Get-PSMutantStepConditionFault -Line $line.Where({ $_ -cne '      -' }) -Allowed @{ a = 'false' }).Count | Should-Be 0
+    }
+
+    It 'catches a check that runs and proves nothing: <Line>' -ForEach @(
+        @{ Line = '        shell: pwsh -Command "try { . {0} } finally { exit 0 }"'; Say = "ci.yml has the shell 'pwsh -Command*" }
+        @{ Line = "    defaults: { run: { shell: 'bash' } }"; Say = "ci.yml has the shell '*" }
+        @{ Line = '          ref: main'; Say = "ci.yml has 'ref: main'*" }
+        @{ Line = '        with: { repository: a/b }'; Say = "ci.yml has 'repository: a/b*" }
+        @{ Line = '          PART: runner'; Say = "ci.yml sets PART to 'runner'*" }
+        @{ Line = '          Ref: main'; Say = "ci.yml has 'Ref: main'*" }
+        @{ Line = '        with: { REPOSITORY: a/b }'; Say = "ci.yml has 'REPOSITORY: a/b*" }
+        @{ Line = '        Shell: bash'; Say = "ci.yml has the shell 'bash'*" }
+        @{ Line = '          NEEDS: ''{"gates":{"result":"success"}}'''; Say = "ci.yml sets NEEDS to '*" }
+        @{ Line = '          PARTS: 5'; Say = "ci.yml sets PARTS to '5'*" }
+    ) {
+        $f = @(Get-PSMutantStepInputFault -Line (@('        shell: pwsh', '          PART: ${{ matrix.part }}', '          PARTS: ${{ strategy.job-total }}') + $Line))
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString $Say
+        # The gate asks this too.
+        @(MissingFault -Find '      - &checkout' -Replace '      - &checkout', $Line) -join ' ' | Should-BeLikeString "*$($f[0].Substring(0, 12))*"
+    }
+
+    It 'asks once for a new job to be listed, also when its steps are indented in a way nothing here reads' {
+        $f = @(MissingFault -Find '  test:' -Replace '  extra:', '    steps:', '    - name: x', '      if: false', '  test:')
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The job 'extra' is not in PSMutantJobStep*"
     }
 }
 
@@ -1139,6 +1309,43 @@ Describe 'Get-PSMutantCiTimeNote' {
     It 'says so when no job has finished' {
         Get-PSMutantCiTimeNote -Job @($script:ciJob[2]) | Should-BeLikeString '::warning *No finished job*'
         Get-PSMutantCiTimeNote -Job @() | Should-BeLikeString '::warning *No finished job*'
+    }
+}
+
+Describe 'Measure-PSMutantCiTime.ps1' {
+    BeforeAll {
+        $script:time = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'tools/Measure-PSMutantCiTime.ps1'
+        $script:ask = @{ Repository = 'o/r'; RunId = '7'; Attempt = 1; ApiUrl = 'https://api.invalid' }
+        $script:fakeApi = @{ Uri = [System.Collections.Generic.List[string]]::new(); Limit = $null; Total = 0; Fail = $false }
+    }
+
+    BeforeEach {
+        $script:fakeApi.Uri.Clear()
+        $script:fakeApi.Fail = $false
+        # No scope on this name: the script under test calls the mock, so script: would be that script's.
+        Mock Invoke-RestMethod {
+            $fakeApi.Uri.Add($Uri)
+            $fakeApi.Limit = "$ConnectionTimeoutSeconds/$OperationTimeoutSeconds"
+            if ($fakeApi.Fail) { throw 'The operation has timed out.' }
+            $page = $fakeApi.Uri.Count
+            $left = [math]::Min(100, $fakeApi.Total - 100 * ($page - 1))
+            $jobs = for ($i = 0; $i -lt $left; $i++) {
+                [pscustomobject]@{ name = "p$page"; created_at = '2026-12-29T10:00:00Z'; started_at = '2026-12-29T10:00:00Z'; completed_at = "2026-12-29T10:0${page}:00Z" }
+            }
+            [pscustomobject]@{ total_count = $fakeApi.Total; jobs = @($jobs) }
+        }
+    }
+
+    It 'reads every page of the jobs, each call with a time limit' {
+        $script:fakeApi.Total = 150
+        & $script:time @script:ask | Should-BeLikeString "The checks took 2.0 minutes. The longest job was 'p2'*"
+        $script:fakeApi.Uri | Should-BeCollection @(1, 2 | ForEach-Object { "https://api.invalid/repos/o/r/actions/runs/7/jobs?per_page=100&page=$_" })
+        $script:fakeApi.Limit | Should-Be '30/30'
+    }
+
+    It 'warns and does not fail when GitHub does not answer' {
+        $script:fakeApi.Fail = $true
+        & $script:time @script:ask | Should-Be '::warning title=CI time::The time of this run could not be measured: The operation has timed out.'
     }
 }
 

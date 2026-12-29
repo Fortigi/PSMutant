@@ -953,9 +953,10 @@ Describe 'a config path answers for itself before anything uses it' {
         # The other half, and the one that fails if the guard is written the wrong way round. A
         # test for the absolute case alone would pass just as well if every path were now taken
         # literally, which would break every existing config.
-        $resolved = Get-PSMutationReportPath -Cfg ([pscustomobject]@{ reportPath = 'out/mine.json' }) -SourceRoot $script:tempRoot
-        $resolved | Should-Be ([System.IO.Path]::GetFullPath((Join-Path $script:tempRoot 'out/mine.json')))
-        $resolved | Should-MatchString ([regex]::Escape($script:tempRoot))
+        # A root of its own: against the temp folder, a run started there passes on the working directory.
+        $root = Join-Path $script:tempRoot "psmut-root-$([System.Guid]::NewGuid().ToString('N'))"
+        Get-PSMutationReportPath -Cfg ([pscustomobject]@{ reportPath = 'out/mine.json' }) -SourceRoot $root |
+            Should-Be ([System.IO.Path]::GetFullPath((Join-Path $root 'out/mine.json')))
     }
 
     It 'still resolves a path that climbs ABOVE the source root' {
@@ -1220,9 +1221,11 @@ Describe 'Get-PSMutationSurvivorBaselinePath' {
 
     It 'resolves a relative path against the source root' {
         # So the same config works from any working directory, exactly as reportPath does.
+        # A root of its own, because the working directory can be the temp folder itself.
+        $root = Join-Path $script:sbRoot "psmut-root-$([System.Guid]::NewGuid().ToString('N'))"
         (Get-PSMutationSurvivorBaselinePath -Cfg ([pscustomobject]@{ survivorBaseline = '.psmutant-survivors.json' }) `
-                -SourceRoot $script:sbRoot) |
-            Should-Be (Join-Path $script:sbRoot '.psmutant-survivors.json')
+                -SourceRoot $root) |
+            Should-Be (Join-Path $root '.psmutant-survivors.json')
     }
 
     It 'honours an ABSOLUTE path instead of rebasing it under the source root' {
@@ -1675,6 +1678,65 @@ Describe 'Select-PSMutationScopedMutateFile' {
             -ChangedFile @('README.md') -SourceRoot $script:srcRootScope -SandboxRoot $script:sbRootScope
         $out -is [array] | Should-BeTrue
         @($out).Count | Should-Be 0
+    }
+}
+
+Describe 'a changed file on another drive than the project' {
+    # Drives stand in as folders of $TestDrive, because a second one cannot be made on every system.
+    BeforeAll {
+        $script:odRoot = [System.IO.Path]::GetFullPath($TestDrive)
+        foreach ($f in 'c/repo/src/a.ps1', 'x/src/a.ps1', 'x/src/a.PSM1', 'x/notes.md', 'd/lib/b.ps1') {
+            New-Item -ItemType File -Path (Join-Path $script:odRoot $f) -Force | Out-Null
+        }
+        $script:odSb = Join-Path $script:odRoot 'sb'
+        New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $script:odRoot 'c/repo/lib') `
+            -Target (Join-Path $script:odRoot 'd/lib') | Out-Null
+        $script:odMutate = [string[]]@(foreach ($f in 'src/a.ps1', 'lib/b.ps1') { [System.IO.Path]::GetFullPath((Join-Path $script:odSb $f)) })
+        function script:OtherDrive {
+            param([string[]]$Name)
+            Select-PSMutationScopedMutateFile -Mutate $script:odMutate -ChangedFile $Name -SourceRoot (Join-Path $script:odRoot 'c/repo') -SandboxRoot $script:odSb
+        }
+    }
+
+    BeforeEach {
+        Mock Get-PSMutationPathRoot { [System.IO.Path]::GetRelativePath($script:odRoot, $Path).Split([System.IO.Path]::DirectorySeparatorChar)[0] }
+    }
+
+    It 'is refused, also beside a file that is found: <_>' -ForEach 'x/src/a.ps1', 'x/src/a.PSM1' {
+        # Both drives can be one folder, and the run would pass over the file that changed.
+        $name = Join-Path $script:odRoot $_
+        { OtherDrive -Name 'src/a.ps1', $name } | Should-Throw -ExceptionMessage "-ChangedFile names '$name', which starts with another drive*"
+    }
+
+    It 'names the source root, also when the project is reached another way' {
+        $name = Join-Path $script:odRoot 'x/src/a.ps1'
+        $base = [string[]]@((Join-Path $script:odRoot 'c/repo'), (Join-Path $script:odRoot 'c'))
+        Get-PSMutationOtherDriveFault -ChangedFile @($name) -Base $base -Key @() | Should-BeLikeString "*than the project in '$($base[0])'. Both can*"
+    }
+
+    It 'answers with an empty text when there is nothing to refuse' {
+        $repo = Join-Path $script:odRoot 'c/repo'
+        Get-PSMutationOtherDriveFault -ChangedFile @('src/a.ps1') -Base @($repo) -Key @() | Should-Be ''
+    }
+
+    It 'is accepted when <Why>' -ForEach @(
+        @{ Why = 'it is no PowerShell file'; Name = 'x/notes.md' }
+        @{ Why = 'it is deleted, which the output lists'; Name = 'x/src/gone.ps1' }
+    ) {
+        $out = OtherDrive -Name (Join-Path $script:odRoot $Name)
+        $out.Count | Should-Be 0
+    }
+
+    It 'finds a file by its full path on the drive behind a link in the project' {
+        $out = OtherDrive -Name (Join-Path $script:odRoot 'd/lib/b.ps1')
+        $out | Should-BeCollection @($script:odMutate[1])
+    }
+}
+
+Describe 'Get-PSMutationPathRoot' {
+    It 'gives the drive a path is on' {
+        $root = $IsWindows ? 'C:\' : '/'
+        Get-PSMutationPathRoot -Path "${root}a/b.ps1" | Should-Be $root
     }
 }
 

@@ -427,6 +427,8 @@ jobs:
       # So that slow growth is seen before it hurts. It warns and never fails: a slow machine says
       # nothing about the change.
       - name: Time of this run
+        # After a red result too: a slow red run is just as slow.
+        if: ${{ !cancelled() }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

@@ -122,6 +122,9 @@ function Invoke-PSMutantCompatControl {
 }
 
 if ($Child) {
+    # First: it is how the caller tells a PowerShell that never started from a failure of this module.
+    Write-Output "STARTED $($PSVersionTable.PSVersion)"
+
     # A NEW variable rather than reassigning the parameter. $PesterVersion is declared [string[]],
     # and a typed parameter re-applies its constraint on every assignment -- so assigning one
     # element back to it produces a one-element ARRAY again, and [version] on it then fails with a
@@ -197,16 +200,13 @@ try {
     $faults = [System.Collections.Generic.List[string]]::new()
     foreach ($version in $PesterVersion) {
         Write-Output "Proving PSMutant drives Pester $version (child process)."
-        & (Get-Process -Id $PID).Path -NoProfile -File $PSCommandPath `
-            -PesterVersion $version -FixtureRoot $root -Child
-        # The three non-zero codes are three different accusations, and only one is about this
-        # module. Flattening them would put the blame for an absent or broken Pester here.
-        switch ($LASTEXITCODE) {
-            0 { }
-            2 { $faults.Add("Pester ${version}: unusable on this PowerShell; the gate could not run.") }
-            3 { $faults.Add("Pester ${version}: not installed; the gate could not run.") }
-            default { $faults.Add("Pester ${version}: PSMutant does not drive it correctly.") }
-        }
+        $out = & (Get-Process -Id $PID).Path -NoProfile -File $PSCommandPath `
+            -PesterVersion $version -FixtureRoot $root -Child 2>&1
+        $code = $LASTEXITCODE
+        $out | ForEach-Object { Write-Output "  $_" }
+        # Four different accusations, and only one is about this module.
+        $fault = Get-PSMutantPesterLegFault -Version $version -ExitCode $code -Output $out
+        if ($fault) { $faults.Add($fault) }
     }
     if ($faults.Count -gt 0) {
         throw ("Pester compatibility gate failed for $($faults.Count) of $(@($PesterVersion).Count) version(s):" +
