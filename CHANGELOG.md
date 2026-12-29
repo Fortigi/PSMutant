@@ -5,7 +5,8 @@
 **A run no longer deletes the files of another run after the system clock was set back.** Every run first cleans up
 what runs that were killed left behind. When the clock had been set back by more than two seconds, or summer
 time ended, it could take a run that was still going for one of those, and that run then stopped with
-"Could not find a part of the path". What a killed run left can now stay a little longer.
+"Could not find a part of the path". What a killed run left can now stay a little longer. An older PSMutant that
+runs beside this one on the same machine still does it, so use the same version for both.
 
 **Removing the sandbox no longer changes a file of yours that a test linked to.** When a test put a link to one
 of your files in the sandbox, hard or symbolic, that file lost its read-only mark, and on Windows a file
@@ -26,6 +27,24 @@ its own path, and the run stopped with "Could not find item".
 
 **The messages about a damaged survivor baseline fit in more cases.** One without a usable `survivors` object, or
 with an entry without a name, now says so, and an entry named `Keys` no longer hides the others.
+
+**On PowerShell 7.0 and 7.1 a run no longer stops when the console has no width.** That is the case in many
+containers and CI jobs on Linux. Every run stopped there with "Length cannot be less than zero", because
+those versions cannot draw a progress bar on such a console.
+
+**On PowerShell 7.0 and 7.1 a mutant that ends its worker process no longer stops the run.** It stopped with
+"Cannot process request because the process has exited". The mutant now gets its verdict and the run goes
+on, as on later versions.
+
+**On PowerShell 7.0 and 7.1 a run with worker processes no longer hangs now and then.** Closing a worker waited
+for its answer without a limit, and on those versions that answer can stay away. The process is now ended
+without asking.
+
+**On PowerShell 7.0 `ConditionForcing` works on a `switch` with a `default`.** The run stopped with "Cannot bind
+argument to parameter 'Tokens' because it is null".
+
+**On PowerShell 7.0 and 7.1 the mutation testing report also works for files with Windows line endings.** The
+line breaks were not found there, so positions were wrong or writing the report failed.
 
 ## [0.11.0] - 2026-12-29
 

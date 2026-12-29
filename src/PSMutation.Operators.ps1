@@ -718,8 +718,10 @@ function Get-PSMutationDefaultToken {
     $out = [System.Collections.Generic.List[object]]::new()
     # A plain foreach rather than `| Where-Object {}`, for the reason the metric collectors avoid
     # it: the pipeline invokes a PowerShell scriptblock once per token.
+    # By its text and not by its kind: PowerShell 7.0 gives this keyword the kind of a plain word. A plain
+    # word `default` elsewhere does no harm, because nothing can stand between the keyword and its body.
     foreach ($tok in $tokens) {
-        if ($tok.Kind -eq [System.Management.Automation.Language.TokenKind]::Default) { $out.Add($tok) }
+        if ($tok.Text -eq 'default') { $out.Add($tok) }
     }
     return $out
 }

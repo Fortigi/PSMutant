@@ -2120,8 +2120,8 @@ Describe 'Get-PSMutationExclusionLine with a no-candidate file' {
 Describe 'what ignored calls took out (#263)' {
     It 'sums the files and carries the commands, apart from what coverage removed' {
         $perFile = @(
-            [pscustomobject]@{ File = 'a.ps1'; Produced = 4; Kept = 3; Ignored = 2 }
-            [pscustomobject]@{ File = 'b.ps1'; Produced = 1; Kept = 1; Ignored = 5 }
+            [pscustomobject]@{ File = 'a.ps1'; Produced = 4; Kept = 3; Unchanged = 0; Ignored = 2 }
+            [pscustomobject]@{ File = 'b.ps1'; Produced = 1; Kept = 1; Unchanged = 0; Ignored = 5 }
         )
         $x = Get-PSMutationCoverageExclusion -PerFile $perFile -IgnoreCall @('Write-Verbose', 'Write-Host')
         $x.Ignored | Should-Be 7
@@ -2163,7 +2163,7 @@ Describe 'what ignored calls took out (#263)' {
     }
 
     It 'says in the preview how many more ignored calls took out, and only when any did' {
-        $rows = @([pscustomobject]@{ File = 'a.ps1'; Produced = 2; Kept = 2; Ignored = 3; ByOperator = [ordered]@{} })
+        $rows = @([pscustomobject]@{ File = 'a.ps1'; Produced = 2; Kept = 2; Unchanged = 0; Ignored = 3; ByOperator = [ordered]@{} })
         $text = (Get-PSMutationMutantListLine -PerFile $rows -CoveredLinesOnly $false -BaselineMeasured $false | ForEach-Object { $_.Text }) -join "`n"
         $text | Should-MatchString ([regex]::Escape('3 more inside calls to ignored commands are not counted above.'))
         $rows[0].Ignored = 0
@@ -2176,8 +2176,8 @@ Describe 'what ignored calls took out (#263)' {
 
     It 'counts them on the preview result' {
         $rows = @(
-            [pscustomobject]@{ File = 'a.ps1'; Produced = 2; Kept = 2; Ignored = 3 }
-            [pscustomobject]@{ File = 'b.ps1'; Produced = 1; Kept = 1; Ignored = 1 }
+            [pscustomobject]@{ File = 'a.ps1'; Produced = 2; Kept = 2; Unchanged = 0; Ignored = 3 }
+            [pscustomobject]@{ File = 'b.ps1'; Produced = 1; Kept = 1; Unchanged = 0; Ignored = 1 }
         )
         (ConvertTo-PSMutationListResult -PerFile $rows -BaselineMeasured $true).Ignored | Should-Be 4
     }
@@ -2293,10 +2293,10 @@ Describe 'what -ChangedLine took out' {
 Describe 'Get-PSMutationMutantListLine' {
     BeforeAll {
         $script:listRows = @(
-            [pscustomobject]@{ File = 'src/ok.ps1'; Produced = 10; Kept = 8
+            [pscustomobject]@{ File = 'src/ok.ps1'; Produced = 10; Kept = 8; Ignored = 0; Unchanged = 0
                 ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 7; Kept = 6 }; BooleanLiteral = @{ Produced = 3; Kept = 2 } }
             }
-            [pscustomobject]@{ File = 'src/nothing.ps1'; Produced = 0; Kept = 0; ByOperator = [ordered]@{} }
+            [pscustomobject]@{ File = 'src/nothing.ps1'; Produced = 0; Kept = 0; Ignored = 0; Unchanged = 0; ByOperator = [ordered]@{} }
         )
     }
 
@@ -2323,7 +2323,7 @@ Describe 'Get-PSMutationMutantListLine' {
     }
 
     It 'names a file the coverage filter emptied, separately' {
-        $rows = @([pscustomobject]@{ File = 'src/uncovered.ps1'; Produced = 6; Kept = 0
+        $rows = @([pscustomobject]@{ File = 'src/uncovered.ps1'; Produced = 6; Kept = 0; Ignored = 0; Unchanged = 0
                 ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 6; Kept = 0 } }
             })
         $text = (Get-PSMutationMutantListLine -PerFile $rows -CoveredLinesOnly $true -BaselineMeasured $true |
@@ -2337,10 +2337,10 @@ Describe 'Get-PSMutationMutantListLine' {
 
     It 'lists several such files on one line, comma-separated' {
         $rows = @(
-            [pscustomobject]@{ File = 'src/n1.ps1'; Produced = 0; Kept = 0; ByOperator = [ordered]@{} }
-            [pscustomobject]@{ File = 'src/n2.ps1'; Produced = 0; Kept = 0; ByOperator = [ordered]@{} }
-            [pscustomobject]@{ File = 'src/u1.ps1'; Produced = 1; Kept = 0; ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 1; Kept = 0 } } }
-            [pscustomobject]@{ File = 'src/u2.ps1'; Produced = 1; Kept = 0; ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 1; Kept = 0 } } }
+            [pscustomobject]@{ File = 'src/n1.ps1'; Produced = 0; Kept = 0; Ignored = 0; Unchanged = 0; ByOperator = [ordered]@{} }
+            [pscustomobject]@{ File = 'src/n2.ps1'; Produced = 0; Kept = 0; Ignored = 0; Unchanged = 0; ByOperator = [ordered]@{} }
+            [pscustomobject]@{ File = 'src/u1.ps1'; Produced = 1; Kept = 0; Ignored = 0; Unchanged = 0; ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 1; Kept = 0 } } }
+            [pscustomobject]@{ File = 'src/u2.ps1'; Produced = 1; Kept = 0; Ignored = 0; Unchanged = 0; ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 1; Kept = 0 } } }
         )
         $text = (Get-PSMutationMutantListLine -PerFile $rows -CoveredLinesOnly $true -BaselineMeasured $true |
                 ForEach-Object { $_.Text }) -join "`n"
@@ -2378,9 +2378,9 @@ Describe 'Get-PSMutationMutantListLine' {
 Describe 'ConvertTo-PSMutationListResult' {
     BeforeAll {
         $script:resRows = @(
-            [pscustomobject]@{ File = 'src/ok.ps1'; Produced = 10; Kept = 8; ByOperator = [ordered]@{} }
-            [pscustomobject]@{ File = 'src/uncovered.ps1'; Produced = 6; Kept = 0; ByOperator = [ordered]@{} }
-            [pscustomobject]@{ File = 'src/nothing.ps1'; Produced = 0; Kept = 0; ByOperator = [ordered]@{} }
+            [pscustomobject]@{ File = 'src/ok.ps1'; Produced = 10; Kept = 8; Ignored = 0; Unchanged = 0; ByOperator = [ordered]@{} }
+            [pscustomobject]@{ File = 'src/uncovered.ps1'; Produced = 6; Kept = 0; Ignored = 0; Unchanged = 0; ByOperator = [ordered]@{} }
+            [pscustomobject]@{ File = 'src/nothing.ps1'; Produced = 0; Kept = 0; Ignored = 0; Unchanged = 0; ByOperator = [ordered]@{} }
         )
     }
 
@@ -2481,7 +2481,7 @@ Describe 'Get-PSMutationMutantListRow' {
 
 Describe 'Get-PSMutationMutantListLine, the covered column' {
     BeforeAll {
-        $script:one = @([pscustomobject]@{ File = 'src/ok.ps1'; Produced = 10; Kept = 8
+        $script:one = @([pscustomobject]@{ File = 'src/ok.ps1'; Produced = 10; Kept = 8; Ignored = 0; Unchanged = 0
                 ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 10; Kept = 8 } }
             })
     }

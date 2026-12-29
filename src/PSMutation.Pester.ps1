@@ -292,9 +292,10 @@ function Close-PSMutationWarmRunspace {
     # happen, and the mutation gate proved the cost of pretending otherwise: forcing either guard
     # false left the OTHER object disposed, so a test asking whether the shell still works threw
     # anyway and both mutants survived. One guard is both simpler and observable.
-    # A worker whose process has died is released by its process alone: disposing a runspace whose
-    # process is gone waits for it forever.
-    if ($script:PSMutationWarmShell.ContainsKey($WorkerId) -and -not (Test-PSMutationWorkerExited -WorkerId $WorkerId)) {
+    # A worker PROCESS is released by ending its process, never by disposing its runspace. The dispose
+    # asks the process to close the runspace and waits without a limit for the answer: forever when the
+    # process is gone, and now and then on 7.0 and 7.1 while it still runs, so the whole run hangs.
+    if ($script:PSMutationWarmShell.ContainsKey($WorkerId) -and -not $script:PSMutationWarmProcess.ContainsKey($WorkerId)) {
         $script:PSMutationWarmShell[$WorkerId].Dispose()
         $script:PSMutationWarmRunspace[$WorkerId].Dispose()
     }
@@ -318,7 +319,11 @@ function Close-PSMutationWorkerProcess {
     $worker = $script:PSMutationWarmProcess[$WorkerId]
     $script:PSMutationWarmProcess.Remove($WorkerId)
     # Ended, not asked to end: a worker stuck in a blocking call does not answer a request.
-    Stop-Process -InputObject $worker.Process -Force -ErrorAction Ignore
+    #
+    # Handed over as the array the parameter takes. From a single process PowerShell first makes a text,
+    # and on 7.0 and 7.1 that throws for a process that has ended, so a mutant that ends its worker would
+    # stop the whole run.
+    Stop-Process -InputObject ([System.Diagnostics.Process[]]$worker.Process) -Force -ErrorAction Ignore
     # Best effort, and not waited for. On Unix an open file can be removed anyway; on Windows
     # Start-Process keeps the redirected files open in THIS process until a garbage collection
     # releases them -- measured -- so waiting for the worker to exit would not make them removable.

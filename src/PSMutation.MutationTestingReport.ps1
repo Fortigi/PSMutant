@@ -24,10 +24,12 @@ function Get-PSMutationLineStart {
     param([Parameter(Mandatory)] [AllowEmptyString()] [string]$Text)
     $starts = [System.Collections.Generic.List[int]]::new()
     $starts.Add(0)
-    $at = $Text.IndexOf("`n")
+    # A [char] is compared as it is. A string is compared by culture, and on PowerShell 7.0 and 7.1 that
+    # finds no line feed that follows a carriage return.
+    $at = $Text.IndexOf([char]10)
     while ($at -ge 0) {
         $starts.Add($at + 1)
-        $at = $Text.IndexOf("`n", $at + 1)
+        $at = $Text.IndexOf([char]10, $at + 1)
     }
     # Not comma-protected: the list always holds line 1, and a one-start list unrolled to a bare
     # int still binds to an [int[]] parameter.

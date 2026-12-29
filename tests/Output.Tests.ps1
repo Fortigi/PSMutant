@@ -367,4 +367,12 @@ Describe 'Write-PSMutationProgress' {
         try { Write-PSMutationProgress -Index $Index -Total $Total -Activity 'x' } catch { $threw = $true }
         $threw | Should-BeFalse -Because "progress must survive $Why"
     }
+
+    It 'lets the run go on when the console cannot show a progress bar' {
+        # What PowerShell 7.0 and 7.1 do on a console without a width, on every PowerShell.
+        Mock Write-Progress { throw 'Length cannot be less than zero.' }
+        $said = Write-PSMutationProgress -Index 1 -Total 2 -Activity 'x' -Debug 5>&1
+        Should-Invoke Write-Progress -Times 1 -Exactly
+        [string]$said | Should-Be 'No progress bar: Length cannot be less than zero.'
+    }
 }
