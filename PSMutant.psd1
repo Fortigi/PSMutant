@@ -62,6 +62,9 @@
 - An accepted survivor that the run left out is no longer called fixed.
 - A red baseline also names the test files that did not load.
 - A temp folder with a wildcard character in its path is refused with a message that names it.
+- A folder in tests works when the source holds a class or an enum.
+- -MergeIntoBaseline works when -RecheckFrom is a file name without a folder.
+- The survivor baseline holds two mutants that differ only in upper and lower case.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.0'
         }

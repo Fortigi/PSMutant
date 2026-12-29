@@ -136,6 +136,8 @@
   mutant's text exactly.** The function without case because PowerShell calls it that way, and a config
   that says `get-thing` has always matched. The text exactly, because two string literals that differ
   only in case are two mutants, and one argument or one accepted survivor covers one of them.
+  The baseline file is therefore read as a hashtable and written from a map that compares exactly: an
+  object keeps one of two such names. The config has no such way out, so there one of the two is keyed by line.
 
   Four rules the baseline needs, three of which the paired module had first: a finding that is
   fixed but still recorded is a fault (otherwise the ratchet has slack and it can come back), one

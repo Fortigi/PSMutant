@@ -696,6 +696,17 @@ Describe 'a report that cannot be written must fail the run' {
         finally { Remove-Item -LiteralPath $blocker -Force }
     }
 
+    It 'writes to the current location, for <Name>' -ForEach @(
+        @{ Name = 'a file name without a folder'; Path = 'alone.json' }
+        @{ Name = 'a folder that is not there yet'; Path = 'new/below.json' }
+    ) {
+        # .NET resolves a relative path against the folder the process started in.
+        Push-Location -LiteralPath $TestDrive
+        try { Save-PSMutationReportDocument -Document ([pscustomobject]@{ a = 1 }) -ReportPath $Path }
+        finally { Pop-Location }
+        (Get-Content -LiteralPath (Join-Path $TestDrive $Path) -Raw | ConvertFrom-Json).a | Should-Be 1
+    }
+
     It 'writes a report whose path contains a bracket' {
         # The kept half of the pair. Without it the test above passes against a writer that
         # refuses EVERY path, which is not the fix. A bracket is a wildcard to Set-Content
@@ -1616,7 +1627,7 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
             [pscustomobject]@{ File = $File; Function = $Fn; Description = $Desc; Status = $Status; Line = 1 }
         }
         $script:key = 'src/a.ps1:Get-Thing:-gt -> -le'
-        $script:base = ('{ "' + $script:key + '": "" }') | ConvertFrom-Json
+        $script:base = ('{ "' + $script:key + '": "" }') | ConvertFrom-Json -AsHashtable
         $script:mutate = @('src/a.ps1')
     }
 
@@ -1658,7 +1669,7 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
     It 'does not call a recorded survivor fixed when -ChangedLine left it out, and still does for one it evaluated' {
         # Nothing looked at the first, so it was not fixed. The second was killed in the same run,
         # and forgetting it would give the ratchet slack.
-        $both = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/a.ps1:Get-Other:+ -> -": "" }' | ConvertFrom-Json
+        $both = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/a.ps1:Get-Other:+ -> -": "" }' | ConvertFrom-Json -AsHashtable
         $f = Get-PSMutationSurvivorBaselineFault -Baseline $both -MutateFiles $script:mutate `
             -Results @(script:Sv -File 'src/a.ps1' -Fn 'Get-Other' -Desc '+ -> -' -Status 'Killed') `
             -Unexamined @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-Thing'; Line = 7; Description = '-gt -> -le' })
@@ -1670,7 +1681,7 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
         # b.ps1 was not mutated, so its entry says nothing about whether the mutant still survives.
         # a.ps1 was, and its mutant was killed: letting that entry off too would give the ratchet
         # slack in exactly the file the change touched.
-        $both = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/b.ps1:Get-Other:+ -> -": "" }' | ConvertFrom-Json
+        $both = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/b.ps1:Get-Other:+ -> -": "" }' | ConvertFrom-Json -AsHashtable
         $f = Get-PSMutationSurvivorBaselineFault -Baseline $both -MutateFiles @('src/a.ps1', 'src/b.ps1') `
             -InScopeFile @('src/a.ps1') `
             -Results @(script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc '-gt -> -le' -Status 'Killed')
@@ -1712,7 +1723,7 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
         # Nobody caught any of these. Called fixed, each would send the reader to -UpdateBaseline,
         # which drops the entry while the code is tested less than before. The last one WAS killed,
         # in the same run, so the message cannot pass by calling everything left out.
-        $recorded = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/a.ps1:Get-Log:+ -> -": "", "src/a.ps1:Get-Bad:0 -> 1": "", "src/a.ps1:Get-Worse:0 -> 1": "", "src/a.ps1:Get-Done:1 -> 2": "" }' | ConvertFrom-Json
+        $recorded = '{ "src/a.ps1:Get-Thing:-gt -> -le": "", "src/a.ps1:Get-Log:+ -> -": "", "src/a.ps1:Get-Bad:0 -> 1": "", "src/a.ps1:Get-Worse:0 -> 1": "", "src/a.ps1:Get-Done:1 -> 2": "" }' | ConvertFrom-Json -AsHashtable
         $exclusion = [pscustomobject]@{
             Uncovered  = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-Thing'; Line = 7; Description = '-gt -> -le' })
             IgnoredRow = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-Log'; Line = 9; Description = '+ -> -' })
@@ -1734,7 +1745,7 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
 
     It 'does not say that no test caught it when the tests caught a twin of the mutant left out' -ForEach @('Killed', 'TimedOut') {
         # The text of the other mutant differs in case, so its verdict says nothing about this entry.
-        $recorded = '{ "src/a.ps1:Get-T:+ -> -": "", "src/a.ps1:Get-T:''a'' -> ''''": "" }' | ConvertFrom-Json
+        $recorded = '{ "src/a.ps1:Get-T:+ -> -": "", "src/a.ps1:Get-T:''a'' -> ''''": "" }' | ConvertFrom-Json -AsHashtable
         $exclusion = [pscustomobject]@{ Uncovered = @(
                 [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-T'; Line = 2; Description = '+ -> -' }
                 [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-T'; Line = 2; Description = "'a' -> ''" }) }
@@ -1757,7 +1768,7 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
 
     It 'does not call an entry declared equivalent when the declaration is about a mutant in other case' {
         $eq = [pscustomobject]@{ "src/a.ps1:Get-Thing:'ABC' -> ''" = 'about the other one' }
-        $recorded = '{ "src/a.ps1:Get-Thing:''abc'' -> ''''": "" }' | ConvertFrom-Json
+        $recorded = '{ "src/a.ps1:Get-Thing:''abc'' -> ''''": "" }' | ConvertFrom-Json -AsHashtable
         $rows = @(script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc "'abc' -> ''" -Status 'Survived')
         @(Get-PSMutationSurvivorBaselineFault -Results $rows -Baseline $recorded -MutateFiles $script:mutate -Equivalents $eq).Count | Should-Be 0
         # The file and the function are names, which PowerShell reads without case.
@@ -1768,7 +1779,7 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
 
     It 'does not accept a survivor whose description differs from the recorded one only in case' {
         # Two string literals are two mutants. Accepting one must not accept the other.
-        $recorded = '{ "src/a.ps1:Get-Thing:''abc'' -> ''''": "" }' | ConvertFrom-Json
+        $recorded = '{ "src/a.ps1:Get-Thing:''abc'' -> ''''": "" }' | ConvertFrom-Json -AsHashtable
         $f = Get-PSMutationSurvivorBaselineFault -Baseline $recorded -MutateFiles $script:mutate -Results @(
             (script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc "'abc' -> ''" -Status 'Survived')
             (script:Sv -File 'src/a.ps1' -Fn 'Get-Thing' -Desc "'ABC' -> ''" -Status 'Survived')
@@ -1825,7 +1836,7 @@ Describe 'Get-PSMutationUpdatedSurvivorBaseline' {
         # format, and it did not change here -- sharing the report's constant would have
         # re-versioned a file nothing about which moved.
         $b.schemaVersion | Should-Be 1
-        @($b.survivors.PSObject.Properties.Name) | Should-BeCollection @('src/a.ps1:A:d', 'src/z.ps1:Z:d')
+        @($b.survivors.Keys) | Should-BeCollection @('src/a.ps1:A:d', 'src/z.ps1:Z:d')
     }
 
     It 'keys by FUNCTION, not by line, so an entry survives a line moving' {
@@ -1833,7 +1844,7 @@ Describe 'Get-PSMutationUpdatedSurvivorBaseline' {
         # anything above it is edited, and an entry nobody can trust is one nobody reads.
         $b = Get-PSMutationUpdatedSurvivorBaseline -Results @(
             [pscustomobject]@{ File = 'src/a.ps1'; Function = 'A'; Description = 'd'; Status = 'Survived'; Line = 400 })
-        @($b.survivors.PSObject.Properties.Name) | Should-BeCollection @('src/a.ps1:A:d')
+        @($b.survivors.Keys) | Should-BeCollection @('src/a.ps1:A:d')
     }
 
     It 'writes an empty map for a run with nothing surviving' {
@@ -1841,10 +1852,7 @@ Describe 'Get-PSMutationUpdatedSurvivorBaseline' {
         # -UpdateBaseline would refuse the one run everybody wants.
         $b = Get-PSMutationUpdatedSurvivorBaseline -Results @(
             [pscustomobject]@{ File = 'src/a.ps1'; Function = 'A'; Description = 'd'; Status = 'Killed'; Line = 1 })
-        # @( ) around the PROPERTIES, not around their Names. Member enumeration over an empty
-        # collection yields $null, so @(....Properties.Name).Count is 1 where there are none; and
-        # the collection exposes no .Count of its own, which comes back $null. Measured all three.
-        @($b.survivors.PSObject.Properties).Count | Should-Be 0
+        $b.survivors.Count | Should-Be 0
         # And it must serialise as {} rather than null -- this is the state a project reaches when
         # the debt is paid off, and a null there would read as "no baseline" on the next run.
         ($b | ConvertTo-Json -Compress) | Should-MatchString '"survivors":\{\}'
@@ -1924,6 +1932,21 @@ Describe 'Invoke-PSMutationSurvivorBaseline' {
         $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor `
             -MutateFiles @('src/a.ps1') -Quiet
         @($f).Count | Should-Be 0
+    }
+
+    It 'records two survivors that differ only in case, and accepts both in the next run' {
+        # The next run is the point: with one of the two lost, it fails on code that did not change,
+        # and writing the baseline again gives the same file.
+        $pair = @("'ABC' -> ''", "'abc' -> ''" | ForEach-Object {
+                [pscustomobject]@{ File = 'src/a.ps1'; Function = 'F'; Line = 1; Description = $_; Status = 'Survived' } })
+        $null = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $pair -MutateFiles @('src/a.ps1') -Update -Quiet
+        $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $pair -MutateFiles @('src/a.ps1') -Quiet
+        @($f).Count | Should-Be 0
+        # Each stands for itself: with one of them killed, only its entry is out of date.
+        $pair[0].Status = 'Killed'
+        $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $pair -MutateFiles @('src/a.ps1') -Quiet
+        @($f).Count | Should-Be 1
+        $f[0] | Should-BeString "src/a.ps1:F:'ABC' -> '' is accepted in the baseline but no longer survives. Re-run with -UpdateBaseline so it cannot quietly come back." -CaseSensitive
     }
 
     It 'hands the scope of a -ChangedFile run to the check' {
