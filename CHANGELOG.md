@@ -17,9 +17,31 @@ too good. Such a mutant now runs once more, with no other mutant beside it, and 
 mutant that really hangs costs its limit twice, so a run with many of them takes longer. A score can go
 down where a wrong kill disappears.
 
-**A report with a mutant that ran out of time only once is never merged into or resumed.** That is any
-report from before 0.11.0 that has a timeout. Run the full set once. The report says so in the new field
-`timeoutsRepeated`.
+**Any other kill that names no failed test now needs a second run too.** That is a mutant that ended its
+worker process, or a test file that failed outside its tests. Something an earlier mutant left behind can
+cause both.
+
+**What the tests of a cut-off mutant leave behind no longer counts for another mutant.** Tests that are
+stopped do not clean up. A file they left in the sandbox could fail the second run of that mutant, and
+every later mutant in the same worker, which then all counted as killed. After such a mutant the worker
+now starts again with a new copy of the sandbox.
+
+**A mutant that removes the loaded modules no longer damages the ones after it.** With several versions of
+Pester installed and an older one in use, PowerShell then loaded the newest over it, and every later
+mutant in that worker counted as killed. That worker is now replaced.
+
+**`-Incremental` no longer misses a file because of a variable inside PSMutant.** It measured which files the
+tests run in its own scope, where a variable the tests did not set, such as `$Source`, had a value. When
+the code under test then took another path, a changed file could be missed and an old verdict reused.
+
+**A report with a kill that ran only once and names no failed test is never reused.** That is a report from
+before 0.11.0 that has a timeout, a mutant that ended its worker, or a test file that failed outside its
+tests. `-MergeIntoBaseline` and `-ResumeFrom` refuse it, so run the full set once. New reports say that
+these kills ran twice in the field `unnamedKillsRepeated`.
+
+**The check before the first mutant explains a hang or a crash better.** When a suite passed in a worker, and
+then runs out of time or ends the worker when it runs again, the message now says that a test file may
+have left something behind.
 
 **`-ChangedFile` now finds a changed file that is reached through a link.** With `-SourceRoot` on a
 junction or symbolic link to a package, or on a PowerShell drive, and with a folder in the package that is
@@ -79,6 +101,7 @@ with another temp folder.
   `PSMutation.Preparation.ps1`, the covered lines and the choice of mutants in `PSMutation.Coverage.ps1`,
   and what an outcome means in `PSMutation.Verdict.ps1`. Each has its own covering suite, and every
   mutant kept its verdict.
+- A folder is removed only when its name is that of a sandbox.
 - The self-mutation run on GitHub is divided by whole files and no longer cuts a file by line number.
 
 ## [0.10.1] - 2026-12-28

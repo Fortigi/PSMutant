@@ -329,6 +329,7 @@ function Invoke-PSMutationRun {
     # is fine in an ordinary session and throws under StrictMode, which is a consumer's choice
     # rather than this module's.
     $workerSandbox = @()
+    $spare = New-PSMutationSpareSandbox -Subtrees $subtrees
     try {
         $ctx = Get-PSMutationRunContext -Cfg $cfg -SourceRoot $root -SandboxRoot $sandbox `
             -Subtrees $subtrees -ListOnly:$ListOnly -Recheck:([bool]$RecheckFrom) `
@@ -365,6 +366,7 @@ function Invoke-PSMutationRun {
         # what the context built. Assigning through $exec rather than passing -Candidates beside
         # the splat, which PowerShell refuses as a parameter given twice.
         $exec.Candidates = $cands
+        $exec.Spare = $spare
         Write-PSMutationOutput -Quiet:$Quiet -Lines $resume.Lines
         # One extra sandbox per worker past the first, created HERE rather than beside the
         # primary one. The prelude above throws on a red baseline and on a config path the
@@ -532,7 +534,7 @@ function Invoke-PSMutationRun {
         # the run, or a long-lived host keeps a Pester-loaded runspace per worker per completed
         # run -- which is now a multiple rather than one.
         Close-PSMutationWarmRunspacePool
-        foreach ($dir in (@($sandbox) + @($workerSandbox))) { Remove-PSMutationSandbox -SandboxRoot $dir }
+        foreach ($dir in (@($sandbox) + @($workerSandbox) + @($spare.Made))) { Remove-PSMutationSandbox -SandboxRoot $dir }
     }
 }
 

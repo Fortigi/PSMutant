@@ -60,12 +60,16 @@ BeforeAll {
         'PSMutation.Incremental.ps1 -> PSMutation.Coverage.ps1'
         'PSMutation.Incremental.ps1 -> PSMutation.Preparation.ps1'
         'PSMutation.Incremental.ps1 -> PSMutation.Sandbox.ps1'
+        # The isolated Pester that measures what a suite runs.
+        'PSMutation.Incremental.ps1 -> PSMutation.Pester.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Config.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Output.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Report.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Preparation.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Runner.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Sandbox.ps1'
+        # Which kills of a prior report needed a second run.
+        'PSMutation.Recheck.ps1 -> PSMutation.Verdict.ps1'
 
         # Everything that decides what a run should SAY depends on the seam that defines
         # what a line is. The arrows point this way and must not reverse: Output.ps1

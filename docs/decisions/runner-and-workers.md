@@ -89,8 +89,9 @@ worker. Six things about it:
   unbound `$ConfigFile` found `Invoke-PSMutation`'s own. Both suites were green under Invoke-Pester and
   red under PSMutant. `Invoke-PSMutationIsolatedPester` costs one runspace and one Pester import,
   about 0.4s, and coverage still works there -- the end-to-end exact mutant counts under
-  `coveredLinesOnly` say so. `Get-PSMutationSuiteDependency` still calls Pester in the session; it
-  only reads which files a suite touched, and moving it is a separate change.
+  `coveredLinesOnly` say so. `Get-PSMutationSuiteDependency` runs there too (#325): in the session, code
+  that reads an unset `$Source` took another path than it does against a mutant, and the helper it then
+  skipped was missing from the key of `-Incremental`, which reused an old kill after that helper changed.
 - **Pester is handed over by its MANIFEST** (#322). `Get-Module`'s `.Path` names `Pester.psm1`, and
   imported by that Pester reports version 0.0, so a test file opening with a versioned
   `#Requires -Modules Pester` cannot load -- 82 of 85 files in one consumer did. Before #248 every such
@@ -113,8 +114,8 @@ would fill it as fast as the serial runs do. Eight things about it are easy to u
 - **For a SOURCE file, escaping `CodeCoverage.Path` is only half.** Pester then passes the plain path to
   `Set-PSBreakpoint -Script`, a wildcard too, so `a[1].ps1` got its breakpoints in `a1.ps1` or nowhere,
   without an error. `Use-PSMutationLiteralBreakpoint` replaces that command in the baseline's own Pester,
-  and only when a path needs it, because it reaches inside Pester. `Get-PSMutationSuiteDependency` runs
-  the session's Pester, which must not be changed, so there such a file always counts as a dependency.
+  and only when a path needs it, because it reaches inside Pester. `Get-PSMutationSuiteDependency` goes
+  through the same function, so it measures such a file as well.
 - **The copies belong to the baseline** (`Get-PSMutationRunBaseline` makes and removes them, red or
   green). Two test files running at once in one tree can meet in a file they both write, and a red
   baseline for that reason is not one the consumer's CI ever shows. A copy costs about 1.5s on a
@@ -434,16 +435,46 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     the first timeout would have to wait: finished mutants are recorded in order, and an interrupted run
     would lose them all. The same limit, because a shorter one needs its own argument and its own
     measurement.
-  - **On the same worker.** Its tests are cut off before they clean up, and a file they leave in that
-    sandbox copy can fail the second run and every later mutant there. That was so before the second run
-    existed. On another worker the second run would be safe from it, but a mutant that really hangs would
-    then spoil two copies instead of one, and those are far more common than slow survivors.
+  - **On the same worker, made new first**, as the next point describes. In the old copy the second run would
+    fail on what the first one left there.
   - **With one worker too.** Another program can make the machine busy just as well, and one rule is
     easier to trust than two.
   - **The run limit gives every mutant one more budget that is not divided by the workers**, because a
     second run is alone. Left out, a run on 32 workers at the 15-second floor would be stopped as hung when
     about 6 in 100 mutants ran out of time.
+  - **The stall check looks only at the run that decides.** A first run whose bound did not fire, as after a
+    machine slept, is repaired by the second one, so there is nothing to stop the run for.
   - **What it cannot see** is another program that keeps the machine busy through both runs.
+
+- **A kill that names no failed test counts only when a second run says it too, and its worker is made new**
+  (#394, #401). Such a kill is a guess: the mutant ran out of time, its worker process died, or a test file
+  failed outside its tests. All three can come from what an earlier mutant left behind. In the full
+  self-run 3 of 2843 mutants are killed that way, so the second run costs next to nothing.
+
+  - **New process and new sandbox copy.** Tests that are cut off never reach their `AfterAll`. A file they
+    left failed the second run of the same mutant, and a test in another suite, for as long as that worker
+    lived. On main one example gave a hanging mutant "Killed by waits" and another gave a survivor
+    "Killed by needs no data"; both are right now.
+  - **Copied from a spare copy no test runs in**, made when the loop starts and not before the green check: a
+    test file may need what another one left in the sandbox, and in that state every suite has just
+    passed. A copy of an earlier state was never tried.
+  - **A new folder each time.** On Windows a process that was just ended can still hold a file in the old one,
+    and with one worker a cut-off test can still be running there. The primary sandbox is never removed,
+    because the report is made from it.
+  - **Replaced before the worker's next mutant**, not at once: after the last mutant nothing needs it.
+  - **Only a timeout needs a run alone.** A crash does not come from a busy machine, so its second run is
+    beside the others. A crash and then a timeout makes three runs, which is the most there can be.
+  - **A changed Pester closes the worker.** A mutant that removes every module removes Pester too. PowerShell
+    then loads the NEWEST installed Pester by name, over the assembly of the older one, and every later file
+    fails with "The property 'Reason' cannot be found on this object". Seen with 6.2.0 in use and 6.3.0
+    installed: 8 survivors counted as killed. The child compares where `Invoke-Pester` comes from before and
+    after.
+  - **What is left**: a mutant killed by a named test can also leave something behind, because a test that
+    fails skips its own last lines. Replacing the worker after every kill costs a new process per mutant.
+    Running each suite unmutated again after a batch of mutants, and taking the batch back when it fails,
+    would close it, but makes a run of a project with many suites two to three times as long. Checking a
+    sample gives no guarantee, only a chance.
+    Putting back only the files that changed in the copy is cheap, but does not cover variables; not tried yet.
 
 - **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
   `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`

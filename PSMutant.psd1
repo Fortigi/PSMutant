@@ -45,7 +45,12 @@
 - killersFirst is gone, and a config that still has it stops with an error.
 - A report made with killersFirst on is never merged into or resumed.
 - A mutant that runs out of time once no longer counts as killed.
-- A report with a mutant that ran out of time only once is never merged into or resumed.
+- Any other kill that names no failed test now needs a second run too.
+- What the tests of a cut-off mutant leave behind no longer counts for another mutant.
+- A mutant that removes the loaded modules no longer damages the ones after it.
+- -Incremental no longer misses a file because of a variable inside PSMutant.
+- A report with a kill that ran only once and names no failed test is never reused.
+- The check before the first mutant explains a hang or a crash better.
 - -ChangedFile now finds a changed file that is reached through a link.
 - A Windows path in quotes is read as a path.
 - A changed name that is no file on disk is now listed in the output.

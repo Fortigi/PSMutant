@@ -252,10 +252,11 @@ be withdrawn — and runs, in order:
     job green. A new one is refused until it is listed, because an unlisted check could be deleted later
     unseen. It also refuses `steps.<id>` for an id no earlier step of the job has, and an `os` matrix whose
     job does not run on `matrix.os`. A name used twice is refused, since the second hides that the first is gone.
-    A step whose command is emptied, or ends in `|| true`, is not seen.
+    A step whose command is emptied, or ends in `|| true`, is not seen, and neither is a listed name put on
+    another step in place of the real one.
   - **A step can also run and prove nothing.** `Get-PSMutantStepInputFault` refuses a `shell` other than plain
     `pwsh`, which can end with exit code 0 after a failure, a checkout with `ref` or `repository`, which tests
-    something other than the change, and a `PART` that is not the machine's own. A workflow without its
+    something other than the change, and a fixed `PART`, `PARTS` or `NEEDS`. A workflow without its
     `pull_request` trigger, or with a `paths` filter, needs no rule here: `test` then never reports, and a merge waits for it.
   - **`test` reads `ci.yml` itself,** with `Test-PSMutantJobResult.ps1`. The unit tests hold the same rules, but
     they run inside `gates`: `continue-on-error` on `gates` would turn their own failure into success.

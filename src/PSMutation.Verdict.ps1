@@ -124,6 +124,15 @@ function Get-PSMutationVerdict {
     }
 }
 
+function Test-PSMutationUnnamedKill {
+    # Whether this row counts as a kill although no failed test is named for it: a timeout, a worker
+    # process that died, or a test file that failed outside its tests. Pure.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Row)
+    return $Row.Status -eq 'TimedOut' -or ($Row.Status -eq 'Killed' -and @($Row.KilledBy).Count -eq 0)
+}
+
 function New-PSMutationResultRow {
     <#
     .SYNOPSIS

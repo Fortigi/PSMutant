@@ -722,6 +722,11 @@ function Invoke-PSMutationChild {
     param(
         $tests, $recordAllKillers, [string]$sandboxRoot
     )
+    # Where the Pester comes from that this run gets. Asked again at the end: a mutant can remove the
+    # worker's Pester, and a command that is gone is loaded again from the newest Pester installed. Defined
+    # in here, because only this function's text reaches a worker.
+    function Get-PesterBase { (Get-Command Invoke-Pester -ErrorAction Ignore).Module.ModuleBase }
+    $pesterBase = Get-PesterBase
     # Every module loaded from THIS worker's sandbox is removed first (#249). The runspace is
     # reused across mutants, and `Import-Module` without -Force hands back a module already
     # loaded -- measured: after the file changed, the second import returned the old code. So
@@ -792,6 +797,7 @@ function Invoke-PSMutationChild {
     # run once, and nothing here should rest on which a given Pester returns.
     [pscustomobject]@{
         Result = [string]$r.Result; Ran = $r.PassedCount + $r.FailedCount
+        PesterReplaced = (Get-PesterBase) -ne $pesterBase
         Killers = @(foreach ($t in $r.Failed) { $t.ExpandedName })
         KillerError = @(Get-KillerError -Failed $r.Failed)
         FailedFile = @(Get-FailedFile -Containers $r.Containers -Root $sandboxRoot)

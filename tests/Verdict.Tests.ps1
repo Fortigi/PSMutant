@@ -169,6 +169,18 @@ Describe 'Get-PSMutationKillerReason' {
     }
 }
 
+Describe 'Test-PSMutationUnnamedKill' {
+    It '<Expected> for <Name>' -ForEach @(
+        @{ Name = 'a timeout'; Status = 'TimedOut'; KilledBy = @(); Expected = $true }
+        @{ Name = 'a kill with no failed test'; Status = 'Killed'; KilledBy = @(); Expected = $true }
+        @{ Name = 'a kill by a test'; Status = 'Killed'; KilledBy = @('t'); Expected = $false }
+        # Nobody failed for a survivor either, and it needs no second run.
+        @{ Name = 'a survivor'; Status = 'Survived'; KilledBy = @(); Expected = $false }
+    ) {
+        Test-PSMutationUnnamedKill -Row ([pscustomobject]@{ Status = $Status; KilledBy = $KilledBy }) | Should-Be $Expected
+    }
+}
+
 Describe 'New-PSMutationResultRow' {
     BeforeAll {
         $script:rowCandidate = [pscustomobject]@{ Id = 3; Function = 'F'; Line = 2; Operator = 'BinaryOperator'; Description = '-gt -> -le' }

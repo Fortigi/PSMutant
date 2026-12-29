@@ -1175,8 +1175,10 @@ Describe 'Get-PSMutantMissingCheckFault' {
             Should-BeCollection @("The job 'b' reads steps.p, but no step before that has 'id: p' in the same job. Its outputs are then empty, without an error.")
     }
 
-    It 'accepts the outputs of a job, which are written above its steps' {
-        $job = 'jobs:', '  b:', '    outputs:', '      y: ${{ steps.p.outputs.y }}', '    steps:', '      - name: x', '        id: p'
+    It 'accepts the outputs of a job, written <Where> its steps' -ForEach @(
+        @{ Where = 'above'; Job = 'jobs:', '  b:', '    outputs:', '      y: ${{ steps.p.outputs.y }}', '    steps:', '      - name: x', '        id: p' }
+        @{ Where = 'below'; Job = 'jobs:', '  b:', '    steps:', '      - name: x', '        id: p', '    outputs:', '      y: ${{ steps.p.outputs.y }}' }
+    ) {
         @(Get-PSMutantStepIdFault -Line $job).Count | Should-Be 0
         @(Get-PSMutantStepIdFault -Line ($job -replace 'id: p', 'id: q')).Count | Should-Be 1
     }
@@ -1254,6 +1256,10 @@ Describe 'Get-PSMutantMissingCheckFault' {
         @{ Line = '          ref: main'; Say = "ci.yml has 'ref: main'*" }
         @{ Line = '        with: { repository: a/b }'; Say = "ci.yml has 'repository: a/b*" }
         @{ Line = '          PART: runner'; Say = "ci.yml sets PART to 'runner'*" }
+        @{ Line = '          Ref: main'; Say = "ci.yml has 'Ref: main'*" }
+        @{ Line = '        with: { REPOSITORY: a/b }'; Say = "ci.yml has 'REPOSITORY: a/b*" }
+        @{ Line = '        Shell: bash'; Say = "ci.yml has the shell 'bash'*" }
+        @{ Line = '          NEEDS: ''{"gates":{"result":"success"}}'''; Say = "ci.yml sets NEEDS to '*" }
         @{ Line = '          PARTS: 5'; Say = "ci.yml sets PARTS to '5'*" }
     ) {
         $f = @(Get-PSMutantStepInputFault -Line (@('        shell: pwsh', '          PART: ${{ matrix.part }}', '          PARTS: ${{ strategy.job-total }}') + $Line))

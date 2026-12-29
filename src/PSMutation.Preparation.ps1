@@ -778,7 +778,8 @@ function Get-PSMutationWorkerGreenFault {
         baseline just said it was -- and the reader needs to know where else it was run.
 
         -Again is for the run after every other suite. The suite has passed in a worker by then, so
-        the sandbox is not the cause, and saying so would send the reader to the wrong place.
+        neither the sandbox nor the time limit is the cause on its own, and saying so would send the
+        reader to the wrong place.
     .OUTPUTS
         [string] the refusal, or $null.
     #>
@@ -798,11 +799,13 @@ function Get-PSMutationWorkerGreenFault {
         return "The unmutated covering suite ran no test in a clean runspace: $where. Every test in it was skipped or never discovered, so it cannot pass a verdict on any mutant it covers."
     }
     if ($Run.Result -eq 'Passed') { return $null }
+    $left = $Again ? (' It passed there before, so a test file may leave something behind that causes this, such as a ' +
+        'process, a lock or a file -- this suite itself or another one.') : ''
     if ($Run.Result -eq 'TimedOut') {
-        return "The unmutated covering suite did not finish within the per-mutant timeout of $TimeoutSeconds s: $where. Every mutant it covers would time out, and a timeout scores with the kills."
+        return "The unmutated covering suite did not finish within the per-mutant timeout of $TimeoutSeconds s: $where. Every mutant it covers would time out, and a timeout scores with the kills.$left"
     }
     if ($Run.Result -eq 'Crashed') {
-        return "The unmutated covering suite ended the worker process running it: $where. Something in it calls [Environment]::Exit or overflows the stack, and every mutant it covers would be scored Killed by that rather than by a test."
+        return "The unmutated covering suite ended the worker process running it: $where. Something in it calls [Environment]::Exit or overflows the stack, and every mutant it covers would be scored Killed by that rather than by a test.$left"
     }
     # Named, and capped at ten, as the baseline guard does: a suite that fails in a worker usually
     # fails every test it has, and the first name is the one most likely to explain them.

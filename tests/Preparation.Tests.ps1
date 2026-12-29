@@ -1387,6 +1387,16 @@ Describe 'Get-PSMutationWorkerGreenFault' {
             -Suite @('a.Tests.ps1') -WorkerId 1 -TimeoutSeconds 7
         $f | Should-Be 'The unmutated covering suite did not finish within the per-mutant timeout of 7 s: a.Tests.ps1 in worker 1. Every mutant it covers would time out, and a timeout scores with the kills.'
     }
+
+    It 'says of a <Result> suite that passed before that something may have been left behind' -ForEach @(
+        @{ Result = 'TimedOut'; End = 'a timeout scores with the kills.' }
+        @{ Result = 'Crashed'; End = 'scored Killed by that rather than by a test.' }
+    ) {
+        # Without it the reader looks for a limit that is too short, or for an exit call.
+        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = $Result; Killers = @() }) `
+            -Suite @('a.Tests.ps1') -WorkerId 1 -TimeoutSeconds 7 -Again
+        $f | Should-BeLikeString "The unmutated covering suite *$End It passed there before, so a test file may leave something behind that causes this, such as a process, a lock or a file -- this suite itself or another one."
+    }
 }
 
 Describe 'the schedule of the unmutated check' {

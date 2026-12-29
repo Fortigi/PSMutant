@@ -158,33 +158,42 @@ Describe 'Get-PSMutationSuiteDependency' {
             Should-BeCollection @('src/a.ps1')
     }
 
-    It 'always counts a source file with [ ] in its name, beside the ones it measures' {
-        # No breakpoint reaches such a file here. Left out, a change to it would reuse an old verdict.
+    It 'measures a source file with [ ] in its name too' {
+        # Read as a wildcard its breakpoints are never hit, and a change to it would reuse an old verdict.
         $root = NewTree @{
             'src/h[1].ps1'      = 'function Get-H { 1 }'
+            'src/n[1].ps1'      = 'function Get-N { 3 }'
             'src/a.ps1'         = 'function Get-A { Get-H }'
-            'src/never.ps1'     = 'function Get-N { 3 }'
-            'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/h[1].ps1"; . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
+            'tests/a.Tests.ps1' = 'BeforeAll { foreach ($f in ''h[1]'', ''n[1]'', ''a'') { . "$PSScriptRoot/../src/$f.ps1" } }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
         }
-        $suite = @((Join-Path $root 'tests/a.Tests.ps1'))
-        Get-PSMutationSuiteDependency -Suite $suite -Source @('src/a.ps1', 'src/h[1].ps1', 'src/never.ps1') -SandboxRoot $root |
+        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1', 'src/h[1].ps1', 'src/n[1].ps1') -SandboxRoot $root |
             Should-BeCollection @('src/a.ps1', 'src/h[1].ps1')
-        # With nothing left to measure there is no run, and the file still counts.
-        Mock Invoke-Pester { throw 'must not run' }
-        Get-PSMutationSuiteDependency -Suite $suite -Source @('src/h[1].ps1') -SandboxRoot $root | Should-BeCollection @('src/h[1].ps1')
+    }
+
+    It 'measures the suite where it cannot see a variable of this module' {
+        # A mutant's run finds no $Source and calls the helper. Measured where one is set, the suite takes the
+        # other branch, the helper is not in the key, and a changed helper leaves an old verdict standing.
+        $root = NewTree @{
+            'src/a.ps1'         = 'function Get-A { if ($Source) { 1 } else { Get-H } }'
+            'src/helper.ps1'    = 'function Get-H { 1 }'
+            'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/helper.ps1"; . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
+        }
+        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1', 'src/helper.ps1') -SandboxRoot $root |
+            Should-BeCollection @('src/a.ps1', 'src/helper.ps1')
     }
 
     It 'asks Pester for no CI output of its own' {
         # Under a CI, Pester's Auto prints a run that fails as a whole as an error annotation the
         # pull request then shows; this measurement reports its own failure, naming the suite.
-        Mock Invoke-Pester { throw 'stopped after the configuration was read' }
-        { Get-PSMutationSuiteDependency -Suite @('t.Tests.ps1') -Source @('src/a.ps1') -SandboxRoot ([System.IO.Path]::GetTempPath()) } |
-            Should-Throw -ExceptionMessage 'stopped after the configuration was read'
-        Should-Invoke Invoke-Pester -Exactly 1 -ParameterFilter { $Configuration.Output.CIFormat.Value -eq 'None' }
+        Mock Invoke-PSMutationIsolatedPester { throw 'stopped after the configuration was read' }
+        $root = [System.IO.Path]::GetTempPath()
+        { Get-PSMutationSuiteDependency -Suite @((Join-Path $root 't.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root } |
+            Should-Throw -ExceptionMessage 'could not measure what t.Tests.ps1 runs: stopped after the configuration was read'
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.Output.CIFormat.Value -eq 'None' }
     }
 
     It 'runs nothing when there is no source to measure' {
-        Mock Invoke-Pester { throw 'must not run' }
+        Mock Invoke-PSMutationIsolatedPester { throw 'must not run' }
         @(Get-PSMutationSuiteDependency -Suite @('t.Tests.ps1') -Source @() -SandboxRoot ([System.IO.Path]::GetTempPath())).Count | Should-Be 0
     }
 
@@ -243,31 +252,6 @@ Describe 'Get-PSMutationSuiteDependency' {
     }
 }
 
-Describe 'Get-PSMutationDependencyFault (#305)' {
-    It 'says nothing for a run that passed and wrote nothing' {
-        Should-BeNull -Actual (Get-PSMutationDependencyFault -Result ([pscustomobject]@{ Result = 'Passed' }) -Written @())
-    }
-
-    It 'trusts a run that passed, whatever its tests caused to be written' {
-        # Every Should-Throw writes an error. Read as faults, they left no suite of this repo with
-        # a key on #306's first CI run.
-        Should-BeNull -Actual (Get-PSMutationDependencyFault -Result ([pscustomobject]@{ Result = 'Passed' }) -Written @('provoked'))
-    }
-
-    It 'explains a run with no result by the first error it wrote -- one error is enough' {
-        Get-PSMutationDependencyFault -Result $null -Written @('first', 'second') | Should-Be 'first'
-        Get-PSMutationDependencyFault -Result $null -Written @('only') | Should-Be 'only'
-    }
-
-    It 'says when Pester returned nothing, or the run did not pass' {
-        Get-PSMutationDependencyFault -Result $null -Written @() | Should-Be 'Pester returned no result'
-        Get-PSMutationDependencyFault -Result ([pscustomobject]@{ Result = 'Failed' }) -Written @('x') |
-            Should-Be "the suite's run ended 'Failed'"
-        Get-PSMutationDependencyFault -Result ([pscustomobject]@{ Result = 'Failed' }) -Written @() |
-            Should-Be "the suite's run ended 'Failed'"
-    }
-}
-
 Describe 'Read-PSMutationIncrementalPrior' {
     BeforeAll {
         function script:WriteReport {
@@ -294,6 +278,15 @@ Describe 'Read-PSMutationIncrementalPrior' {
     It 'gives nothing from a report decided under another basis' {
         $p = WriteReport @{ incremental = @{ basis = (Basis -Pester '5.7.1'); files = @{} }; mutants = @() }
         (Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis)).Reason | Should-Be "its pester was '5.7.1' and is '6.2.0' now"
+    }
+
+    It 'gives nothing from a report whose timeouts may have run only once' {
+        # A build from before the second run can have the same version, so the basis does not refuse it.
+        $doc = @{ incremental = @{ basis = (Basis); files = @{} }; mutants = @((Row 'src/a.ps1' 1 'TimedOut')) }
+        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis)).Reason |
+            Should-BeLikeString 'that report counts 1 mutant(s) as killed after one run*'
+        $doc.unnamedKillsRepeated = $true
+        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis)).Reason | Should-Be ''
     }
 
     It 'gives each file''s record and each row by file and id' {

@@ -1438,18 +1438,19 @@ function Get-PSMutantStepInputFault {
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line)
-    $part = @{ PART = '${{ matrix.part }}'; PARTS = '${{ strategy.job-total }}' }
+    # With a fixed part every machine does the same one; with a fixed result a red job reads as green.
+    $fixed = @{ PART = '${{ matrix.part }}'; PARTS = '${{ strategy.job-total }}'; NEEDS = '${{ toJSON(needs) }}' }
     foreach ($l in $Line) {
-        if ($l -match '^\s*#' -or $l -cnotmatch '(?:^|[\s{,])["'']?(shell|ref|repository|PARTS?)["'']?\s*:(.*)$') { continue }
+        # An action reads its inputs without regard to case, so `Ref` is `ref`. PART is not the `part` of the matrix.
+        if ($l -match '^\s*#' -or $l -cnotmatch '(?:^|[\s{,])["'']?((?i:shell|ref|repository)|PARTS?|NEEDS)["'']?\s*:(.*)$') { continue }
         $key = $Matches[1]
         $value = Get-PSMutantYamlText -Text $Matches[2]
-        if ($key -ceq 'shell') {
+        if ($key -eq 'shell') {
             # One with a command line of its own can end with exit code 0 after a failure.
             if ($value -cne 'pwsh') { "ci.yml has the shell '$value', which can end well after a command failed. Write shell: pwsh." }
         }
-        elseif ($part.ContainsKey($key)) {
-            # Every machine then does the same part, and the other parts are done by none.
-            if ($value -cne $part[$key]) { "ci.yml sets $key to '$value', so the machines no longer divide the mutation run. Write ${key}: $($part[$key])." }
+        elseif ($fixed.ContainsKey($key)) {
+            if ($value -cne $fixed[$key]) { "ci.yml sets $key to '$value', so a check no longer looks at what it should. Write ${key}: $($fixed[$key])." }
         }
         else { "ci.yml has '${key}: $value', so its jobs can check out something other than this change. Take it out." }
     }
@@ -1504,6 +1505,8 @@ function Get-PSMutantStepIdFault {
     foreach ($l in $Line) {
         if ($l -match '^\s*#') { continue }
         if ($l -match '^  ([\w-]+):') { $job = $Matches[1]; $before[$job] = @(); $every[$job] = @(); $inStep = $false }
+        # A key of the job itself, which may also come after the steps.
+        if ($l -match '^    [\w-]+:') { $inStep = $false }
         if ($l -match '^      -(?:\s+(?:([&*])([\w-]+))?|$)') {
             # The id counts from the next step on: a step cannot read its own outputs.
             $before[$job] = $every[$job]
