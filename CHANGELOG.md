@@ -36,6 +36,10 @@ those versions cannot draw a progress bar on such a console.
 "Cannot process request because the process has exited". The mutant now gets its verdict and the run goes
 on, as on later versions.
 
+**On PowerShell 7.0 and 7.1 a run with worker processes no longer hangs now and then.** Closing a worker waited
+for its answer without a limit, and on those versions that answer can stay away. The process is now ended
+without asking.
+
 **On PowerShell 7.0 `ConditionForcing` works on a `switch` with a `default`.** The run stopped with "Cannot bind
 argument to parameter 'Tokens' because it is null".
 
