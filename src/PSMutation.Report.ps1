@@ -1131,7 +1131,7 @@ function Write-PSMutationReport {
         killersFirst = $false
         # Always written, and always true: a TimedOut row ran out of time twice, the second time alone.
         # Both options refuse a report that has such rows and does not say it.
-        timeoutsRepeated = $true
+        unnamedKillsRepeated = $true
         # Recorded for -MergeIntoBaseline, which carries over the status of every mutant a recheck
         # did not evaluate. Those statuses are only as good as the tests that produced them, and
         # nothing else in this document says anything about the tests.
@@ -1266,7 +1266,7 @@ function Write-PSMutationPartialReport {
         killersComplete = $KillersComplete
         # Both as in the full report. A resume refuses a report that does not say them.
         killersFirst  = $false
-        timeoutsRepeated = $true
+        unnamedKillsRepeated = $true
         mutants       = $Results
     }
     Save-PSMutationReportDocument -Document $document -ReportPath $ReportPath

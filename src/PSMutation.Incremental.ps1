@@ -118,18 +118,19 @@ function Get-PSMutationSuiteDependency {
         gives: the profiler tracer fails a test that touches a class. The suite's own test files are
         left out -- each key names them anyway.
 
-        THROWS when the measurement cannot be trusted (#305): Pester returned nothing (the first error
-        it wrote then says why), threw, or the suite did not pass. An error a passing test provokes
-        is not one of those. Each of those is a run that may have executed less than
-        the suite does, and a dependency list short of a file is a key that later calls a changed
-        verdict unchanged. What Pester writes is captured rather than left on the error stream,
-        because there it failed a CI step whose run had scored fine -- a pwsh step on GitHub fails on
-        any error written, for a measurement that only decides what the NEXT run may reuse.
+        In a runspace of its own, as the baseline runs. Called from here, Pester would run the suite
+        inside this module, where a variable the tests do not define finds one of the module's, such as
+        $Source. A suite that then takes another branch runs other files, and a file missing from the
+        key leaves an old verdict standing when it changes.
 
-        And the caller's $LASTEXITCODE is put back. Pester sets the GLOBAL one -- to the number of
-        failed tests, or -1 when it could not run -- and a GitHub pwsh step ends `exit
-        $LASTEXITCODE`, so the measurement failed the step even with its errors captured. Measured:
-        that, not the error stream, is what turned #304's first run red after it had scored 100%.
+        THROWS when the measurement cannot be trusted (#305): Pester returned nothing, threw, or the
+        suite did not pass. An error a passing test provokes is not one of those. Each of those is a
+        run that may have executed less than the suite does, and a dependency list short of a file is
+        a key that later calls a changed verdict unchanged.
+
+        What Pester writes, and the $LASTEXITCODE it sets, stay in that runspace. Either would fail a
+        pwsh step on GitHub whose run had scored fine, for a measurement that only decides what the
+        NEXT run may reuse.
     #>
     [OutputType([string[]])]
     [CmdletBinding()]
@@ -139,12 +140,7 @@ function Get-PSMutationSuiteDependency {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source,
         [Parameter(Mandatory)] [string]$SandboxRoot
     )
-    # A file with a wildcard character in its path is a dependency without being measured: Pester
-    # sets no breakpoint in it, and this run uses the session's own Pester, which is not ours to
-    # change. Counted when the suite never runs it, it costs a re-evaluation; missing, its change
-    # would leave an old verdict standing.
-    $odd, $measured = $Source.Where({ [WildcardPattern]::ContainsWildcardCharacters((Join-Path $SandboxRoot $_)) }, 'Split')
-    if ($measured.Count -eq 0) { return [string[]]@($odd | Sort-Object -Unique -CaseSensitive) }
+    if ($Source.Count -eq 0) { return [string[]]@() }
     $cfg = New-PesterConfiguration
     # Escaped, as every path handed to Pester is: a test file with [ ] in its name would not run, and
     # what it runs would be missing from the key.
@@ -153,42 +149,17 @@ function Get-PSMutationSuiteDependency {
     $cfg.Output.Verbosity = 'None'
     Set-PSMutationCiFormatOff -Output $cfg.Output
     $cfg.CodeCoverage.Enabled = $true
-    $cfg.CodeCoverage.Path = [string[]]@(foreach ($s in $measured) { Join-Path $SandboxRoot $s })
+    $cfg.CodeCoverage.Path = [string[]]@(foreach ($s in $Source) { [WildcardPattern]::Escape((Join-Path $SandboxRoot $s)) })
     # In the sandbox, which the run removes, as the baseline's is.
     $cfg.CodeCoverage.OutputPath = Join-Path $SandboxRoot 'coverage-dependencies.xml'
     Set-PSMutationCoverageBreakpoint -CodeCoverage $cfg.CodeCoverage
     $names = @(foreach ($s in $Suite) { ConvertFrom-PSMutationSandboxPath -Path $s -SandboxRoot $SandboxRoot }) -join ', '
-    $written = $null
-    $exitBefore = $global:LASTEXITCODE
-    # No catch: even "no test files were found" arrives as a written error under SilentlyContinue,
-    # and anything Pester still throws is caught by the caller, which treats it as unmeasured too.
-    try { $result = Invoke-Pester -Configuration $cfg -ErrorAction SilentlyContinue -ErrorVariable written }
-    finally { $global:LASTEXITCODE = $exitBefore }
-    $fault = Get-PSMutationDependencyFault -Result $result -Written @($written)
-    if ($fault) { throw "could not measure what $names runs: $fault" }
+    try { $result = Invoke-PSMutationIsolatedPester -Configuration $cfg }
+    catch { throw "could not measure what $names runs: $($_.Exception.GetBaseException().Message)" }
+    # The RESULT decides, not what Pester wrote: each Should-Throw of a passing test writes an error.
+    if ($result.Result -ne 'Passed') { throw "could not measure what $names runs: the suite's run ended '$($result.Result)'" }
     $ran = foreach ($c in $result.CodeCoverage.CommandsExecuted) { ConvertFrom-PSMutationSandboxPath -Path $c.File -SandboxRoot $SandboxRoot }
-    return [string[]]@(@($odd) + @($ran) | Sort-Object -Unique -CaseSensitive)
-}
-
-function Get-PSMutationDependencyFault {
-    # Why one measuring run cannot be trusted, or nothing when it can. Pure.
-    #
-    # The RESULT decides, never the error stream alone. -ErrorVariable collects every error written
-    # during the run, and that includes the ones a passing test provokes on purpose -- each
-    # Should-Throw writes one. Read as faults they marked every real suite of this repo unmeasured
-    # on #306's first CI run, so nothing got a key and nothing could ever be reused. A written error
-    # is only the explanation when there is no result to judge by.
-    [OutputType([string])]
-    [CmdletBinding()]
-    param(
-        [AllowNull()] $Result,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Written
-    )
-    if ($null -eq $Result) {
-        if ($Written.Count -gt 0) { return [string]$Written[0] }
-        return 'Pester returned no result'
-    }
-    if ($Result.Result -ne 'Passed') { return "the suite's run ended '$($Result.Result)'" }
+    return [string[]]@($ran | Sort-Object -Unique -CaseSensitive)
 }
 
 function Read-PSMutationIncrementalPrior {
@@ -207,6 +178,9 @@ function Read-PSMutationIncrementalPrior {
     # rows were decided under another basis may not answer for this run.
     if ($doc.mode) { return & $none "that report is a '$($doc.mode)' run, not a full one" }
     $fault = Get-PSMutationIncrementalBasisFault -Prior $doc.incremental.basis -Current $Basis
+    if ($fault) { return & $none $fault }
+    # A development build has the version of the release it became, so the basis cannot tell them apart.
+    $fault = Get-PSMutationSingleRunFault -Report $doc
     if ($fault) { return & $none $fault }
     $files = @{}
     foreach ($p in $doc.incremental.files.PSObject.Properties) { $files[$p.Name] = $p.Value }

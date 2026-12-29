@@ -578,6 +578,21 @@ Describe 'fixture' {
         $out.Ran | Should-Be 1
     }
 
+    It 'says whether the run ended with another Pester than it began with' {
+        # A mutant that removes every module does this, and the next mutant fails on the Pester that
+        # PowerShell loads in its place.
+        $fixture = Join-Path $TestDrive "swap-$([System.Guid]::NewGuid().ToString('N')).Tests.ps1"
+        "Describe 'g' { It 'passes' { 1 | Should-Be 1 } }" | Set-Content -LiteralPath $fixture -Encoding utf8
+        $script:bases = 'one', 'one'
+        Mock Get-Command {
+            $base, $script:bases = $script:bases
+            [pscustomobject]@{ Module = [pscustomobject]@{ ModuleBase = $base } }
+        } -ParameterFilter { $Name -eq 'Invoke-Pester' }
+        (& (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive).PesterReplaced | Should-BeFalse
+        $script:bases = 'one', 'two'
+        (& (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive).PesterReplaced | Should-BeTrue
+    }
+
     It 'names each test file that failed, by its path in the sandbox, even one with no failed test' {
         # Three ways a file kills a mutant, and only the first has a failed test to name it. The
         # passing file beside them is what shows that the list is of failures and not of files.

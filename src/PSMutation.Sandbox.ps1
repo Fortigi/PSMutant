@@ -157,6 +157,28 @@ function New-PSMutationWorkerSandbox {
     return , [string[]]@($out)
 }
 
+function New-PSMutationSpareSandbox {
+    # The holder of the sandbox copies that Invoke-PSMutationLoop makes: the spare one that no test
+    # runs in, and the one each replaced worker gets. Nothing is copied yet. Every copy is in Made, so
+    # that the run's finally can remove them however the loop ended.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Pure: returns a new object, changes no state.')]
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Subtrees)
+    return [pscustomobject]@{ Root = ''; Subtrees = $Subtrees; Made = [System.Collections.Generic.List[string]]::new() }
+}
+
+function Copy-PSMutationSpareSandbox {
+    # One new sandbox copy of -From, recorded in the holder; its root path.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Spare, [Parameter(Mandatory)] [string]$From)
+    $root = New-PSMutationSandbox -RepoRoot $From -Subtrees $Spare.Subtrees
+    $Spare.Made.Add($root)
+    return $root
+}
+
 function Get-PSMutationWorkerPath {
     <#
     .SYNOPSIS

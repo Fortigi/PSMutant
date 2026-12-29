@@ -449,6 +449,28 @@ Describe 'Get-PSMutationWorkerPath' {
     }
 }
 
+Describe 'Copy-PSMutationSpareSandbox' {
+    It 'copies the named folders from the given root, and records every copy for the caller to remove' {
+        $from = Join-Path $TestDrive "from-$([System.Guid]::NewGuid().ToString('N'))"
+        foreach ($d in 'src', 'other') {
+            New-Item -ItemType Directory -Path (Join-Path $from $d) -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $from "$d/a.ps1") -Value $d
+        }
+        $spare = New-PSMutationSpareSandbox -Subtrees @('src')
+        $spare.Root | Should-Be ''
+        $spare.Made.Count | Should-Be 0
+        $one = Copy-PSMutationSpareSandbox -Spare $spare -From $from
+        $two = Copy-PSMutationSpareSandbox -Spare $spare -From $one
+        try {
+            @($spare.Made) | Should-BeCollection @($one, $two)
+            $two | Should-NotBe $one
+            Get-Content -LiteralPath (Join-Path $two 'src/a.ps1') | Should-Be 'src'
+            Test-Path -LiteralPath (Join-Path $two 'other') | Should-BeFalse
+        }
+        finally { foreach ($d in $spare.Made) { Remove-PSMutationSandbox -SandboxRoot $d } }
+    }
+}
+
 Describe 'New-PSMutationWorkerSandbox' {
     BeforeAll {
         $script:pRoot = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-primary-$([System.Guid]::NewGuid().ToString('N'))"

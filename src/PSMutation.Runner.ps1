@@ -6,8 +6,10 @@
 # timeout is the real safety net -- a mutated loop *body* can still make a guarded loop never
 # terminate, and the runspace is stopped so the run never hangs.
 #
-# A timeout scores as a kill, so it is counted only when the mutant ran out of time TWICE, the
-# second time with no other mutant running. Beside other mutants, a slow machine can do it alone.
+# A kill that names no failed test is a guess about the mutant, so it counts only when a second run,
+# in a new worker over a new copy of the sandbox, says it too: a timeout, a worker that died, or a test
+# file that failed outside its tests. A busy machine, or something an earlier mutant left behind, does
+# all three. The second run after a timeout has no other mutant running beside it.
 #
 # Mutants are dispatched across a pool of WORKERS, each with its own sandbox copy and its own
 # Pester-loaded runspace. A serial run is a pool of one through the same scheduler rather than
@@ -148,6 +150,10 @@ function Receive-PSMutationJob {
         Close-PSMutationWarmRunspace -WorkerId $Job.WorkerId
         throw "The covering tests produced no result: $why"
     }
+    # The run left the worker without the Pester it started with. A mutant that removes every loaded
+    # module does that, and PowerShell then loads whichever Pester is newest, over the assembly of the
+    # other one: every later mutant there fails, whatever its tests check. The next one gets a new worker.
+    if ($result.PesterReplaced) { Close-PSMutationWarmRunspace -WorkerId $Job.WorkerId }
     return [pscustomobject]@{
         Result = $outcome; Ran = [int]$result.Ran; Killers = @($result.Killers)
         FailedFile = @($result.FailedFile)
@@ -423,8 +429,8 @@ function Wait-PSMutationWorker {
     .DESCRIPTION
         There is ALWAYS something in flight when this is called, and that is an invariant of
         the loop rather than a hope. Every candidate is in exactly one of five states -- not
-        yet dispatched, in flight, waiting for its second run, parked, retired -- and the loop
-        only reaches here with at least one not retired. While any waits for a second run,
+        yet dispatched, in flight, waiting for another run, parked, retired -- and the loop
+        only reaches here with at least one not retired. While any waits for another run,
         dispatch starts it unless something else is in flight. With none waiting, the next one to
         retire is not parked, because retirement drains every parked mutant whose turn has come;
         so it is either in flight, or not yet dispatched -- and in the second case dispatch
@@ -525,6 +531,31 @@ function Set-PSMutationTestMarker {
     return , @($kept)
 }
 
+function Reset-PSMutationWorker {
+    <#
+    .SYNOPSIS
+        Give one worker a new runspace or process, and a new copy of the sandbox.
+    .DESCRIPTION
+        For a worker whose last mutant was killed without a failed test to name. Tests that were cut
+        off never reached their AfterAll, so a file they made is still in the copy, and a test that
+        fails when that file is there would fail for every later mutant of this worker.
+
+        A NEW folder, not the old one emptied and filled again: a process that was just ended can
+        still hold a file in the old one on Windows, and so can a test in this process that did not
+        stop yet. The old folder is removed as far as it can be now, and by the run's own finally
+        otherwise. The primary sandbox stays, because the report is still made from it.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Replaces a throwaway sandbox copy and a worker this module owns; tracked source is never touched.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Context, [Parameter(Mandatory)] [int]$WorkerId)
+    Close-PSMutationWarmRunspace -WorkerId $WorkerId
+    $old = $Context.Roots[$WorkerId]
+    $Context.Roots[$WorkerId] = Copy-PSMutationSpareSandbox -Spare $Context.Spare -From $Context.Spare.Root
+    if ($old -ne $Context.SandboxRoot) { Remove-PSMutationSandbox -SandboxRoot $old }
+}
+
 function Start-PSMutationWorkerJob {
     # Dispatch one candidate to one idle worker, addressed inside THAT worker's sandbox copy.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
@@ -537,14 +568,15 @@ function Start-PSMutationWorkerJob {
         [Parameter(Mandatory)] [int]$Index,
         [Parameter(Mandatory)] [int]$WorkerId
     )
+    if ($Context.Worn.Remove($WorkerId)) { Reset-PSMutationWorker -Context $Context -WorkerId $WorkerId }
     $c = $Context.Candidates[$Index]
     # One read per FILE, not per mutant. A file contributes many candidates -- 125 for the largest
     # in this repo's sibling -- and every one of them re-read the same unchanged bytes to splice
-    # against. Keyed on the PRIMARY path, so every worker shares one read: the copies are byte
-    # identical by construction, and reading each worker's own copy would be the same bytes off
-    # disk once per worker to produce strings that are equal.
+    # against. Keyed on the PRIMARY path, so every worker shares one read, and read from the spare
+    # copy: no test ever runs there, so nothing a cut-off test wrote can be in it.
     if (-not $Context.Originals.ContainsKey($c.File)) {
-        $Context.Originals[$c.File] = [System.IO.File]::ReadAllText($c.File)
+        $Context.Originals[$c.File] = [System.IO.File]::ReadAllText(
+            (Get-PSMutationWorkerPath -Path $c.File -SandboxRoot $Context.SandboxRoot -WorkerRoot $Context.Spare.Root))
     }
     $content = $Context.Originals[$c.File]
     $root = $Context.Roots[$WorkerId]
@@ -586,17 +618,23 @@ function Start-PSMutationWorkerJob {
 }
 
 function Start-PSMutationDispatch {
-    # Hand the next candidate to every idle worker, until one of the two runs out -- unless a mutant
-    # waits for its second run. That one runs ALONE: nothing new starts until every worker is idle,
-    # and then nothing beside it until it is done.
+    # Hand the next candidate to every idle worker, until one of the two runs out. A mutant that waits
+    # for another run goes first, on the worker it ran on. One that ran out of time runs ALONE: nothing
+    # new starts until every worker is idle, and then nothing beside it until it is done.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Writes only inside the throwaway sandbox; tracked source is never touched.')]
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] $Context)
-    if ($Schedule.Again.Count -gt 0) {
+    # An entry stays in the list while its run is in flight, and its worker is then busy.
+    foreach ($a in $Schedule.Again) {
+        if ($a.Alone -or $null -ne $Schedule.InFlight[$a.WorkerId]) { continue }
+        $Schedule.InFlight[$a.WorkerId] = Start-PSMutationWorkerJob -Context $Context -Index $a.Index -WorkerId $a.WorkerId
+    }
+    $alone = @($Schedule.Again | Where-Object { $_.Alone })
+    if ($alone.Count -gt 0) {
         if (@($Schedule.InFlight | Where-Object { $null -ne $_ }).Count -gt 0) { return }
-        $a = $Schedule.Again[0]
+        $a = $alone[0]
         $Schedule.InFlight[$a.WorkerId] = Start-PSMutationWorkerJob -Context $Context -Index $a.Index -WorkerId $a.WorkerId
         return
     }
@@ -631,53 +669,62 @@ function Get-PSMutationFinishedMutant {
             -DisplayFile (ConvertFrom-PSMutationSandboxPath -Path $Job.Source.File -SandboxRoot $SandboxRoot)
         Seconds = $Job.Clock.Elapsed.TotalSeconds
         # The deadline it ran under, for the stall check, which asks whether THIS mutant's own
-        # bound failed to fire.
+        # bound failed to fire. Only the run that decides is checked: a first run whose bound did not
+        # fire, as after a machine slept, is made good by the second one, and nothing is wrong then.
         TimeoutSeconds = $Job.TimeoutSeconds
     }
 }
 
 function Get-PSMutationSecondRunLine {
-    # Says that a mutant went over its limit and runs again, because the progress lines wait for it.
-    # Not numbered: earlier mutants may still be unrecorded, and the numbers there only go up. Pure.
+    # Says why a mutant runs again, because the progress lines wait for it. Not numbered: earlier
+    # mutants may still be unrecorded, and the numbers there only go up. Pure.
     [OutputType([pscustomobject])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] $Job)
-    return New-PSMutationLine -Role 'Muted' -Text ("  {0}:{1} {2} ran out of its {3}s, so it runs once more, alone" -f `
-        (Split-Path $Job.Source.File -Leaf), $Job.Source.Line, $Job.Source.Description, $Job.TimeoutSeconds)
+    param([Parameter(Mandatory)] $Job, [Parameter(Mandatory)] [string]$State)
+    $why = $State -eq 'Expired' ? "ran out of its $($Job.TimeoutSeconds)s, so it runs once more, alone" :
+        'was killed without a failed test, so it runs once more in a new worker'
+    return New-PSMutationLine -Role 'Muted' -Text ("  {0}:{1} {2} {3}" -f `
+        (Split-Path $Job.Source.File -Leaf), $Job.Source.Line, $Job.Source.Description, $why)
 }
 
 function Add-PSMutationSecondRun {
     <#
     .SYNOPSIS
-        Give a job that ran out of time for the first time its second run. True when it gets one.
+        Give a mutant whose run proved nothing yet another run. True when it gets one.
     .DESCRIPTION
-        A mutant that ran out of time is a kill nobody saw a test make. Beside other mutants a run can
-        be slow for reasons the limit did not foresee, and then a mutant that would survive counts as
-        killed. So the first timeout only puts it in $Schedule.Again, and the run it gets there, alone
-        and under the same limit, decides whatever it says -- a second timeout included.
+        Two rules, and a mutant can meet both, so it runs at most three times:
 
-        On the worker it ran on. Its tests are cut off without cleaning up, and what they leave in that
-        sandbox copy can fail a later mutant; a second run elsewhere would leave it in two copies.
+        * A TIMEOUT counts only after a run ALONE. Beside other mutants a run can be slow for reasons
+          the limit did not foresee, and then a mutant that would survive counts as killed.
+        * Any other kill without a failed test counts only when a second run says it too. Something an
+          earlier mutant left behind can end the worker, or fail a test file outside its tests.
+
+        On the worker it ran on, which gets a new runspace or process and a new sandbox copy first
+        (Reset-PSMutationWorker): the first run is cut off without cleaning up, and in the old copy the
+        second run would fail on what it left there.
     #>
     [OutputType([bool])]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] $Schedule,
         [Parameter(Mandatory)] $Job,
-        [Parameter(Mandatory)] [string]$State
+        [Parameter(Mandatory)] [string]$State,
+        # The row this run gave, from Get-PSMutationFinishedMutant.
+        [Parameter(Mandatory)] $Row
     )
-    $second = @($Schedule.Again | Where-Object { $_.Index -eq $Job.Index })
-    foreach ($a in $second) { [void]$Schedule.Again.Remove($a) }
-    $first = $State -eq 'Expired' -and $second.Count -eq 0
-    if ($first) {
-        $Schedule.Again.Add([pscustomobject]@{ Index = $Job.Index; WorkerId = $Job.WorkerId })
-    }
-    return $first
+    $earlier = @($Schedule.Again | Where-Object { $_.Index -eq $Job.Index })
+    foreach ($a in $earlier) { [void]$Schedule.Again.Remove($a) }
+    if (-not (Test-PSMutationUnnamedKill -Row $Row)) { return $false }
+    $alone = $State -eq 'Expired'
+    # A run that ran out of time is only enough when it was alone already; any other is enough second.
+    foreach ($a in $earlier) { if ($a.Alone -or -not $alone) { return $false } }
+    $Schedule.Again.Add([pscustomobject]@{ Index = $Job.Index; WorkerId = $Job.WorkerId; Alone = $alone })
+    return $true
 }
 
 function Complete-PSMutationSweep {
-    # Collect every worker whose mutant has finished or run out of budget, and free its slot. The first
-    # time a mutant runs out, it is stopped and its file put back like any other, but not recorded.
+    # Collect every worker whose mutant has finished or run out of budget, and free its slot. A mutant
+    # that gets another run is stopped and its file put back like any other, but not recorded.
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] $Context)
@@ -695,8 +742,10 @@ function Complete-PSMutationSweep {
         # job nobody will ever wait on again.
         $Schedule.InFlight[$job.WorkerId] = $null
         $finished = Get-PSMutationFinishedMutant -Job $job -State $state -SandboxRoot $Context.SandboxRoot
-        if (Add-PSMutationSecondRun -Schedule $Schedule -Job $job -State $state) {
-            Write-PSMutationOutput -Quiet:$Context.Quiet -Lines (Get-PSMutationSecondRunLine -Job $job)
+        # Replaced before its next mutant, and only then: after the last one nothing needs it.
+        if (Test-PSMutationUnnamedKill -Row $finished.Row) { [void]$Context.Worn.Add($job.WorkerId) }
+        if (Add-PSMutationSecondRun -Schedule $Schedule -Job $job -State $state -Row $finished.Row) {
+            Write-PSMutationOutput -Quiet:$Context.Quiet -Lines (Get-PSMutationSecondRunLine -Job $job -State $state)
             continue
         }
         $Schedule.Parked[$job.Index] = $finished
@@ -746,8 +795,8 @@ function Complete-PSMutationRetirement {
         mutants happened to land first. Nothing waits on it: at most one worker-count's worth of
         mutants can be finished and unrecorded, and they are still finished.
 
-        A mutant waiting for its second run holds its place too, so an interrupted run never records
-        a timeout that a second run might have taken back.
+        A mutant waiting for another run holds its place too, so an interrupted run never records a
+        kill that the other run might have taken back.
     #>
     [OutputType([void])]
     [CmdletBinding()]
@@ -817,6 +866,9 @@ function Invoke-PSMutationLoop {
         # empty collection, so without this the loop threw on every single call.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[object]]$Sink,
         [string]$SandboxRoot,
+        # The caller's holder for the copies this loop makes, from New-PSMutationSpareSandbox. The
+        # caller removes them, because an interrupted loop still has mutants running in them.
+        [Parameter(Mandatory)] $Spare,
         # The EXTRA sandboxes, one per additional worker; worker 0 mutates the primary sandbox.
         # The worker count is derived from this rather than given beside it, so there is no way
         # to ask for four workers and hand over two sandboxes.
@@ -830,6 +882,9 @@ function Invoke-PSMutationLoop {
         [int]$DeadlineSeconds = 0
     )
     $roots = [string[]]@(@($SandboxRoot) + @($WorkerSandbox))
+    # Made HERE, after the unmutated check: a test file may need what another one left in the sandbox,
+    # and in this state every covering suite has just passed. An earlier copy was never tried.
+    $Spare.Root = Copy-PSMutationSpareSandbox -Spare $Spare -From $SandboxRoot
     $context = [pscustomobject]@{
         Candidates = $Candidates; Total = $Candidates.Count; Roots = $roots; SandboxRoot = $SandboxRoot
         TestsByFile = $TestsByFile; AllTests = $AllTests; TimeoutSeconds = $TimeoutSeconds; TimeoutByFile = $TimeoutByFile
@@ -840,13 +895,16 @@ function Invoke-PSMutationLoop {
         # More than one worker runs each in a pwsh process of its own (#256); one runs in this process,
         # where it is as fast and starts without paying for a process.
         Process = $roots.Count -gt 1
+        Spare = $Spare
+        # The workers whose last mutant was killed without a failed test, until they are replaced.
+        Worn = [System.Collections.Generic.HashSet[int]]::new()
     }
     # Mutable, and a pscustomobject rather than a hashtable so the fields are named at every
     # use. The counters have to live here rather than in locals: dispatch, sweep and retirement
     # each move them, and PowerShell would give each function its own copy of a local.
     $schedule = [pscustomobject]@{
         InFlight = [object[]]::new($roots.Count); Parked = @{}; Next = 0; Retired = 0
-        # The mutants that ran out of time once, as { Index; WorkerId }, until their second run is done.
+        # The mutants that wait for another run, as { Index; WorkerId; Alone }, until that run is done.
         Again = [System.Collections.Generic.List[object]]::new()
     }
     while ($schedule.Retired -lt $context.Total) {

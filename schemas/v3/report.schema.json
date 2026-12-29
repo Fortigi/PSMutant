@@ -296,9 +296,9 @@
       "type": "boolean",
       "description": "Full and partial runs only, and optional: absent from reports written before 0.10.1. False says that only whole covering test files decided the kills, which every version from 0.11.0 on writes. True, in a report of 0.10.1, says that the tests that killed a neighbouring mutant ran first, on their own, which could count a surviving mutant as killed. -MergeIntoBaseline and -ResumeFrom refuse a report without this field, or with true."
     },
-    "timeoutsRepeated": {
+    "unnamedKillsRepeated": {
       "type": "boolean",
-      "description": "Full and partial runs only, and optional: absent from reports written before 0.11.0. True says that every TimedOut mutant ran out of time twice, the second time with no other mutant running. -MergeIntoBaseline and -ResumeFrom refuse a report that has TimedOut mutants and does not say it, because one timeout can come from a busy machine."
+      "description": "Full and partial runs only, and optional: absent from reports written before 0.11.0. True says that every kill that names no failed test -- TimedOut, or Killed with an empty KilledBy -- was decided by a second run, in a new worker over a new copy of the sandbox, and a TimedOut one by a run with no other mutant beside it. -MergeIntoBaseline, -ResumeFrom and -Incremental refuse a report that has such kills and does not say it, because a busy machine or something an earlier mutant left behind can cause one."
     },
     "testsWithoutKills": {
       "type": "array",
@@ -567,7 +567,7 @@
             "CompileError",
             "RuntimeError"
           ],
-          "description": "Killed: at least one covering test failed against the mutant. Survived: every covering test passed. TimedOut: the covering run passed its per-mutant deadline twice, the second time with no other mutant running (once, in a report without timeoutsRepeated); scored WITH the kills, and counted apart in timedOut. CompileError: the mutated source did not parse, so no test ran; excluded from the score. RuntimeError: the covering run ended without a verdict; excluded from the score. The names follow the mutation-testing-elements report format where it has one."
+          "description": "Killed: at least one covering test failed against the mutant. Survived: every covering test passed. TimedOut: the covering run passed its per-mutant deadline, also with no other mutant running (without unnamedKillsRepeated in the report, perhaps only beside others); scored WITH the kills, and counted apart in timedOut. CompileError: the mutated source did not parse, so no test ran; excluded from the score. RuntimeError: the covering run ended without a verdict; excluded from the score. The names follow the mutation-testing-elements report format where it has one."
         },
         "KilledBy": {
           "type": "array",

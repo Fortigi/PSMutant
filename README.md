@@ -400,8 +400,9 @@ terms `-MergeIntoBaseline` uses:
   surviving mutant as killed, and a resume would keep that kill. The report records the setting since
   0.10.1. An older report does not say, and before 0.10.0 the setting was on by default, so run the full
   set once;
-- **its timeouts must have run twice.** A report from before 0.11.0 counted a mutant as killed after one
-  timeout, which a busy machine can cause too. Such a report is refused only if it has a timeout.
+- **its kills that name no failed test must have run twice.** A report from before 0.11.0 counted a mutant
+  as killed after one timeout, or after one run that ended its worker. A busy machine, or an earlier
+  mutant, can cause that too. Such a report is refused only if it has a kill like that.
 
 Up to one worker-count's worth of mutants may be re-evaluated, because a mutant can finish without
 being recorded. That is harmless — they simply run again.
@@ -445,8 +446,8 @@ that re-evaluates a file measures its suite again.
 
 The previous report is the one at `reportPath`, and it must be a **full** run's report that recorded
 incremental data, written by the same PSMutant, Pester and PowerShell minor version, under the same
-`timeoutFactor`, `timeoutFloorSeconds` and `recordAllKillers`. Anything else is not reused, and the
-run says why. A file whose candidates no longer match its recorded rows -- you changed `operators`,
+`timeoutFactor`, `timeoutFloorSeconds` and `recordAllKillers`. Anything else is not reused, nor is a
+report whose kills without a failed test ran only once, and the run says why. A file whose candidates no longer match its recorded rows -- you changed `operators`,
 say -- is evaluated in full. The result is a **complete** run with a real score; before it starts it
 says how many verdicts it reused, under `-Quiet` too, and the report marks each reused row with
 `"Reused": true` and counts them in `reused`.
@@ -550,9 +551,10 @@ above it.
    TestDrive that Pester could not remove because a file in it was still open. A suite that runs
    no test there, every test skipped or never discovered, is refused too: it can say nothing about
    any mutant it covers.
-4. **Score** — `killed / total`, written to the JSON report. A mutant that hits the
-   per-mutant timeout runs once more, with no other mutant beside it, and that second run decides. If it
-   runs out of time again it counts toward `killed`, because a mutant that hangs your suite is a
+4. **Score** — `killed / total`, written to the JSON report. A kill that names no failed test counts only
+   when a second run says it too: a mutant that ended its worker, a test file that failed outside its
+   tests, or a timeout. A mutant that hits the per-mutant timeout runs again with no other mutant beside
+   it. If it runs out of time again it counts toward `killed`, because a mutant that hangs your suite is a
    fault -- but it is also reported on its own as `timedOut`, in the JSON and on the
    summary line. "The suite proved this fault is caught" and "the suite hung and we
    assumed so" are different claims, and a rising `timedOut` means your timeout is too
@@ -680,6 +682,12 @@ with the other workers idle; a run without timeouts takes no longer. PSMutant ca
 on the machine: one that keeps it busy through both runs can still cause a wrong kill, and a higher
 `timeoutFactor` prevents that.
 
+**A kill that names no failed test gets a new worker.** Tests that are cut off, by the time limit or
+because the worker ended, do not clean up. So before its next mutant the worker starts again with a new
+copy of the sandbox, made from one in which no test of a mutant ever ran. The second run of the same
+mutant happens in that new copy too. What tests leave **outside** the sandbox stays: a file at a fixed
+path, a port, a database.
+
 **Each mutant's deadline comes from its own covering test file's time, not the whole suite's.** A
 mutant runs only the tests mapped to its file, so a deadline sized from the whole baseline -- which
 also pays for coverage instrumentation -- let a mutant looping forever run for minutes on a repo
@@ -695,6 +703,12 @@ largest deadline any mutant got.
 worker. A suite that fails then stops the run: some test file, perhaps the suite itself, left
 something behind, such as an environment variable, a global variable or a file. The same worker runs
 many mutants, so every mutant of that suite would otherwise be scored as killed.
+
+This check is one extra run, so it does not see everything. It misses what builds up over many runs, such
+as a counter that fails a test at the tenth run, and a test that fails now and then by chance. It also
+cannot see what only a mutant makes the tests leave behind: when a mutant is killed by a failed test, that
+test may have skipped its own cleaning up, and the worker goes on. Clean up in `AfterEach` or `AfterAll`,
+which run after a failure too, and not in the last lines of the test.
 
 ## Operators
 
