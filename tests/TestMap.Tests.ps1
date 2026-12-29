@@ -223,6 +223,17 @@ Describe 'd' {
         $script:breakpointsLeft | Should-Be 0
         Should-BeNull -Actual (Get-Variable -Name PSMutantRecorder -Scope Global -ErrorAction Ignore)
     }
+
+    It 'has no record to give when a test took the recorder away' {
+        # Without the refusal it gives a run with no records, or none at all, which reads like a suite without tests.
+        $label = 'tests [x]/w.Tests.ps1'
+        [System.IO.File]::WriteAllText((Join-Path $script:root $label), "Describe 'w' { It 'takes it' { Remove-Variable -Name PSMutantRecorder -Scope Global } }")
+        $argument = $script:argument.Clone()
+        $argument.psmutantTests = @($label)
+        { Invoke-PSMutationRecorder @argument } | Should-Throw -ExceptionMessage 'the tests took the recorder away'
+        # Only those of the fixture: a coverage run removes its own as lines run.
+        @(Get-PSBreakpoint | Where-Object { "$($_.Script)".Contains((Split-Path -Leaf $script:root)) }).Count | Should-Be 0
+    }
 }
 
 Describe 'Get-PSMutationMappedSuite' {

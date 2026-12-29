@@ -158,6 +158,7 @@ function Invoke-PSMutationRecorder {
         }
     }
     $global:PSMutantRecorder.Count = [int[]]::new($global:PSMutantRecorder.Point.Count)
+    $psmutantMine = $global:PSMutantRecorder
     try {
         $psmutantRun = foreach ($psmutantName in ($psmutantAlone.Count ? $psmutantAlone : @(''))) {
             # As before each mutant: the next import has to read the file, not a module still loaded.
@@ -166,6 +167,8 @@ function Invoke-PSMutationRecorder {
             $null = Get-PSMutantRecorderHit
             $psmutantBefore = Get-PSMutantRecorderLeftover
             $psmutantResult = Invoke-Pester -Configuration (Get-PSMutantRecorderConfig -Filter @($psmutantName).Where({ $_ }))
+            # The calls in the tests do nothing without it, and say nothing either.
+            if (-not [object]::ReferenceEquals($global:PSMutantRecorder, $psmutantMine)) { throw 'the tests took the recorder away' }
             $psmutantAfter = Get-PSMutantRecorderLeftover
             [pscustomobject]@{
                 Name = $psmutantName; Result = [string]$psmutantResult.Result; Seconds = $psmutantResult.Duration.TotalSeconds
@@ -181,8 +184,8 @@ function Invoke-PSMutationRecorder {
         }
     }
     finally {
-        $global:PSMutantRecorder.Point | Remove-PSBreakpoint
-        Remove-Variable -Name PSMutantRecorder -Scope Global
+        $psmutantMine.Point | Remove-PSBreakpoint
+        Remove-Variable -Name PSMutantRecorder -Scope Global -ErrorAction Ignore
     }
     return [System.Management.Automation.PSSerializer]::Serialize([pscustomobject]@{ Command = $psmutantCommand; Run = @($psmutantRun) }, [int]::MaxValue)
 }
