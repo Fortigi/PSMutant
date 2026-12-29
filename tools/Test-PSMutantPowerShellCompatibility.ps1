@@ -401,47 +401,49 @@ try {
             default { $faults.Add("PowerShell ${v}: PSMutant does not behave identically on it.") }
         }
     }
-    # Older than 7.4 is .NET 7 or lower, where the installed Pester does not load.
-    $olderPester = Copy-PSMutantPesterForOlderHost -ModuleBase $installed.ModuleBase -Destination (Join-Path $root 'pester')
-    $suitePester = Join-Path $installed.ModuleBase 'Pester.psd1'
-    # The largest first, so that no long one is left for the end.
-    $files = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*.Tests.ps1' -File | Sort-Object Length -Descending)
-    $plan = Get-PSMutantHostSuitePlan -Version @($Version | Where-Object { $exeOf[$_] }) -File $files.Name
-    $foundFile = Join-Path $root 'found.txt'
-    # As a command and not with -File, which cannot pass a list.
-    $names = @($plan.File | Select-Object -Unique | ForEach-Object { Join-Path $repoRoot "tests/$_" })
-    $out = & (Join-Path $PSHOME ($IsWindows ? 'pwsh.exe' : 'pwsh')) -NoProfile -Command {
-        param($Script, $Pester, $File, $Result) & $Script -Child -SuitePester $Pester -TestFile $File -ResultFile $Result -Discover; exit $LASTEXITCODE
-    } -args $PSCommandPath, $suitePester, $names, $foundFile 2>&1
-    if (-not (Test-Path -LiteralPath $foundFile)) { throw "The tests could not be listed on this host: $($out -join [Environment]::NewLine)" }
-    $found = Get-Content -LiteralPath $foundFile
-    Write-Output "Running $($plan.Count) test files on the other versions, $Lanes at a time."
+    if ($exeOf.Count -gt 0) {
+        # Older than 7.4 is .NET 7 or lower, where the installed Pester does not load.
+        $olderPester = Copy-PSMutantPesterForOlderHost -ModuleBase $installed.ModuleBase -Destination (Join-Path $root 'pester')
+        $suitePester = Join-Path $installed.ModuleBase 'Pester.psd1'
+        # The largest first, so that no long one is left for the end.
+        $files = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*.Tests.ps1' -File | Sort-Object Length -Descending)
+        $plan = Get-PSMutantHostSuitePlan -Version @($Version | Where-Object { $exeOf[$_] }) -File $files.Name
+        $foundFile = Join-Path $root 'found.txt'
+        # As a command and not with -File, which cannot pass a list.
+        $names = @($plan.File | Select-Object -Unique | ForEach-Object { Join-Path $repoRoot "tests/$_" })
+        $out = & (Join-Path $PSHOME ($IsWindows ? 'pwsh.exe' : 'pwsh')) -NoProfile -Command {
+            param($Script, $Pester, $File, $Result) & $Script -Child -SuitePester $Pester -TestFile $File -ResultFile $Result -Discover; exit $LASTEXITCODE
+        } -args $PSCommandPath, $suitePester, $names, $foundFile 2>&1
+        if (-not (Test-Path -LiteralPath $foundFile)) { throw "The tests could not be listed on this host: $($out -join [Environment]::NewLine)" }
+        $found = Get-Content -LiteralPath $foundFile
+        Write-Output "Running $($plan.Count) test files on the other versions, $Lanes at a time."
 
-    $script = $PSCommandPath
-    $plan | ForEach-Object -ThrottleLimit $Lanes -Parallel {
-        $passedFile = Join-Path $using:root "passed-$($_.Version)-$($_.File).txt"
-        $pester = [version]$_.Version -lt [version]'7.4' ? $using:olderPester : $using:suitePester
-        $clock = [System.Diagnostics.Stopwatch]::StartNew()
-        try {
-            $out = & ($using:exeOf)[$_.Version] -NoProfile -File $using:script -Child -SuitePester $pester `
-                -TestFile (Join-Path $using:repoRoot "tests/$($_.File)") -ResultFile $passedFile 2>&1
-            $code = $LASTEXITCODE
-        }
-        catch {
-            $out = @("could not launch: $($_.Exception.Message)")
-            $code = 1
-        }
-        [pscustomobject]@{
-            Version = $_.Version; File = $_.File; ExitCode = $code; Output = $out; Seconds = [int]$clock.Elapsed.TotalSeconds
-            Passed  = (Test-Path -LiteralPath $passedFile) ? [string[]]@(Get-Content -LiteralPath $passedFile) : $null
-        }
-    } | ForEach-Object {
-        $fault = Get-PSMutantHostSuiteFault -Version $_.Version -File $_.File -ExitCode $_.ExitCode -Output $_.Output -Found $found -Passed $_.Passed
-        Write-Output "  PowerShell $($_.Version) $($_.File): $($fault ? 'FAILED' : "$(@($_.Passed).Count) passed"), $($_.Seconds) s"
-        # The warnings the tests cause on purpose only matter beside a failure.
-        if ($fault) {
-            $_.Output | ForEach-Object { Write-Output "    $_" }
-            $faults.Add($fault)
+        $script = $PSCommandPath
+        $plan | ForEach-Object -ThrottleLimit $Lanes -Parallel {
+            $passedFile = Join-Path $using:root "passed-$($_.Version)-$($_.File).txt"
+            $pester = [version]$_.Version -lt [version]'7.4' ? $using:olderPester : $using:suitePester
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                $out = & ($using:exeOf)[$_.Version] -NoProfile -File $using:script -Child -SuitePester $pester `
+                    -TestFile (Join-Path $using:repoRoot "tests/$($_.File)") -ResultFile $passedFile 2>&1
+                $code = $LASTEXITCODE
+            }
+            catch {
+                $out = @("could not launch: $($_.Exception.Message)")
+                $code = 1
+            }
+            [pscustomobject]@{
+                Version = $_.Version; File = $_.File; ExitCode = $code; Output = $out; Seconds = [int]$clock.Elapsed.TotalSeconds
+                Passed  = (Test-Path -LiteralPath $passedFile) ? [string[]]@(Get-Content -LiteralPath $passedFile) : $null
+            }
+        } | ForEach-Object {
+            $fault = Get-PSMutantHostSuiteFault -Version $_.Version -File $_.File -ExitCode $_.ExitCode -Output $_.Output -Found $found -Passed $_.Passed
+            Write-Output "  PowerShell $($_.Version) $($_.File): $($fault ? 'FAILED' : "$(@($_.Passed).Count) passed"), $($_.Seconds) s"
+            # The warnings the tests cause on purpose only matter beside a failure.
+            if ($fault) {
+                $_.Output | ForEach-Object { Write-Output "    $_" }
+                $faults.Add($fault)
+            }
         }
     }
 
