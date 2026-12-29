@@ -1339,6 +1339,18 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         [System.IO.File]::ReadAllText($helper) | Should-Be 'd'
     }
 
+    It 'marks a file that is named itself, whatever its name' {
+        $t = Put 'check.ps1' 'x'
+        @((Set-PSMutationTestMarker -Tests @($t) -Id '5').Path) | Should-BeCollection @($t)
+        [System.IO.File]::ReadAllText($t) | Should-BeLikeString '*# psmutant mutant 5 *'
+    }
+
+    It 'stops on a covering file that is gone, rather than marking the others only' {
+        # Listed as a folder, a missing path gives no files at all, and the mutant goes on unmarked.
+        $gone = Join-Path $script:mk 'gone.Tests.ps1'
+        { Set-PSMutationTestMarker -Tests @((Put 'here.Tests.ps1' 'x'), $gone) -Id '5' } | Should-Throw -ExceptionMessage '*ReadAllBytes*gone.Tests.ps1*'
+    }
+
     It 'keeps the original of a file that is named beside its folder' {
         # Restored in this order, a second copy that already holds the marker would stay in the file.
         $t = Put 'both.Tests.ps1' 'x'
