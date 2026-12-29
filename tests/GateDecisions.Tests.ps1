@@ -1121,14 +1121,14 @@ Describe 'Get-PSMutantJobResultFault' {
 Describe 'Get-PSMutantCiTimeNote' {
     BeforeAll {
         # The text GitHub sends, so the dates go through the same reading as in a run.
-        $script:ciJob = @('[{"name":"gates (x)","started_at":"2026-12-29T10:00:00Z","completed_at":"2026-12-29T10:11:00Z"},
-            {"name":"mutation (y)","started_at":"2026-12-29T10:07:30Z","completed_at":"2026-12-29T10:20:00Z"},
-            {"name":"test","started_at":"2026-12-29T10:20:05Z","completed_at":null}]' | ConvertFrom-Json)
+        $script:ciJob = @('[{"name":"gates (x)","created_at":"2026-12-29T09:59:00Z","started_at":"2026-12-29T10:00:00Z","completed_at":"2026-12-29T10:11:00Z"},
+            {"name":"mutation (y)","created_at":"2026-12-29T10:00:00Z","started_at":"2026-12-29T10:07:30Z","completed_at":"2026-12-29T10:19:00Z"},
+            {"name":"test","created_at":"2026-12-29T10:19:02Z","started_at":"2026-12-29T10:20:05Z","completed_at":null}]' | ConvertFrom-Json)
     }
 
-    It 'counts from the first start to the last end and names the longest job' {
+    It 'counts from the first job created to the last end, and names the longest job and wait' {
         Get-PSMutantCiTimeNote -Job $script:ciJob |
-            Should-Be "The checks took 20.0 minutes. The longest job was 'mutation (y)' with 12.5."
+            Should-Be "The checks took 20.0 minutes. The longest job was 'mutation (y)' with 11.5, and the longest wait for a machine was 7.5."
     }
 
     It 'warns only above the limit' {

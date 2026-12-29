@@ -1353,11 +1353,12 @@ function Get-PSMutantCiTimeNote {
     .SYNOPSIS
         How long a CI run took, as one line for its log: a GitHub warning when it is over the limit. Pure.
     .DESCRIPTION
-        From the first job that started to the last that finished. Waiting for a machine between them
-        counts, because a pull request waits for that too. Waiting for an earlier run on the same branch
-        does not: no job has started then.
+        From the first job GitHub created to the last that finished. So waiting for a machine counts,
+        because a pull request waits for that too. Waiting for an earlier run on the same branch does
+        not: GitHub creates no job before that run has ended.
 
-        The longest job is named, because only a shorter longest job makes the run shorter.
+        The longest job and the longest wait are both named, because they need different answers: a
+        shorter job, or fewer runs at once.
     #>
     [OutputType([string])]
     [CmdletBinding()]
@@ -1367,16 +1368,22 @@ function Get-PSMutantCiTimeNote {
         [double]$LimitMinutes = 20
     )
     $done = @(foreach ($j in $Job) {
-            if ($j.started_at -and $j.completed_at) {
-                [pscustomobject]@{ Name = $j.name; Start = [datetime]$j.started_at; End = [datetime]$j.completed_at; Minutes = ([datetime]$j.completed_at - [datetime]$j.started_at).TotalMinutes }
+            if ($j.created_at -and $j.started_at -and $j.completed_at) {
+                [pscustomobject]@{
+                    Name    = $j.name
+                    Created = [datetime]$j.created_at
+                    End     = [datetime]$j.completed_at
+                    Wait    = ([datetime]$j.started_at - [datetime]$j.created_at).TotalMinutes
+                    Minutes = ([datetime]$j.completed_at - [datetime]$j.started_at).TotalMinutes
+                }
             }
         })
     if ($done.Count -eq 0) { return '::warning title=CI time::No finished job was found, so the time of this run is unknown.' }
-    $total = (($done.End | Measure-Object -Maximum).Maximum - ($done.Start | Measure-Object -Minimum).Minimum).TotalMinutes
+    $total = (($done.End | Measure-Object -Maximum).Maximum - ($done.Created | Measure-Object -Minimum).Minimum).TotalMinutes
     $longest = $done | Sort-Object -Property Minutes -Descending | Select-Object -First 1
-    $text = [string]::Format([cultureinfo]::InvariantCulture, "The checks took {0:0.0} minutes. The longest job was '{1}' with {2:0.0}.", $total, $longest.Name, $longest.Minutes)
+    $text = [string]::Format([cultureinfo]::InvariantCulture, "The checks took {0:0.0} minutes. The longest job was '{1}' with {2:0.0}, and the longest wait for a machine was {3:0.0}.", $total, $longest.Name, $longest.Minutes, ($done.Wait | Measure-Object -Maximum).Maximum)
     if ($total -le $LimitMinutes) { return $text }
-    return "::warning title=CI time::$text The limit is $LimitMinutes. Divide the longest job, or make it do less work for the same checks."
+    return "::warning title=CI time::$text The limit is $LimitMinutes. If the wait is short, the longest job has to become shorter."
 }
 
 function Get-PSMutantMutationPartFault {
