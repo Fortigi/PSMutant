@@ -63,6 +63,9 @@ finally {
     Remove-Item -LiteralPath $coverageXml -Force -ErrorAction SilentlyContinue
 }
 
+# Pester itself is silent here, so a red log would otherwise only hold a number.
+Get-PSMutantTestFailureLine -Result $result | ForEach-Object { Write-Host "  FAILED $_" -ForegroundColor Red }
+
 $covered = $result.CodeCoverage.CommandsExecuted
 $missed = $result.CodeCoverage.CommandsMissed
 ($covered + $missed) | Group-Object { Split-Path $_.File -Leaf } | Sort-Object Name | ForEach-Object {

@@ -1,6 +1,6 @@
 # Unit tests for the job runner: starting and collecting a mutant, the schedule, and the bounds.
 #
-# Get-PSMutationPesterPath and Get-PSMutationBoundedPesterScript are MOCKED here and
+# Get-PSMutationPesterPath and Get-PSMutationWarmPesterScript are MOCKED here and
 # tested in Pester.Tests.ps1. That is what keeps this file cheap enough to be the
 # covering suite: mutating a timeout necessarily produces mutants that DISABLE it, and
 # against a real child runspace each one burns the whole per-mutant deadline.

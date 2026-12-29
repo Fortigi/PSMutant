@@ -297,21 +297,6 @@ Describe 'coverage of a source file with a wildcard character in its name' {
     }
 }
 
-Describe 'Get-PSMutationBoundedPesterScript' {
-    It 'imports the pinned Pester by path and stops the child if that fails' {
-        # Both halves are load-bearing and easy to "simplify" away. Importing by NAME
-        # lets the runspace resolve Pester itself and pick the newest installed, which
-        # is the collision the pin exists to stop; without -ErrorAction Stop a failed
-        # import leaves the child running on to produce nothing, which used to read as
-        # a killed mutant.
-        $script = Get-PSMutationBoundedPesterScript
-        $script | Should-BeLikeString '*Import-Module $pester*'
-        $script | Should-BeLikeString '*-ErrorAction Stop*'
-        $script | Should-NotBeLikeString '*Import-Module Pester*'
-        $script | Should-MatchString ([regex]::Escape('[WildcardPattern]::Escape($t)'))
-    }
-}
-
 Describe 'Get-PSMutationRunspaceError' {
     It 'joins every message the child wrote to its error stream' {
         $fake = [pscustomobject]@{ Streams = [pscustomobject]@{ Error = @(

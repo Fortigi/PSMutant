@@ -336,6 +336,11 @@
       "minimum": 0,
       "description": "Present only on a report that -MergeIntoBaseline folded a recheck into: how many of the mutants below carry the last recheck's verdict. carriedOverUnverified counts the others."
     },
+    "mergedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Beside mergedFrom, and optional: absent from reports merged before 0.11.0. When the last recheck was merged in, ISO-8601 UTC. generatedAt is still the time of the run that measured the other mutants."
+    },
     "incremental": {
       "type": "object",
       "description": "-Incremental runs only (#255). What the next -Incremental run compares: the basis its verdicts were decided under, and per mutate file a key over the file, its covering tests and the other source files its covering suite executed, with those files listed.",
@@ -450,7 +455,9 @@
         ],
         "properties": {
           "mutationScore": false,
-          "totalMutationScore": false
+          "totalMutationScore": false,
+          "mergedFrom": false,
+          "mergedAt": false
         }
       }
     },
@@ -475,7 +482,9 @@
         ],
         "properties": {
           "mutationScore": false,
-          "totalMutationScore": false
+          "totalMutationScore": false,
+          "mergedFrom": false,
+          "mergedAt": false
         }
       }
     },

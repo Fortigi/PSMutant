@@ -78,7 +78,7 @@ suite; `tests/Orchestrator.Tests.ps1` dot-sources `src/` and is the covering sui
 produces mutants that *disable* the timeout, and against a real child runspace each of
 those runs until the outer per-mutant deadline -- minutes apiece, for a verdict a mocked
 child reaches in seconds. So `tests/Runner.Tests.ps1` covers `PSMutation.Runner.ps1` on
-its own, mocking `Get-PSMutationBoundedPesterScript` and `Get-PSMutationPesterPath` (both
+its own, mocking `Get-PSMutationWarmPesterScript` and `Get-PSMutationPesterPath` (both
 now in `PSMutation.Pester.ps1`, tested for real by `tests/Pester.Tests.ps1`);
 `tests/Mutant.Tests.ps1` keeps the real-runspace proofs (a genuinely non-terminating
 mutant, the isolate-and-restore guarantee) and is deliberately *not* a covering suite.

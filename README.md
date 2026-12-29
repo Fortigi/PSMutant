@@ -142,6 +142,9 @@ go unchecked.
 **A name that is no file on disk is listed in the output**, and the run goes on. That is right for a file the
 change deleted. For any other name, nothing was checked. `-Quiet` hides this line too.
 
+**A PowerShell file on another drive or network share than the project is refused.** It can be the same
+folder under another name, as with `subst`. Name it as git does, or through the drive of `-SourceRoot`.
+
 The score is real — every mutant in those files was evaluated — but it is not the project's. So the
 report goes to `<report>.changed.json` and never the project's file, `mode` is `"Changed"`, and
 `changedFiles` sits beside the score in both the document and the result object. The schema

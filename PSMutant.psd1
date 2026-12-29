@@ -56,6 +56,9 @@
 - -ChangedFile now finds a changed file that is reached through a link.
 - A Windows path in quotes is read as a path.
 - A changed name that is no file on disk is now listed in the output.
+- A changed PowerShell file on another drive than the project stops the run.
+- A project in a folder with [ ] in its path can be run.
+- A merged report says when it was merged, in mergedAt.
 - A declaration in equivalents may write its file as ./src/a.ps1 or src\a.ps1.
 - A declaration no longer matches a mutant that differs only in upper and lower case.
 - An accepted survivor that the run left out is no longer called fixed.
