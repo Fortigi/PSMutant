@@ -883,6 +883,7 @@ job runs `./tools/Test-PSMutantJobResult.ps1`, which has nothing to check outsid
 
 Two more run outside the merge gate: `./tools/Test-PSMutantPackage.ps1 -Path <staged package>` when
 publishing, and `./tools/Test-PSMutantPinFreshness.ps1` weekly, which needs network access.
+Publishing also runs `./tools/Wait-PSMutantCiRun.ps1`, which waits until CI passed for the tagged commit.
 
 While developing, `./tools/New-PSMutantScopedConfig.ps1 -Since HEAD -Run` mutates only the files you
 changed -- seconds instead of minutes, and never a substitute for the full run before a PR.

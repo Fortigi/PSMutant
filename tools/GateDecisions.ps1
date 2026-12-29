@@ -1407,3 +1407,72 @@ function Get-PSMutantUncoveredMutantFault {
     if ($lost.Count -eq 0) { return $null }
     return "$($lost.Count) mutant(s) were left out because the covering tests of their own file never run them: $($lost -join '; '). Test them in a suite that psmutant.self.config.json maps to the file."
 }
+
+function Get-PSMutantCiRunVerdict {
+    <#
+    .SYNOPSIS
+        Whether CI proved this commit, so that it may be published. Pure.
+    .DESCRIPTION
+        Only a run of ci.yml that was not started by a pull request counts. Such a run also reports
+        `test` on the branch's own commit, but it tests the merge with main and skips the gates the
+        change cannot reach, so it does not prove the commit.
+
+        The newest run decides, because an older one can say something else about the same commit.
+
+        A run cancelled while it waited to start has no `test` job at all. It is refused as soon as it
+        has ended, and so is a commit without any run: waiting cannot change either.
+    .OUTPUTS
+        One object: State is 'passed', 'waiting' or 'refused', and Message says why.
+    #>
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        # The full id of the commit to publish.
+        [Parameter(Mandatory)] [string]$Commit,
+        # The runs as GitHub's API returns them: id, head_sha, event, status and conclusion. $null when
+        # GitHub did not answer, which says nothing about the commit.
+        [Parameter(Mandatory)] [AllowNull()] [AllowEmptyCollection()] [object[]]$Run,
+        # The conclusion of the newest run's `test` job. Empty while there is none.
+        [AllowEmptyString()] [string]$TestConclusion = '',
+        [Parameter(Mandatory)] [double]$WaitedMinutes,
+        [Parameter(Mandatory)] [double]$LimitMinutes,
+        # A run appears seconds after the push that starts it. This leaves room for a slow GitHub.
+        [double]$StartMinutes = 5
+    )
+    $state = 'waiting'
+    $newest = Get-PSMutantNewestCiRun -Run $Run -Commit $Commit
+    if ($null -eq $Run) { $message = 'GitHub did not say which CI runs this commit has.' }
+    elseif ($null -eq $newest) {
+        $message = 'CI has no run for this commit. A pull request''s run does not count.'
+        if ($WaitedMinutes -ge $StartMinutes) { $state = 'refused' }
+    }
+    elseif ($newest.status -ne 'completed') { $message = "CI run $($newest.id) is $($newest.status)." }
+    elseif ($newest.conclusion -eq 'success' -and $TestConclusion -eq 'success') {
+        return [pscustomobject]@{ State = 'passed'; Message = "CI run $($newest.id) passed." }
+    }
+    else {
+        $state = 'refused'
+        $message = "CI run $($newest.id) did not pass: the run is '$($newest.conclusion)' and its test job '$TestConclusion'."
+    }
+    if ($state -eq 'waiting' -and $WaitedMinutes -ge $LimitMinutes) {
+        $state = 'refused'
+        $message = "CI did not pass within $LimitMinutes minutes. $message"
+    }
+    return [pscustomobject]@{ State = $state; Message = $message }
+}
+
+function Get-PSMutantNewestCiRun {
+    # The newest run that can prove a commit, or $null. Ids only go up, and a re-run keeps its id.
+    # The commit is compared here too: a list GitHub did not filter holds other commits' green runs.
+    [OutputType([object])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowNull()] [AllowEmptyCollection()] [object[]]$Run,
+        [Parameter(Mandatory)] [string]$Commit
+    )
+    $newest = $null
+    foreach ($r in $Run) {
+        if ($r.head_sha -eq $Commit -and $r.event -notlike 'pull_request*' -and ($null -eq $newest -or [long]$r.id -gt [long]$newest.id)) { $newest = $r }
+    }
+    return $newest
+}
