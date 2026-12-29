@@ -1269,16 +1269,19 @@ $script:PSMutantJobStep = @{
         'Release consistency (ModuleVersion, CHANGELOG, ReleaseNotes)'
         'Lint (PSScriptAnalyzer)'
         'Unit tests'
-        'Order independence (the suite, reversed)'
         'Block isolation (every Describe/Context passes alone)'
-        'Coverage gate (100%)'
         'Complexity gate (PSComplexity)'
         'PowerShell compatibility (every supported PowerShell, one leg per minor)'
         'Pester compatibility guard (runs under the version the suite does not use)'
     )
+    suite    = @('*checkout', '*pins', '*modules', 'Order independence (the suite, reversed)', 'Coverage gate (100%)')
     mutation = @('*checkout', '*plan', '*pins', '*modules', 'Mutation test PSMutant against itself (gated)')
-    test     = @('*checkout', 'Every job passed')
+    test     = @('*checkout', 'Every job passed', 'Time of this run')
 }
+
+# The jobs that must run on both systems. The parity rule looks at the workflow as a whole, so one job
+# with both would hide another that lost Windows.
+$script:PSMutantJobOnBothSystems = @('gates', 'suite')
 
 function Get-PSMutantMissingCheckFault {
     <#
@@ -1288,6 +1291,7 @@ function Get-PSMutantMissingCheckFault {
         - A step on the list that its job does not have.
         - `steps.<id>` for an id no step has. GitHub reads its outputs as empty and reports nothing.
         - A matrix over `os` whose job does not run on `matrix.os`: every leg is then the same system.
+        - A job that must run on both systems and lists only one.
 
         A step whose `run` is emptied is NOT seen. That takes reading what each command does.
     #>
@@ -1295,19 +1299,20 @@ function Get-PSMutantMissingCheckFault {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line,
-        [hashtable]$Required = $script:PSMutantJobStep
+        [hashtable]$Required = $script:PSMutantJobStep,
+        [string[]]$OnBothSystems = $script:PSMutantJobOnBothSystems
     )
     $job = ''
     $steps = @{}
     $runsOn = @{}
-    $overOs = [System.Collections.Generic.List[string]]::new()
+    $overOs = [ordered]@{}
     $ids = [System.Collections.Generic.List[string]]::new()
     $used = [System.Collections.Generic.List[string]]::new()
     foreach ($l in $Line) {
         if ($l -match '^\s*#') { continue }
         if ($l -match '^  ([\w-]+):') { $job = $Matches[1]; $steps[$job] = @() }
         elseif ($l -match '^    runs-on:\s*(.+?)\s*(\s#.*)?$') { $runsOn[$job] = $Matches[1] }
-        elseif ($l -match '^        os:') { $overOs.Add($job) }
+        elseif ($l -match '^        os:(.*)') { $overOs[$job] = $Matches[1] }
         elseif ($l -match '^      - ([&*][\w-]+)\s*$') { $steps[$job] += $Matches[1] }
         elseif ($l -match '^      (?:- |  )name:\s*(.+?)\s*$') { $steps[$job] += $Matches[1] }
         elseif ($l -match '^      (?:- |  )id:\s*([\w-]+)') { $ids.Add($Matches[1]) }
@@ -1322,7 +1327,10 @@ function Get-PSMutantMissingCheckFault {
         foreach ($u in $used | Sort-Object -Unique) {
             if ($ids -cnotcontains $u) { "ci.yml reads steps.$u, but no step has 'id: $u'. Its outputs are then empty, without an error." }
         }
-        foreach ($j in $overOs) {
+        foreach ($j in $OnBothSystems) {
+            if ($overOs[$j] -cnotmatch '^\s*\[ubuntu-latest, windows-latest\]\s*(#.*)?$') { "The job '$j' must run on both systems, and its matrix says '$($overOs[$j])'. Write os: [ubuntu-latest, windows-latest]." }
+        }
+        foreach ($j in $overOs.Keys) {
             if ($runsOn[$j] -notmatch '^\$\{\{\s*matrix\.os\s*\}\}$') { "The job '$j' has a matrix over os but runs on '$($runsOn[$j])', so every leg runs on the same system. Use runs-on: `${{ matrix.os }}." }
         }
     )
@@ -1338,6 +1346,44 @@ function Get-PSMutantJobResultFault {
     return [string[]]@(foreach ($job in $Result.Keys | Sort-Object) {
             if ($Result[$job] -ne 'success') { "The job '$job' did not succeed: its result is '$($Result[$job])'." }
         })
+}
+
+function Get-PSMutantCiTimeNote {
+    <#
+    .SYNOPSIS
+        How long a CI run took, as one line for its log: a GitHub warning when it is over the limit. Pure.
+    .DESCRIPTION
+        From the first job GitHub created to the last that finished. So waiting for a machine counts,
+        because a pull request waits for that too. Waiting for an earlier run on the same branch does
+        not: GitHub creates no job before that run has ended.
+
+        The longest job and the longest wait are both named, because they need different answers: a
+        shorter job, or fewer runs at once.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        # The jobs as GitHub's API gives them. The one asking has not finished and is left out.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Job,
+        [double]$LimitMinutes = 20
+    )
+    $done = @(foreach ($j in $Job) {
+            if ($j.created_at -and $j.started_at -and $j.completed_at) {
+                [pscustomobject]@{
+                    Name    = $j.name
+                    Created = [datetime]$j.created_at
+                    End     = [datetime]$j.completed_at
+                    Wait    = ([datetime]$j.started_at - [datetime]$j.created_at).TotalMinutes
+                    Minutes = ([datetime]$j.completed_at - [datetime]$j.started_at).TotalMinutes
+                }
+            }
+        })
+    if ($done.Count -eq 0) { return '::warning title=CI time::No finished job was found, so the time of this run is unknown.' }
+    $total = (($done.End | Measure-Object -Maximum).Maximum - ($done.Created | Measure-Object -Minimum).Minimum).TotalMinutes
+    $longest = $done | Sort-Object -Property Minutes -Descending | Select-Object -First 1
+    $text = [string]::Format([cultureinfo]::InvariantCulture, "The checks took {0:0.0} minutes. The longest job was '{1}' with {2:0.0}, and the longest wait for a machine was {3:0.0}.", $total, $longest.Name, $longest.Minutes, ($done.Wait | Measure-Object -Maximum).Maximum)
+    if ($total -le $LimitMinutes) { return $text }
+    return "::warning title=CI time::$text The limit is $LimitMinutes. If the wait is short, the longest job has to become shorter."
 }
 
 function Get-PSMutantMutationPartFault {

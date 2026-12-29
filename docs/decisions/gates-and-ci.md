@@ -3,7 +3,7 @@
 ## Gates
 
 CI (`.github/workflows/ci.yml`) runs these. Self-mutation is a job of its own, `mutation`, divided
-over several machines; the rest are the job `gates`, in this order:
+over several machines. Order independence and coverage are the job `suite`; the rest are the job `gates`:
 
 | Gate | What it is |
 |---|---|
@@ -257,7 +257,7 @@ be withdrawn — and runs, in order:
     missed one would pass it.
   - **Only `success` counts.** The mutation job therefore always runs and skips its STEPS by the plan.
     Skipped as a job, a planned skip would look the same as a run that never happened.
-  - **The setup steps are YAML anchors in `gates` and aliases in `mutation`,** so the two jobs cannot
+  - **The setup steps are YAML anchors in `gates` and aliases in the other jobs,** so they cannot
     install different versions.
 
 - **The mutation run is divided over five machines, by whole files.** On one machine it took 48 to 68
@@ -284,6 +284,22 @@ be withdrawn — and runs, in order:
   - **Running only the tests that reach the changed line was the alternative.** Measured at 57 to 34
     minutes on one machine, with one of five trap examples still scored wrong, and it changes the module.
     Dividing the run changes no verdict, and the two can be combined later.
+
+- **A run may take 20 minutes at most, and should take about 15.** Before the job `suite` existed, half of
+  the runs went over 20. `gates` was the longest job every time, up to 24 minutes, because it ran the
+  whole suite three times in a row: as it is, reversed, and for coverage. The last two are now a job of
+  their own.
+
+  - **Both jobs run on both systems.** The parity rule reads the workflow as a whole, so one job with both
+    systems would hide that the other lost Windows. `Get-PSMutantMissingCheckFault` holds it per job.
+  - **`test` prints the time and warns above 20 minutes,** with `Measure-PSMutantCiTime.ps1`. It never
+    fails: a slow machine says nothing about the change, and a release waits for this check. Waiting for
+    a machine counts, and is named apart, because no edit of a job makes it shorter.
+  - **At most 20 jobs ran at once in both Fortigi repositories together,** and the next ones waited. One run
+    here now takes 10, so a third at the same moment waits, and takes about as long as every run did before.
+    Calculated from measured job times, not observed.
+  - **Three jobs instead of two was left out:** the longest mutation parts take 14 minutes, so the run would
+    not end sooner, and it would reach those 20 jobs earlier.
 
 - **A pull request pays only for the expensive gates its change can reach.** `Get-PSMutantGatePlan`
   in `GateDecisions.ps1` decides, from the files a PR changed, whether self-mutation and the
