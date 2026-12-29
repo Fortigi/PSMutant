@@ -2270,19 +2270,21 @@ Describe 'a link that names a volume by its id' {
 
     It 'follows one <Case> on this disk' -Skip:(-not $IsWindows) -ForEach @(@{ Case = 'by its letter' }, @{ Case = 'without a letter' }) {
         $root = [System.IO.Path]::GetFullPath((New-Item -ItemType Directory -Path (Join-Path $TestDrive "id-$([System.Guid]::NewGuid().ToString('N'))")).FullName)
+        # The link is beside the folder and not in it: Pester lists TestDrive through links, and would go round.
+        $byId = "$root-byId"
         $folder = Join-Path $root 'inner'
         New-Item -ItemType Directory -Path $folder | Out-Null
         'x' | Set-Content -LiteralPath (Join-Path $folder 'a.ps1')
         $drive = $root.Substring(0, 2)
         $id = (Get-CimInstance -ClassName Win32_Volume | Where-Object DriveLetter -EQ $drive).DeviceID
         New-Item -ItemType Junction -Path (Join-Path $root 'plain') -Target $folder | Out-Null
-        cmd /c mklink /J (Join-Path $root 'byId') "$id$($root.Substring(3))" | Out-Null
+        cmd /c mklink /J $byId "$id$($root.Substring(3))" | Out-Null
         if ($Case -eq 'without a letter') { Mock Get-PSMutationVolumeLetter { } }
         # Through a second link behind the id, so a folder named by an id can be looked in too.
-        $named = [System.IO.Path]::Combine($root, 'byId', 'plain', 'a.ps1')
+        $named = [System.IO.Path]::Combine($byId, 'plain', 'a.ps1')
         [System.IO.File]::ReadAllText($named).Trim() | Should-Be 'x'
         Get-PSMutationRealPath -Path $named -Known ([System.Collections.Generic.Dictionary[string, object]]::new()) | Should-Be (Join-Path $folder 'a.ps1')
-        $behind = [System.IO.Path]::Combine($root, 'byId', 'inner', 'a.ps1')
+        $behind = [System.IO.Path]::Combine($byId, 'inner', 'a.ps1')
         Get-PSMutationRealPath -Path $behind -Known ([System.Collections.Generic.Dictionary[string, object]]::new()) |
             Should-Be ($Case -eq 'by its letter' ? (Join-Path $folder 'a.ps1') : "$id$($folder.Substring(3))\a.ps1")
     }
@@ -2434,7 +2436,9 @@ Describe 'Get-PSMutationLink' {
     Context 'for a link' {
         BeforeAll {
             $script:aLink = Join-Path $TestDrive 'a-link'
-            New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $script:aLink -Target $TestDrive | Out-Null
+            $script:aFolder = Join-Path $TestDrive 'a-folder'
+            New-Item -ItemType Directory -Path $script:aFolder | Out-Null
+            New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $script:aLink -Target $script:aFolder | Out-Null
         }
 
         It 'tells a <Type> from the other kind, and gives where it points' -ForEach @(
