@@ -401,6 +401,8 @@ function Get-PSMutationSurvivorBaselineFault {
     $unseen = @(Get-PSMutationEquivalentKeyList -Rows $Unexamined)
     $seen.UnionWith([string[]]@(ConvertTo-PSMutationMatchKey -Key $unseen))
     $leftOut = Get-PSMutationLeftOutReason -Exclusion $Exclusion -Results $Results
+    $caught = [string[]]@(ConvertTo-PSMutationMatchKey -Key @(
+            Get-PSMutationEquivalentKeyList -Rows @($Results | Where-Object { $_.Status -in 'Killed', 'TimedOut' })))
     $declared = Get-PSMutationDeclaredEquivalent -Equivalents $Equivalents
     foreach ($key in $accepted) {
         # No split LIMIT: taking element [0] makes the limit inert, so a literal there is a
@@ -430,7 +432,7 @@ function Get-PSMutationSurvivorBaselineFault {
         # is missing from the survivors without anybody having killed it.
         $match = ConvertTo-PSMutationMatchKey -Key $key
         if (-not $seen.Contains($match) -and (Test-PSMutationFileInScope -File $file -InScopeFile $InScopeFile)) {
-            $faults.Add((Get-PSMutationGoneSurvivorFault -Key $key -LeftOut $leftOut[$match]))
+            $faults.Add((Get-PSMutationGoneSurvivorFault -Key $key -LeftOut $leftOut[$match] -Caught ($caught -ccontains $match)))
         }
     }
     return $faults.ToArray()
@@ -445,11 +447,18 @@ function Get-PSMutationGoneSurvivorFault {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string]$Key,
-        # Why the run did not evaluate the mutant, or nothing when it was evaluated or is gone.
-        [AllowEmptyString()] [string]$LeftOut
+        # Why the run did not evaluate the mutant and what changes that, from
+        # Get-PSMutationLeftOutReason, or $null when it was evaluated or is gone.
+        [hashtable]$LeftOut,
+        # Whether the tests caught a mutant with this key. Two mutants of one function can share one,
+        # and "no test caught it" is then wrong about the other.
+        [bool]$Caught
     )
+    if ($LeftOut -and $Caught) {
+        return "$Key is accepted in the baseline, but more than one mutant has that key: the tests caught one, and another was not evaluated: $($LeftOut.Why). $($LeftOut.Fix) to see whether it survives, or drop the entry with -UpdateBaseline."
+    }
     if ($LeftOut) {
-        return "$Key is accepted in the baseline but was not evaluated: $LeftOut. No test caught it. Let the run evaluate it again, or drop the entry with -UpdateBaseline."
+        return "$Key is accepted in the baseline but was not evaluated: $($LeftOut.Why). No test caught it. $($LeftOut.Fix), or drop the entry with -UpdateBaseline."
     }
     return "$Key is accepted in the baseline but no longer survives. Re-run with -UpdateBaseline so it cannot quietly come back."
 }
@@ -457,12 +466,13 @@ function Get-PSMutationGoneSurvivorFault {
 function Get-PSMutationLeftOutReason {
     <#
     .SYNOPSIS
-        Why this run has no verdict on a mutant that exists: match key -> reason. Pure.
+        Why this run has no verdict on a mutant that exists, and what gives it one: match key ->
+        { Why; Fix }. Pure.
     .DESCRIPTION
         Under both keys of each mutant, because a declaration may use either. The keys are compared
         exactly: ConvertTo-PSMutationMatchKey has already taken the case out of the part without one.
     #>
-    [OutputType([System.Collections.Generic.Dictionary[string, string]])]
+    [OutputType([System.Collections.Generic.Dictionary[string, hashtable]])]
     [CmdletBinding()]
     param(
         # From Get-PSMutationCoverageExclusion, or $null when nothing was filtered.
@@ -470,14 +480,14 @@ function Get-PSMutationLeftOutReason {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results
     )
     $sets = @(
-        @{ Why = 'no covering test runs its line'; Rows = $Exclusion.Uncovered }
-        @{ Why = 'it is inside a call to a command that ignoreCalls names'; Rows = $Exclusion.IgnoredRow }
-        @{ Why = 'its run ended without a verdict'; Rows = @($Results | Where-Object { $_.Status -in 'CompileError', 'RuntimeError' }) }
+        @{ Why = 'no covering test runs its line'; Fix = 'Make a covering test run that line'; Rows = $Exclusion.Uncovered }
+        @{ Why = 'it is inside a call to a command that ignoreCalls names'; Fix = 'Take that command out of ignoreCalls in the config'; Rows = $Exclusion.IgnoredRow }
+        @{ Why = 'its run ended without a verdict'; Fix = 'Run it again'; Rows = @($Results | Where-Object { $_.Status -in 'CompileError', 'RuntimeError' }) }
     )
-    $reason = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
+    $reason = [System.Collections.Generic.Dictionary[string, hashtable]]::new([System.StringComparer]::Ordinal)
     foreach ($set in $sets) {
         foreach ($r in $set.Rows) {
-            foreach ($k in ConvertTo-PSMutationMatchKey -Key (Get-PSMutationEquivalentKey -Result $r)) { $reason[$k] = $set.Why }
+            foreach ($k in ConvertTo-PSMutationMatchKey -Key (Get-PSMutationEquivalentKey -Result $r)) { $reason[$k] = $set }
         }
     }
     return $reason
@@ -490,13 +500,14 @@ function ConvertTo-PSMutationMatchKey {
     # Without case for the WHOLE key, two string literals that differ only in case are one entry,
     # and accepting the survivor of the first accepts a new one of the second.
     #
-    # Up to the SECOND colon. A name that holds one, such as `global:Get-Thing`, keeps the case of its
-    # last part, because from the key alone nothing says where the name ends.
+    # The function ends at the second colon, or at the third when it is written with a scope, as in
+    # `function global:Get-Thing`. A second `:` right behind that belongs to the text of the mutant,
+    # as in `[Type]::Member`.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Key)
     foreach ($k in $Key) {
-        $place = [regex]::Match($k, '^[^:]*(:[^:]*:)?').Value
+        $place = [regex]::Match($k, '(?i)^[^:]*(:((global|script|local|private):(?=[^:\s]+:(?!:)))?[^:]*:)?').Value
         $place.ToLowerInvariant() + $k.Substring($place.Length)
     }
 }
@@ -1452,8 +1463,8 @@ function Get-PSMutationScopedDeclarationFault {
         [Parameter(Mandatory)] [hashtable]$Twice,
         # The match keys of the mutants a -ChangedLine run took out: nothing is wrong with those.
         [AllowEmptyCollection()] [string[]]$Unseen,
-        # Match key -> why the run has no verdict on that mutant.
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.Dictionary[string, string]]$LeftOut,
+        # Match key -> why the run has no verdict on that mutant, from Get-PSMutationLeftOutReason.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.Dictionary[string, hashtable]]$LeftOut,
         # Every key of the mutants the run evaluated, as written there.
         [AllowEmptyCollection()] [string[]]$Present
     )
@@ -1463,7 +1474,7 @@ function Get-PSMutationScopedDeclarationFault {
     if ($Unseen -ccontains $match) { return $null }
     # Neither of these mutants is gone, and "no such mutant exists" would send the reader to look for
     # a change in the code.
-    if ($LeftOut.ContainsKey($match)) { return "$Key -- declared equivalent but not evaluated: $($LeftOut[$match])" }
+    if ($LeftOut.ContainsKey($match)) { return "$Key -- declared equivalent but not evaluated: $($LeftOut[$match].Why)" }
     foreach ($p in $Present) {
         if ($p -eq $Key) { return "$Key -- declared equivalent but no such mutant exists; $p differs from it only in upper and lower case" }
     }

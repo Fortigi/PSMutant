@@ -511,6 +511,14 @@ Describe 'Invoke-PSMutation' {
         Should-Invoke Clear-PSMutationStaleSandbox -Exactly 1
     }
 
+    It 'refuses the temp folder before the sweep reads it' {
+        # The sweep fails on an unclosed bracket itself, with an error that does not name the folder.
+        Mock Assert-PSMutationTempFolder { throw "refused $Path" }
+        { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } |
+            Should-Throw -ExceptionMessage "refused $([WildcardPattern]::Escape([System.IO.Path]::GetTempPath()))"
+        Should-Invoke Clear-PSMutationStaleSandbox -Exactly 0
+    }
+
     It 'hands -RecheckFrom to the recheck path and never writes the full report' {
         # A partial run overwriting the baseline would destroy the survivor list it was
         # derived from and hand CI a truncated number.
@@ -519,7 +527,7 @@ Describe 'Invoke-PSMutation' {
         $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -RecheckFrom 'prior.json' -Quiet
 
         $r.Mode | Should-Be 'Recheck'
-        Should-Invoke Invoke-PSMutationRecheckRun -Exactly 1
+        Should-Invoke Invoke-PSMutationRecheckRun -Exactly 1 -ParameterFilter { $null -ne $Exclusion.IgnoredRow }
         Should-Invoke Invoke-PSMutationLoop -Exactly 0
         Test-Path (Join-Path $script:root 'reports/run.json') | Should-BeFalse
     }

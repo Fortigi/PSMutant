@@ -9,6 +9,7 @@
 BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     . (Join-Path $src 'PSMutation.Glob.ps1')
+    . (Join-Path $src 'PSMutation.Report.ps1')
     . (Join-Path $src 'PSMutation.Inline.ps1')
 
     function script:Tokens {
@@ -142,7 +143,26 @@ Describe 'every equivalence a run applies' {
     It 'refuses config keys that are one mutant in two spellings, naming each pair as written' {
         $cfg = [pscustomobject]@{ mutate = @(); equivalents = [pscustomobject][ordered]@{ 'src/two.ps1:F:x' = 'a'; './src/two.ps1:F:x' = 'b'; 'src/two.ps1:F:y' = 'c' } }
         { Get-PSMutationAllEquivalent -Cfg $cfg -SourceRoot $script:work } | Should-Throw -ExceptionMessage (
-            "Config key 'equivalents' names the same mutant twice, in two spellings: 'src/two.ps1:F:x' and './src/two.ps1:F:x'. Keep one argument for each mutant.")
+            "Config key 'equivalents' cannot be used: 'src/two.ps1:F:x' and './src/two.ps1:F:x' name the same mutant: keep one argument for it.")
+    }
+
+    It 'does not call two mutants that differ only in upper and lower case the same one' {
+        # The function in other case is the same function, so the second pair IS one mutant.
+        $cfg = [pscustomobject]@{ mutate = @(); equivalents = [pscustomobject][ordered]@{
+                "src/two.ps1:F:'ABC' -> ''" = 'a'; "src\two.ps1:F:'abc' -> ''" = 'b'; 'src/two.ps1:Get-B:x' = 'c'; './src/two.ps1:get-b:x' = 'd' }
+        }
+        { Get-PSMutationAllEquivalent -Cfg $cfg -SourceRoot $script:work } | Should-Throw -ExceptionMessage (
+            "Config key 'equivalents' cannot be used: 'src/two.ps1:F:'ABC' -> ''' and 'src\two.ps1:F:'abc' -> ''' differ only in upper and lower case, and the config cannot hold both: write one with its line number instead of the function; " +
+            "'src/two.ps1:Get-B:x' and './src/two.ps1:get-b:x' name the same mutant: keep one argument for it.")
+    }
+
+    It 'refuses a config key with a full path, however its slashes and case are written' -ForEach @(
+        @{ Root = 'C:\Work\P'; Key = 'c:/work/p/src/a.ps1:F:x' }
+        @{ Root = '/work/p/'; Key = '/work/p/src/a.ps1:F:x' }
+    ) {
+        $cfg = [pscustomobject]@{ mutate = @(); equivalents = [pscustomobject]@{ $Key = 'a' } }
+        { Get-PSMutationConfigEquivalent -Cfg $cfg -SourceRoot $Root } | Should-Throw -ExceptionMessage (
+            "Config key 'equivalents' cannot be used: '$Key' has a full path: write the file relative to the source root, as mutate does.")
     }
 
     It 'is the code set alone when the config declares nothing' {

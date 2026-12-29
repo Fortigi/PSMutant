@@ -316,6 +316,7 @@ function Invoke-PSMutationRun {
     # once, so every later reader -- the score, the stale check, a recheck -- sees one set.
     $cfg | Add-Member -NotePropertyName equivalents -NotePropertyValue (Get-PSMutationAllEquivalent -Cfg $cfg -SourceRoot $root) -Force
     Assert-PSMutationPester
+    Assert-PSMutationTempFolder -Path ([System.IO.Path]::GetTempPath())
     Clear-PSMutationStaleSandbox
 
     $subtrees = Get-PSMutationSubtree -Cfg $cfg -SourceRoot $root
@@ -389,7 +390,7 @@ function Invoke-PSMutationRun {
         $provArgs = $ctx.ProvenanceArgs
         $provenance = { New-PSMutationProvenance @provArgs -TotalSeconds $runClock.Elapsed.TotalSeconds }
         if ($RecheckFrom) {
-            return Invoke-PSMutationRecheckRun @exec @doc -RecheckFrom $RecheckFrom -Plan $t -Provenance $provenance -Cfg $cfg -ProvenanceArgs $provArgs -MergeIntoBaseline:$MergeIntoBaseline -WorkerSandbox $workerSandbox
+            return Invoke-PSMutationRecheckRun @exec @doc -Exclusion $ctx.Exclusion -RecheckFrom $RecheckFrom -Plan $t -Provenance $provenance -Cfg $cfg -ProvenanceArgs $provArgs -MergeIntoBaseline:$MergeIntoBaseline -WorkerSandbox $workerSandbox
         }
 
         # Said before the loop, because that is when it can still be acted on -- the cost it

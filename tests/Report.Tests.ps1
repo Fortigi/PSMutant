@@ -1719,13 +1719,28 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
                 (script:Sv -File 'src/a.ps1' -Fn 'Get-Worse' -Desc '0 -> 1' -Status 'CompileError')
                 (script:Sv -File 'src/a.ps1' -Fn 'Get-Done' -Desc '1 -> 2' -Status 'Killed')
             ))
-        $rest = '. No test caught it. Let the run evaluate it again, or drop the entry with -UpdateBaseline.'
+        $rest = ', or drop the entry with -UpdateBaseline.'
         ($f | Sort-Object) -join "`n" | Should-Be ((@(
-                    "src/a.ps1:Get-Thing:-gt -> -le is accepted in the baseline but was not evaluated: no covering test runs its line$rest"
-                    "src/a.ps1:Get-Log:+ -> - is accepted in the baseline but was not evaluated: it is inside a call to a command that ignoreCalls names$rest"
-                    "src/a.ps1:Get-Bad:0 -> 1 is accepted in the baseline but was not evaluated: its run ended without a verdict$rest"
-                    "src/a.ps1:Get-Worse:0 -> 1 is accepted in the baseline but was not evaluated: its run ended without a verdict$rest"
+                    "src/a.ps1:Get-Thing:-gt -> -le is accepted in the baseline but was not evaluated: no covering test runs its line. No test caught it. Make a covering test run that line$rest"
+                    "src/a.ps1:Get-Log:+ -> - is accepted in the baseline but was not evaluated: it is inside a call to a command that ignoreCalls names. No test caught it. Take that command out of ignoreCalls in the config$rest"
+                    "src/a.ps1:Get-Bad:0 -> 1 is accepted in the baseline but was not evaluated: its run ended without a verdict. No test caught it. Run it again$rest"
+                    "src/a.ps1:Get-Worse:0 -> 1 is accepted in the baseline but was not evaluated: its run ended without a verdict. No test caught it. Run it again$rest"
                     'src/a.ps1:Get-Done:1 -> 2 is accepted in the baseline but no longer survives. Re-run with -UpdateBaseline so it cannot quietly come back.'
+                ) | Sort-Object) -join "`n")
+    }
+
+    It 'does not say that no test caught it when the tests caught a twin of the mutant left out' -ForEach @('Killed', 'TimedOut') {
+        # The text of the other mutant differs in case, so its verdict says nothing about this entry.
+        $recorded = '{ "src/a.ps1:Get-T:+ -> -": "", "src/a.ps1:Get-T:''a'' -> ''''": "" }' | ConvertFrom-Json
+        $exclusion = [pscustomobject]@{ Uncovered = @(
+                [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-T'; Line = 2; Description = '+ -> -' }
+                [pscustomobject]@{ File = 'src/a.ps1'; Function = 'Get-T'; Line = 2; Description = "'a' -> ''" }) }
+        $f = @(Get-PSMutationSurvivorBaselineFault -Baseline $recorded -MutateFiles $script:mutate -Exclusion $exclusion -Results @(
+                (script:Sv -File 'src/a.ps1' -Fn 'Get-T' -Desc '+ -> -' -Status $_)
+                (script:Sv -File 'src/a.ps1' -Fn 'Get-T' -Desc "'A' -> ''" -Status $_)))
+        ($f | Sort-Object) -join "`n" | Should-Be ((@(
+                    'src/a.ps1:Get-T:+ -> - is accepted in the baseline, but more than one mutant has that key: the tests caught one, and another was not evaluated: no covering test runs its line. Make a covering test run that line to see whether it survives, or drop the entry with -UpdateBaseline.'
+                    "src/a.ps1:Get-T:'a' -> '' is accepted in the baseline but was not evaluated: no covering test runs its line. No test caught it. Make a covering test run that line, or drop the entry with -UpdateBaseline."
                 ) | Sort-Object) -join "`n")
     }
 
@@ -2648,7 +2663,14 @@ Describe 'ConvertTo-PSMutationMatchKey' {
     It 'takes the case out of the file and the function, and leaves the text of the mutant' -ForEach @(
         @{ Key = "SRC/A.ps1:Get-A:'ABC' -> ''"; Match = "src/a.ps1:get-a:'ABC' -> ''" }
         @{ Key = "SRC/A.ps1:12:'A:B' -> ''"; Match = "src/a.ps1:12:'A:B' -> ''" }
-        @{ Key = "A.ps1:global:Get-A:'X' -> ''"; Match = "a.ps1:global:Get-A:'X' -> ''" }
+        @{ Key = "A.ps1:Global:Get-A:'X' -> ''"; Match = "a.ps1:global:get-a:'X' -> ''" }
+        @{ Key = "A.ps1:script:Get-A:'X:Y' -> ''"; Match = "a.ps1:script:get-a:'X:Y' -> ''" }
+        @{ Key = "A.ps1:local:Get-A:'X' -> ''"; Match = "a.ps1:local:get-a:'X' -> ''" }
+        @{ Key = "A.ps1:private:Get-A:'X' -> ''"; Match = "a.ps1:private:get-a:'X' -> ''" }
+        # Not a scope, or no name behind it: the text of the mutant starts after the second colon.
+        @{ Key = "A.ps1:Other:'X:Y' -> ''"; Match = "a.ps1:other:'X:Y' -> ''" }
+        @{ Key = "A.ps1:Global:'X Y:Z' -> ''"; Match = "a.ps1:global:'X Y:Z' -> ''" }
+        @{ Key = 'A.ps1:Global:[X]::Y -> $null'; Match = 'a.ps1:global:[X]::Y -> $null' }
         @{ Key = 'A.ps1:Rest'; Match = 'a.ps1:Rest' }
         @{ Key = 'A.ps1'; Match = 'a.ps1' }
     ) {

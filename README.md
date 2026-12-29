@@ -477,8 +477,9 @@ mutant leaves the denominator, so `thresholds.break: 100` becomes a meaningful g
 *every catchable fault is caught*.
 
 The file may be written as `mutate` accepts it, so `./src/Report.ps1` and `src\Report.ps1` are the same
-file. File and function are read without regard to case. The description is not: `'ABC' -> ''` and
-`'abc' -> ''` are two mutants.
+file. A full path is refused. File and function are read without regard to case. The description is not:
+`'ABC' -> ''` and `'abc' -> ''` are two mutants. A config cannot hold two keys that differ only in case, so
+when both are equivalent, write one with its line number.
 
 The declaration is a **claim that gets checked**, not a mute button:
 

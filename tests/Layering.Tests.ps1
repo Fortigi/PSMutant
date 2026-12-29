@@ -30,6 +30,8 @@ BeforeAll {
         'Invoke-PSMutation.ps1 -> PSMutation.Inline.ps1'
         # A declaration's file is written the way Glob writes the names in `mutate` (#358).
         'PSMutation.Inline.ps1 -> PSMutation.Glob.ps1'
+        # The one rule for when two declaration keys are the same key.
+        'PSMutation.Inline.ps1 -> PSMutation.Report.ps1'
         # Patterns in mutate and tests, and pairing by name (#265): expanded once at start-up
         # into the plain lists the rest reads. Reaches no other file.
         'Invoke-PSMutation.ps1 -> PSMutation.Glob.ps1'
