@@ -494,11 +494,25 @@ function Test-PSMutationDefinesType {
     return $false
 }
 
+function Get-PSMutationMarkedFile {
+    # The files to mark for these covering tests: a file as it is, a folder as the test files Pester
+    # finds in it, hidden ones too. One left out keeps judging every mutant of a class by the original.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string[]]$Tests)
+    foreach ($t in $Tests) {
+        if (Test-Path -LiteralPath $t -PathType Container) {
+            foreach ($f in Get-ChildItem -LiteralPath $t -Recurse -File -Force -Filter '*.Tests.ps1') { $f.FullName }
+        }
+        else { $t }
+    }
+}
+
 function Set-PSMutationTestMarker {
     <#
     .SYNOPSIS
         Append a line naming this mutant to each covering test file, and hand back the bytes to
-        restore (#270).
+        restore (#270). A folder stands for every test file in it.
     .DESCRIPTION
         PowerShell caches a compiled script by its TEXT, process-wide, and a type literal such as
         [MyClass] in a cached script stays bound to the first class it saw. A consumer's test file
@@ -523,12 +537,17 @@ function Set-PSMutationTestMarker {
         [Parameter(Mandatory)] [string]$Id
     )
     $marker = [System.Text.Encoding]::ASCII.GetBytes("`n# psmutant mutant $Id -- appended so PowerShell recompiles this file`n")
-    $kept = foreach ($t in $Tests) {
-        $bytes = [System.IO.File]::ReadAllBytes($t)
-        [System.IO.File]::WriteAllBytes($t, [byte[]]($bytes + $marker))
-        [pscustomobject]@{ Path = $t; Bytes = $bytes }
+    # Everything is read before anything is written: a file that is named and also found in a named
+    # folder comes twice, and read after the first write its marker would be restored as original.
+    $kept = @(foreach ($p in Get-PSMutationMarkedFile -Tests $Tests) {
+            [pscustomobject]@{ Path = $p; Bytes = [System.IO.File]::ReadAllBytes($p) }
+        })
+    foreach ($k in $kept) {
+        # Windows refuses to overwrite a hidden or read-only file, here and at the restore.
+        [System.IO.File]::SetAttributes($k.Path, [System.IO.FileAttributes]::Normal)
+        [System.IO.File]::WriteAllBytes($k.Path, [byte[]]($k.Bytes + $marker))
     }
-    return , @($kept)
+    return , $kept
 }
 
 function Reset-PSMutationWorker {

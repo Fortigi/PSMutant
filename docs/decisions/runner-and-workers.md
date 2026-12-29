@@ -148,7 +148,8 @@ bound to the first class it saw -- measured: the same command text after redefin
 old one, the same text plus a comment used the new one. The consumer's test file never changes and the
 baseline compiles it first, so every class mutant survived. `Set-PSMutationTestMarker` appends one
 comment line per mutant to each covering test in the worker's sandbox and the job restores the BYTES
-afterwards; it runs only when `Test-PSMutationDefinesType` finds a class or enum. Separate worker
+afterwards. A folder in `tests` is marked file by file, hidden files included: one left unmarked would
+judge every class mutant by the original again. It runs only when `Test-PSMutationDefinesType` finds a class or enum. Separate worker
 processes would NOT fix this on their own -- a reused process has the same cache -- and clearing the
 cache needs a non-public method (`ScriptBlock.ClearScriptBlockCache`). Coverage uses breakpoints for the
 same issue: Pester 6's tracer fails any test touching a class.

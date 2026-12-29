@@ -1476,6 +1476,38 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         foreach ($p in $one, $two) { [System.IO.File]::ReadAllText($p) | Should-BeLikeString '*# psmutant mutant 7 *' }
     }
 
+    It 'marks every test file of a folder, hidden ones too, and nothing else in it' {
+        # A folder with a hidden test file runs whole, so an unmarked one there still runs.
+        New-Item -ItemType Directory -Path (Join-Path $script:mk 'sub') | Out-Null
+        $files = @((Put 'top.Tests.ps1' 'a'), (Put 'sub/deep.Tests.ps1' 'b'), (Put '.hidden.Tests.ps1' 'c'))
+        if ($IsWindows) { (Get-Item -LiteralPath $files[2]).Attributes = 'Hidden' }
+        $helper = Put 'helper.ps1' 'd'
+        $kept = Set-PSMutationTestMarker -Tests @($script:mk) -Id '8'
+        @($kept.Path) | Should-BeCollection $files -IgnoreOrder
+        foreach ($p in $files) { [System.IO.File]::ReadAllText($p) | Should-BeLikeString '*# psmutant mutant 8 *' }
+        [System.IO.File]::ReadAllText($helper) | Should-Be 'd'
+    }
+
+    It 'marks a file that is named itself, whatever its name' {
+        $t = Put 'check.ps1' 'x'
+        @((Set-PSMutationTestMarker -Tests @($t) -Id '5').Path) | Should-BeCollection @($t)
+        [System.IO.File]::ReadAllText($t) | Should-BeLikeString '*# psmutant mutant 5 *'
+    }
+
+    It 'stops on a covering file that is gone, rather than marking the others only' {
+        # Listed as a folder, a missing path gives no files at all, and the mutant goes on unmarked.
+        $gone = Join-Path $script:mk 'gone.Tests.ps1'
+        { Set-PSMutationTestMarker -Tests @((Put 'here.Tests.ps1' 'x'), $gone) -Id '5' } | Should-Throw -ExceptionMessage '*ReadAllBytes*gone.Tests.ps1*'
+    }
+
+    It 'keeps the original of a file that is named beside its folder' {
+        # Restored in this order, a second copy that already holds the marker would stay in the file.
+        $t = Put 'both.Tests.ps1' 'x'
+        $kept = Set-PSMutationTestMarker -Tests @($script:mk, $t) -Id '9'
+        @($kept).Count | Should-Be 2
+        foreach ($k in $kept) { [System.Text.Encoding]::UTF8.GetString($k.Bytes) | Should-Be 'x' }
+    }
+
     It 'restores a marked test file byte for byte when the mutant is collected, even if it threw' {
         # A byte-order mark and no final newline: what ReadAllText/WriteAllText would not round-trip.
         $t = Join-Path $script:mk 'bom.Tests.ps1'
