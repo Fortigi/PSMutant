@@ -305,11 +305,17 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     stays `Running` forever and disposing the runspace HANGS. So the scheduler watches the process
     (`Test-PSMutationWorkerExited`, polled at least once a second), and a dead or killed worker is
     released only through `PowerShellProcessInstance.Dispose()`, which ends it at once; its
-    runspace is abandoned, never disposed. *This used to dispose the runspace of a worker that still
-    ran.* That waits, without a limit, for the worker to answer, and on 7.0 and 7.1 the answer
-    sometimes stays away: two test runs hung there, both seen in `RunspacePool.EndClose`, while 180
-    closes one after another on those versions did not. The process is ended right after anyway, so
-    now every process worker is released through its process alone.
+    runspace is disposed later, when its state is `Broken`. *This used to dispose the runspace of a
+    worker that still ran.* That waits, without a limit, for the worker to answer, and on 7.0 and 7.1
+    the answer sometimes stays away: two test runs hung there, both seen in `RunspacePool.EndClose`,
+    while 180 closes one after another on those versions did not.
+  - **Over the pipe the runspace does learn that its process ended.** Measured on Linux on 7.0, 7.1 and
+    7.6: `Broken` within 52 ms after the kill, also with a pipeline running, and the dispose
+    then took at most 5 ms, 90 times out of 90. Never disposing it leaves about 2 threads per worker in
+    this process, also after a garbage collection. So a retired runspace waits on the same list as one
+    whose stop was requested, and nothing waits for it. The last ones of a run are disposed at the start
+    of the next run in the session. Asking the worker to close first (`CloseAsync`) needs a limit on
+    the wait, and a kill before the answer leaves the runspace in `Closing` for good.
   - **That also makes a timeout better than before**: ending the process stops a blocking .NET call,
     which a stop request cannot (#250), so a process worker is never parked.
   - **It refuses a breakpoint until the client allows remote debugging**: "Breakpoints cannot be

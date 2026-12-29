@@ -28,8 +28,8 @@ its own path, and the run stopped with "Could not find item".
 **The messages about a damaged survivor baseline fit in more cases.** One without a usable `survivors` object, or
 with an entry without a name, now says so, and an entry named `Keys` no longer hides the others.
 
-**On PowerShell 7.0 and 7.1 a run no longer stops when the console has no width.** That is the case in many
-containers and CI jobs on Linux. Every run stopped there with "Length cannot be less than zero", because
+**On PowerShell 7.0 and 7.1 on Linux a run no longer stops when the console has no width.** That is the case in
+many containers and CI jobs. Every run stopped there with "Length cannot be less than zero", because
 those versions cannot draw a progress bar on such a console.
 
 **On PowerShell 7.0 and 7.1 a mutant that ends its worker process no longer stops the run.** It stopped with
@@ -44,7 +44,8 @@ without asking.
 argument to parameter 'Tokens' because it is null".
 
 **On PowerShell 7.0 and 7.1 the mutation testing report also works for files with Windows line endings.** The
-line breaks were not found there, so positions were wrong or writing the report failed.
+line breaks were not found there, so positions were wrong or writing the report failed. On Windows only 7.1
+had this.
 
 ## [0.11.0] - 2026-12-29
 
