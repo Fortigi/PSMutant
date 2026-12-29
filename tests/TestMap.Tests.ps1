@@ -36,6 +36,7 @@ BeforeAll {
     $script:deep, $script:deeper = & (Get-Module v) { [Box]::new([Box]::new(1)); [Box]::new([Box]::new([Box]::new(1))) }
     $script:table = @{ one = 1; two = 2; three = 3 }
     $script:own_module = Get-Module v
+    $script:same_process = 'a--b'; $script:process = "a-$PID-b"; $script:number = "1$($PID)2"; $script:type = [string]
     $script:module_path = "$((Get-Module v).Path)"
     $script:bad = & (Get-Module v) { , [Unreadable]::new() }
     Get-Double 0
@@ -61,7 +62,7 @@ Describe 'd' {
         # Short names a test can use as well. The fixture sets none of them.
         $script:ordinary = 'x', 'm', 'v', 'i', 'key', 'state', 'found', 'before', 'variables', 'modules', 'setup', 'start', 'hit', 'times', 'value'
         $script:argument = @{ psmRoot = $script:root; psmTests = @($script:label); psmSource = @('src/v.psm1')
-            psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper') + $script:ordinary
+            psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper', 'process', 'number', 'type', 'same_process') + $script:ordinary
             psmGlobal = @('psmutrecorderfixture', 'lastexitcode'); psmFunction = @('Get-Never', 'Get-Double') }
         function script:Clear-Left {
             Remove-Item (Join-Path $script:root 'left.txt') -ErrorAction Ignore
@@ -86,6 +87,12 @@ Describe 'd' {
         $script:at = @{}
         for ($i = 0; $i -lt $script:whole.Command.Count; $i++) { $script:at[[int]$script:whole.Command[$i].StartLine] = $i }
         function script:Entry { param([string]$Line) , @($script:run.Record | Where-Object { $_.Key -eq "$($script:label):$Line" }) }
+        # The text the recorder gives a value that holds nothing of its own run.
+        function script:Get-Expected { param([string]$Value)
+            $lines = ([System.Management.Automation.PSSerializer]::Serialize(@($Value), 2) -replace 'RefId="\d+"').Split("`n")
+            [array]::Sort($lines, [System.StringComparer]::Ordinal)
+            [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes([string]::Join("`n", $lines))))
+        }
     }
     AfterAll { Clear-Left; Remove-Module v -Force -ErrorAction Ignore }
 
@@ -100,7 +107,7 @@ Describe 'd' {
     It 'names every test that ran, with its line, and none that did not' {
         "$($script:run.Result) $($script:run.Name)" | Should-Be 'Passed '
         @($script:run.Test | ForEach-Object { "$($_.Path)@$($_.Key.Split(':')[1])" } | Sort-Object) -join '|' |
-            Should-Be 'd.after it@23|d.case <n>@15|d.case <n>@15|d.fills [the] cache@14|d.leaves things@17|d.reads the cache@16'
+            Should-Be 'd.after it@24|d.case <n>@16|d.case <n>@16|d.fills [the] cache@15|d.leaves things@18|d.reads the cache@17'
         @($script:run.Test | Where-Object { $_.Key -notlike 'tests ?x]/v.Tests.ps1:*' }).Count | Should-Be 0
         @($script:run.Test | Where-Object { $_.Seconds -le 0 }).Count | Should-Be 0
         $script:run.Seconds | Should-BeGreaterThan 0
@@ -110,11 +117,11 @@ Describe 'd' {
     It 'counts what each test ran, and apart from it what ran before' {
         # The first call fills the cache, through Get-Double; the second only reads it.
         $double = $script:at[5]; $called = $script:whole.Command.Count
-        $first = (Entry 14)[0]
+        $first = (Entry 15)[0]
         "$($first.Hit[$double]) $($first.Hit[$script:at[9]]) $($first.Hit[$script:at[11]]) $($first.Hit[$called + 1])" | Should-Be '1 1 1 1'
         # The BeforeAll once and the BeforeEach once.
         "$($first.Setup[$double]) $($first.Setup[$script:at[1]])" | Should-Be '2 1'
-        $second = (Entry 16)[0]
+        $second = (Entry 17)[0]
         $second.Hit.ContainsKey($script:at[9]) | Should-BeFalse
         $second.Hit[$script:at[11]] | Should-Be 1
         $second.Setup[$double] | Should-Be 1
@@ -122,17 +129,17 @@ Describe 'd' {
         # A function nobody called counts nothing, and the AfterAll is in what is left over.
         @($script:run.Record | Where-Object { $_.Hit.ContainsKey($called) }).Count | Should-Be 0
         $script:run.Tail[$double] | Should-Be 1
-        (Entry 15).Count | Should-Be 2
+        (Entry 16).Count | Should-Be 2
     }
 
     It 'reads what a test finds, in the test file and in the module under test' {
-        $first = (Entry 14)[0]
+        $first = (Entry 15)[0]
         # Nothing has set the cache yet, which is a value of its own in the module.
         $first.Start['cache'] | Should-NotBe $first.End['cache']
-        (Entry 16)[0].Start['cache'] | Should-Be $first.End['cache']
+        (Entry 17)[0].Start['cache'] | Should-Be $first.End['cache']
         $first.Start.ContainsKey('nowhere') | Should-BeFalse
         # The data of a case, which is the test's own.
-        $cases = Entry 15
+        $cases = Entry 16
         $cases[0].Start['n'] | Should-NotBe $cases[1].Start['n']
     }
 
@@ -145,36 +152,43 @@ Describe 'd' {
 
     It 'takes a module for its path' {
         # Written out as an object, one module costs most of a second for every test.
-        $first = (Entry 14)[0]
+        $first = (Entry 15)[0]
         $first.Start['module_path'] | Should-NotBeNull
         $first.Start['own_module'] | Should-Be $first.Start['module_path']
     }
 
+    It 'leaves the process id out of a text, and not a part of another number' {
+        $first = (Entry 15)[0]
+        $first.Start['process'] | Should-Be $first.Start['same_process']
+        $first.Start['number'] | Should-Be (Get-Expected "1$($PID)2")
+        $first.Start['type'] | Should-Be (Get-Expected 'System.String')
+    }
+
     It 'looks into an object as far as one object in another' {
-        $entry = (Entry 17)[0]
+        $entry = (Entry 18)[0]
         # A value further down is not compared: writing out everything takes too long for each test.
         "$($entry.Start['deep'] -ceq $entry.End['deep']) $($entry.Start['deeper'] -ceq $entry.End['deeper'])" | Should-Be 'False True'
     }
 
     It 'sees what a test leaves in its file, and not its locals' {
-        (Entry 16)[0].End.ContainsKey('late') | Should-BeFalse
-        (Entry 17)[0].Start.ContainsKey('late') | Should-BeFalse
-        (Entry 17)[0].End.ContainsKey('late') | Should-BeTrue
-        (Entry 23)[0].Start['late'] | Should-Be (Entry 17)[0].End['late']
+        (Entry 17)[0].End.ContainsKey('late') | Should-BeFalse
+        (Entry 18)[0].Start.ContainsKey('late') | Should-BeFalse
+        (Entry 18)[0].End.ContainsKey('late') | Should-BeTrue
+        (Entry 24)[0].Start['late'] | Should-Be (Entry 18)[0].End['late']
         foreach ($name in 'env:PSMUT_RECORDER_FIXTURE', '<files>') {
-            (Entry 17)[0].Start[$name] | Should-NotBe (Entry 17)[0].End[$name]
-            (Entry 23)[0].Start[$name] | Should-Be (Entry 17)[0].End[$name]
+            (Entry 18)[0].Start[$name] | Should-NotBe (Entry 18)[0].End[$name]
+            (Entry 24)[0].Start[$name] | Should-Be (Entry 18)[0].End[$name]
         }
-        (Entry 17)[0].End['env:PSMUT_RECORDER_FIXTURE'] | Should-Be 'left'
-        (Entry 17)[0].Start['<location>'] | Should-Be (Entry 17)[0].End['<location>']
+        (Entry 18)[0].End['env:PSMUT_RECORDER_FIXTURE'] | Should-Be 'left'
+        (Entry 18)[0].Start['<location>'] | Should-Be (Entry 18)[0].End['<location>']
     }
 
     It 'gives equal values the same text in another run, and a value it cannot read never' {
         $other = $script:alone.Run[1].Record[0]
-        $other.Key | Should-Be "$($script:label):14"
+        $other.Key | Should-Be "$($script:label):15"
         # A folder of its own, a GUID and the order of a table differ in every run.
-        foreach ($name in 'drive', 'own', 'table', '<files>', '<location>') { $other.Start[$name] | Should-Be (Entry 14)[0].Start[$name] }
-        $other.Start['bad'] | Should-NotBe (Entry 14)[0].Start['bad']
+        foreach ($name in 'drive', 'own', 'table', '<files>', '<location>') { $other.Start[$name] | Should-Be (Entry 15)[0].Start[$name] }
+        $other.Start['bad'] | Should-NotBe (Entry 15)[0].Start['bad']
         $other.Start['drive'] | Should-NotBe $other.Start['own']
     }
 

@@ -108,9 +108,10 @@ function Get-PSMutationReadOwner {
         What has to run for this piece of code to run: { Kind; Name; Body }. Pure.
     .DESCRIPTION
         'Function' and its name; 'Test' and the line of its It; 'Setup' for a test file's code outside
-        any test. Everything else is 'Always', read as code that any test can run, because nothing
-        says which test does: the methods of a class, the loose code of a source file, and a script
-        block that setup hands to another command, such as the body of a mock.
+        any test. 'Block' for a mock that the setup of a Describe or Context makes, and the lines of
+        that block: Pester takes the mock away where the block ends. Everything else is 'Always', read
+        as code that any test can run, because nothing says which test does: the methods of a class,
+        the loose code of a source file, and a script block that setup hands to any other command.
 
         The outermost It, because an It inside a test belongs to a Pester run of the test's own.
     #>
@@ -119,6 +120,7 @@ function Get-PSMutationReadOwner {
     param([Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Ast, [Parameter(Mandatory)] [bool]$IsTest)
     $kind = $IsTest ? 'Setup' : 'Always'
     $it = $null
+    $block = $null
     for ($a = $Ast; $a.Parent; $a = $a.Parent) {
         if ($a -is [System.Management.Automation.Language.TypeDefinitionAst]) { return [pscustomobject]@{ Kind = 'Always'; Name = ''; Body = $a } }
         if ($a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -128,10 +130,19 @@ function Get-PSMutationReadOwner {
         if ($IsTest -and (Test-PSMutationItCommand -Ast $a)) { $it = $a }
         if ($a -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and
             ($a.Parent -isnot [System.Management.Automation.Language.CommandAst] -or
-            $a.Parent.GetCommandName() -notin $script:PSMutationSetupCommand)) { $kind = 'Always' }
+            $a.Parent.GetCommandName() -notin $script:PSMutationSetupCommand)) {
+            $kind = $a.Parent -is [System.Management.Automation.Language.CommandAst] -and $a.Parent.GetCommandName() -eq 'Mock' ? 'Block' : 'Always'
+            $block = $null
+        }
+        # The innermost block around the mock.
+        if ($a -is [System.Management.Automation.Language.CommandAst] -and $a.GetCommandName() -in 'Describe', 'Context') { $block ??= $a }
     }
     if ($it) { return [pscustomobject]@{ Kind = 'Test'; Name = "$($it.Extent.StartLineNumber)"; Body = $it } }
-    # $a is the file's own script block.
+    # $a is the file's own script block. A mock outside every block is there for every test.
+    if ($kind -eq 'Block') {
+        if ($block) { return [pscustomobject]@{ Kind = 'Block'; Name = "$($block.Extent.StartLineNumber)-$($block.Extent.EndLineNumber)"; Body = $a } }
+        $kind = 'Always'
+    }
     return [pscustomobject]@{ Kind = $kind; Name = ''; Body = $a }
 }
 
@@ -168,8 +179,8 @@ function Get-PSMutationStateUse {
     .SYNOPSIS
         What the tests of one covering suite can read, by who reads it.
     .OUTPUTS
-        @{ Function = @{ name = state[] }; Test = @{ 'file:line' = state[] }; Always = state[];
-           Watch = state[]; Global = state[] }. Watch is every name in the other three.
+        @{ Function = @{ name = state[] }; Test = @{ 'file:line' = state[] }; Block = @{ 'file:first-last' = state[] };
+           Always = state[]; Watch = state[]; Global = state[] }. Watch is every name in the other four.
     #>
     [OutputType([hashtable])]
     [CmdletBinding()]
@@ -179,7 +190,7 @@ function Get-PSMutationStateUse {
         # Test file, as a record names it -> its result.
         [Parameter(Mandatory)] [hashtable]$Test
     )
-    $use = @{ Function = @{}; Test = @{} }
+    $use = @{ Function = @{}; Test = @{}; Block = @{} }
     $always = [System.Collections.Generic.HashSet[string]]::new()
     $watch = [System.Collections.Generic.HashSet[string]]::new()
     $global = [System.Collections.Generic.HashSet[string]]::new()
@@ -189,7 +200,7 @@ function Get-PSMutationStateUse {
         foreach ($r in $f.File.Read) {
             [void]$watch.Add($r.State)
             if ($r.Kind -eq 'Always') { [void]$always.Add($r.State); continue }
-            $key = $r.Kind -eq 'Test' ? "$($f.Label):$($r.Name)" : $r.Name
+            $key = $r.Kind -eq 'Function' ? $r.Name : "$($f.Label):$($r.Name)"
             $use[$r.Kind][$key] = [string[]]@($use[$r.Kind][$key] | Where-Object { $_ }) + $r.State
         }
     }

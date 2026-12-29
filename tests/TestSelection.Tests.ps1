@@ -48,12 +48,25 @@ Describe 'Get-PSMutationRecordedTest' {
 
 Describe 'what a test can read' {
     It 'is what it names, what the functions it called name, and what any test can read' {
-        $use = @{ Test = @{ 't:1' = @('own'); 't:2' = @('other') }; Function = @{ 'Get-A' = @('a'); 'Get-B' = @('b') }; Always = @('any') }
+        $use = @{ Test = @{ 't:1' = @('own'); 't:2' = @('other') }; Function = @{ 'Get-A' = @('a'); 'Get-B' = @('b') }; Always = @('any')
+            Block = @{ 't:1-2' = @('mocked'); 't:4-9' = @('elsewhere') } }
         # Commands 0 and 1; the functions start at 2. A command is not a function, however it counts.
         $got = Get-PSMutationUsedState -Record @((Rec 't:1' @{ 1 = 5; 3 = 1 })) -Use $use -Function @('Get-A', 'Get-B') -FirstFunction 2
-        ($got | Sort-Object) -join ' ' | Should-Be '<files> <location> any b own'
+        ($got | Sort-Object) -join ' ' | Should-Be '<files> <location> any b mocked own'
         $got = Get-PSMutationUsedState -Record @((Rec 't:3' @{ 2 = 1 })) -Use $use -Function @('Get-A', 'Get-B') -FirstFunction 2
         ($got | Sort-Object) -join ' ' | Should-Be '<files> <location> a any'
+    }
+}
+
+Describe 'Test-PSMutationInBlock' {
+    It 'is <Expected> for <Key>' -ForEach @(
+        @{ Key = 'C:/a-1.ps1:3'; Expected = $true }
+        @{ Key = 'C:/a-1.ps1:12'; Expected = $true }
+        @{ Key = 'C:/a-1.ps1:2'; Expected = $false }
+        @{ Key = 'C:/a-1.ps1:13'; Expected = $false }
+        @{ Key = 'C:/A-1.ps1:3'; Expected = $false }
+    ) {
+        Test-PSMutationInBlock -Key $Key -Block 'C:/a-1.ps1:3-12' | Should-Be $Expected
     }
 }
 
@@ -180,15 +193,19 @@ Describe 'Get-PSMutationFirstPass' {
     }
     It 'is none when <Why>' -ForEach @(
         @{ Why = 'no test reaches the line'; Own = { T 'b' 2 } }
-        @{ Why = 'most that reach it are not trusted'; Own = { (T 'b' 1), (T 'c' 1 'why'), (T 'd' 1 'why') } }
+        @{ Why = 'none that reaches it is trusted'; Own = { (T 'b' 1 'why' -Seconds 0) } }
         @{ Why = 'one that reaches it leaves something behind'; Own = { (T 'b' 1), (T 'c' 1 -Leaves $true) } }
         @{ Why = 'they take more than half the time'; Own = { T 'b' 1 -Seconds 10.5 } }
+        # A quarter of 16 seconds, for one of the two.
+        @{ Why = 'they take more than their trusted part of half the time'; Own = { (T 'b' 1 -Seconds 3), (T 'c' 1 'why' -Seconds 3) } }
     ) {
         $own = @(. $Own)
         Should-BeNull -Actual (Get-PSMutationFirstPass -Test ($own + $script:rest) -Command 1)
     }
-    It 'is one when exactly half are trusted, or take half the time' {
-        @((Get-PSMutationFirstPass -Test (@((T 'b' 1), (T 'c' 1 'why')) + $script:rest) -Command 1).Name).Count | Should-Be 2
+    It 'is one when they take exactly what it is worth' {
+        # Half of 16 seconds, and of that the third or the half that is trusted.
+        @((Get-PSMutationFirstPass -Test (@((T 'b' 1), (T 'c' 1 'why' -Seconds 0.8), (T 'd' 1 'why' -Seconds 0.8)) + (T 'r' 9 -Seconds 13.4)) -Command 1).Name).Count | Should-Be 3
+        @((Get-PSMutationFirstPass -Test (@((T 'b' 1 -Seconds 2), (T 'c' 1 'why' -Seconds 2)) + (T 'r' 9 -Seconds 12)) -Command 1).Name).Count | Should-Be 2
         (Get-PSMutationFirstPass -Test (@(T 'b' 1 -Seconds 10) + $script:rest) -Command 1).Name -join ',' | Should-Be 'b'
     }
     It 'is none for a line without a command' {

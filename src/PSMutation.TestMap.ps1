@@ -60,15 +60,16 @@ function Invoke-PSMutationRecorder {
     }
     function Get-PSMutantRecorderPrint($Value) {
         # A value as a short text that is equal for equal values in two processes. The names that
-        # differ in every run are taken out: this sandbox, the TestDrive, a GUID. The lines are sorted,
+        # differ in every run are taken out: this sandbox, the TestDrive, a GUID, the process id. The lines are sorted,
         # because a hashtable gives its keys in another order in another process. A value that cannot be
         # read is equal to nothing. An object of a class is written out as far as one inside it, for speed.
-        # A module says no more than which one it is, and takes most of a second to write out.
-        $Value = @(foreach ($v in $Value) { $v -is [System.Management.Automation.PSModuleInfo] ? $v.Path : (, $v) })
+        # A module says no more than which one it is, and takes most of a second to write out. A type
+        # would be written out with its address.
+        $Value = @(foreach ($v in $Value) { $v -is [System.Management.Automation.PSModuleInfo] ? $v.Path : $v -is [type] ? $v.FullName : (, $v) })
         try { $text = [System.Management.Automation.PSSerializer]::Serialize($Value, 2) }
         catch { return [guid]::NewGuid().ToString() }
         foreach ($own in $global:PSMutantRecorder.Root, $global:PSMutantRecorder.Drive) { if ($own) { $text = $text.Replace($own, '') } }
-        $lines = ($text -replace '[0-9a-fA-F]{8}-?([0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}|RefId="\d+"').Split("`n")
+        $lines = ($text -replace "[0-9a-fA-F]{8}-?([0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}|RefId=`"\d+`"|(?<!\d)$PID(?!\d)").Split("`n")
         [array]::Sort($lines, [System.StringComparer]::Ordinal)
         return [System.BitConverter]::ToString($global:PSMutantRecorder.Hash.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]::Join("`n", $lines))))
     }

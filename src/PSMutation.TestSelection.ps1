@@ -12,8 +12,9 @@
 #
 # Pure: PSMutation.TestMap.ps1 makes the records this reads, and the runner owns the jobs.
 
-# The largest part of the whole files' time, and of the reaching tests, that a first pass may spend and
-# may leave untrusted. Over that, it costs more than it is likely to save.
+# The largest part of the whole files' time that a first pass may take when every test in it is trusted;
+# with half of them trusted, half of this. Over that, it costs more than it is likely to save: the whole
+# files stop at their first failure too, and a failure of a test that is not trusted saves nothing.
 $script:PSMutationFirstPassShare = 0.5
 
 function Get-PSMutationRecordedTest {
@@ -59,6 +60,16 @@ function Get-PSMutationHitText {
     return @(foreach ($i in ($Hit.Keys | Sort-Object)) { "$i=$($Hit[$i])" }) -join ','
 }
 
+function Test-PSMutationInBlock {
+    # True when the test 'file:line' stands in the block 'file:first-last'. Pure.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Key, [Parameter(Mandatory)] [string]$Block)
+    $file, $line = $Key -split ':(?=\d+$)'
+    $blockFile, $first, $last = $Block -split ':(?=\d+-\d+$)|-(?=\d+$)'
+    return $file -ceq $blockFile -and [int]$line -ge [int]$first -and [int]$line -le [int]$last
+}
+
 function Get-PSMutationUsedState {
     # The names of the state these records of one test can have read. Pure.
     [OutputType([string], [System.Collections.Generic.HashSet[string]])]
@@ -75,6 +86,7 @@ function Get-PSMutationUsedState {
     foreach ($n in $Use.Always) { [void]$used.Add($n) }
     foreach ($r in $Record) {
         foreach ($n in $Use.Test[$r.Key]) { [void]$used.Add($n) }
+        foreach ($b in $Use.Block.Keys) { if (Test-PSMutationInBlock -Key $r.Key -Block $b) { foreach ($n in $Use.Block[$b]) { [void]$used.Add($n) } } }
         foreach ($i in $r.Hit.Keys) {
             if ($i -lt $FirstFunction) { continue }
             foreach ($n in $Use.Function[$Function[$i - $FirstFunction]]) { [void]$used.Add($n) }
@@ -232,9 +244,9 @@ function Get-PSMutationFirstPass {
         The first pass of one mutant, or nothing when only the whole files are worth running. Pure.
     .DESCRIPTION
         Every test that reaches the line, trusted or not: leaving one out would change what the next
-        one finds. None at all when that is no gain -- the tests take more than half the time of the
-        whole files, or most of them cannot give the kill -- and none when a run of one of them leaves
-        something behind.
+        one finds. None at all when that is no gain: the tests take too much of the whole files' time
+        for how many of them can give the kill. And none when a run of one of them leaves something
+        behind.
     .OUTPUTS
         { Name; File; Trusted; Seconds }: Seconds is what these tests took alone, for the deadline.
     #>
@@ -248,9 +260,9 @@ function Get-PSMutationFirstPass {
     )
     $reaching = @(foreach ($t in $Test) { if ($t.Reach.Overlaps($Command)) { $t } })
     $trusted = @(foreach ($t in $reaching) { if (-not $t.Distrust) { $t } })
-    if ($reaching.Count -eq 0 -or $reaching.Count - $trusted.Count -gt $reaching.Count * $script:PSMutationFirstPassShare) { return }
-    if (@($reaching.Leaves) -contains $true) { return }
-    if (($reaching | Measure-Object -Property Seconds -Sum).Sum -gt ($Test | Measure-Object -Property Seconds -Sum).Sum * $script:PSMutationFirstPassShare) { return }
+    if ($trusted.Count -eq 0 -or @($reaching.Leaves) -contains $true) { return }
+    $worth = ($Test | Measure-Object -Property Seconds -Sum).Sum * $script:PSMutationFirstPassShare * $trusted.Count / $reaching.Count
+    if (($reaching | Measure-Object -Property Seconds -Sum).Sum -gt $worth) { return }
     return [pscustomobject]@{
         Name = [string[]]@($reaching.Name)
         File = [string[]]@($reaching.File | Select-Object -Unique)

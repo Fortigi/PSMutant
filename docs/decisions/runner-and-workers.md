@@ -286,7 +286,7 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     counted by command breakpoints.
   - **The limits on when to measure are about cost, not about safety.** Under ten mutants a file is not
     recorded. Tests run alone only when that costs at most half of what the mutants can take on whole
-    files. The first pass is dropped when it would take more than half of the files' time, or when
+    files. The first pass is dropped when it would take more than half of the files' time,
     more than half of the tests in it are not trusted, because its failures would then mostly be repeated.
 
 - **MORE WORKERS IS NOT MONOTONICALLY BETTER, and the `x workers` budget is well calibrated. Both

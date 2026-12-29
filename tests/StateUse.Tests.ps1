@@ -73,7 +73,12 @@ Describe 'who reads it, outside a function' {
         @{ Why = 'the test, by the line of its It'; Test = $true; Code = "Describe 'd' {`n It 'a' { `$x }`n}"; Expected = 'Test 2 x' }
         @{ Why = 'the outer test, for one inside it'; Test = $true; Code = "It 'a' {`n It 'b' { `$x }`n}"; Expected = 'Test 1 x' }
         @{ Why = 'nobody, for setup'; Test = $true; Code = 'BeforeAll { $x }; Describe d { BeforeEach { $y }; Context c { $z } }'; Expected = '' }
-        @{ Why = 'any test, for a script block that setup hands to a mock'; Test = $true; Code = 'BeforeAll { Mock Get-X { $script:y } }'; Expected = 'Always  y' }
+        @{ Why = 'any test, for a mock outside every block'; Test = $true; Code = 'BeforeAll { Mock Get-X { $script:y } }'; Expected = 'Always  y' }
+        @{ Why = 'the innermost block, for a mock in its setup'; Test = $true
+            Code = "Describe d {`n Context c {`n BeforeAll { InModuleScope m { Mock Get-X { if (1) { `$script:y } } } }`n }`n}"; Expected = 'Block 2-4 y' }
+        @{ Why = 'any test, for a mock in a script block that setup keeps'; Test = $true; Code = 'Describe d { BeforeAll { $script:b = { Mock Get-X { $y } } } }'; Expected = 'Always  y' }
+        @{ Why = 'the block, for a script block inside its mock'; Test = $true; Code = 'Describe d { BeforeAll { Mock Get-X { Sort-Object { $y } } } }'; Expected = 'Block 1-1 y' }
+        @{ Why = 'any test, for a script block of another command in a block'; Test = $true; Code = 'Describe d { BeforeAll { Set-Y { $y } } }'; Expected = 'Always  y' }
         @{ Why = 'any test, for a script block that setup keeps'; Test = $true; Code = 'BeforeAll { $script:b = { $later } }'; Expected = 'Always  later' }
         @{ Why = 'the function, for one defined in setup'; Test = $true; Code = 'BeforeAll { function script:H { $x } }'; Expected = 'Function script:H x' }
     ) {
@@ -92,7 +97,7 @@ Describe 'Get-PSMutationStateUse' {
         function script:Entry { param($Kind, $Name, $State) [pscustomobject]@{ Kind = $Kind; Name = $Name; State = $State } }
         $script:use = Get-PSMutationStateUse -Source @(
             (F @((Entry 'Function' 'Get-A' 'x'), (Entry 'Function' 'Get-A' 'y'), (Entry 'Always' '' 'z')) @('g'))
-            (F @((Entry 'Function' 'Get-A' 'w'))) ) -Test @{ 'tests/a.Tests.ps1' = (F @((Entry 'Test' '3' 't'), (Entry 'Function' 'Helper' 'h')) @('k')) }
+            (F @((Entry 'Function' 'Get-A' 'w'))) ) -Test @{ 'tests/a.Tests.ps1' = (F @((Entry 'Test' '3' 't'), (Entry 'Function' 'Helper' 'h'), (Entry 'Block' '2-5' 'b')) @('k')) }
     }
     It 'joins the reads of a function that stands in two files' {
         $script:use.Function['get-a'] -join ',' | Should-Be 'x,y,w'
@@ -101,10 +106,11 @@ Describe 'Get-PSMutationStateUse' {
     It 'names a test by its file and line' {
         @($script:use.Test.Keys) -join ',' | Should-Be 'tests/a.Tests.ps1:3'
         $script:use.Test['tests/a.Tests.ps1:3'] -join ',' | Should-Be 't'
+        $script:use.Block['tests/a.Tests.ps1:2-5'] -join ',' | Should-Be 'b'
     }
     It 'keeps apart what any test reads, and watches all of it' {
         $script:use.Always -join ',' | Should-Be 'z'
-        ($script:use.Watch | Sort-Object) -join ',' | Should-Be 'h,t,w,x,y,z'
+        ($script:use.Watch | Sort-Object) -join ',' | Should-Be 'b,h,t,w,x,y,z'
         ($script:use.Global | Sort-Object) -join ',' | Should-Be 'g,k'
     }
 }
