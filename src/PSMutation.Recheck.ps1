@@ -152,8 +152,8 @@ function Get-PSMutationMergeFault {
 function Get-PSMutationShortcutFault {
     <#
     .SYNOPSIS
-        Why no run may take over the verdicts of a report that the removed killersFirst setting can
-        have decided, or an empty string. Pure.
+        Why no run may take over the verdicts of a report whose kills an older version can have got
+        wrong, or an empty string. Pure.
     #>
     [OutputType([string])]
     [CmdletBinding()]
@@ -161,11 +161,25 @@ function Get-PSMutationShortcutFault {
         [Parameter(Mandatory)] $Report
     )
     # killersFirst could count a surviving mutant as killed, and a carried-over kill is never run again.
-    if ($Report.killersFirst -eq $false) { return '' }
+    if ($Report.killersFirst -eq $false) { return Get-PSMutationSingleTimeoutFault -Report $Report }
     # Only the report's own word counts. killersComplete looks like proof that every mutant ran its
     # whole files, but a merge by an older version left it true on a report it had added such kills to.
     $why = $null -eq $Report.killersFirst ? 'does not record whether killersFirst was on' : 'was made with killersFirst on'
     return "that report $why. That setting could count a surviving mutant as killed, and those kills would be carried over"
+}
+
+function Get-PSMutationSingleTimeoutFault {
+    # Why the timeouts of this report may not be carried over, or an empty string. Pure.
+    #
+    # Before 0.11.0 one timeout was a kill, also when the machine was only busy. A report without any
+    # is as good as a new one, so it is refused for its rows and not for its version.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Report)
+    $count = @($Report.mutants | Where-Object { $_.Status -eq 'TimedOut' }).Count
+    if ($count -eq 0 -or $Report.timeoutsRepeated) { return '' }
+    return ("that report counts $count mutant(s) as killed because they ran out of time once, which a busy machine " +
+        'can cause too, and those kills would be carried over')
 }
 
 function Get-PSMutationMergeTargetFault {
@@ -276,6 +290,8 @@ function Get-PSMutationMergedBaseline {
             testFiles = [pscustomobject]$TestFileLength }.GetEnumerator()) {
         $doc | Add-Member -NotePropertyName $f.Key -NotePropertyValue $f.Value -Force
     }
+    # The baseline's timeouts were checked before the merge, and the recheck's ran twice.
+    $doc | Add-Member -NotePropertyName timeoutsRepeated -NotePropertyValue $true -Force
     Update-PSMutationMergedRunRecord -Document $doc -Rechecked $Rechecked
     # THE CAVEAT LIVES IN THE ARTIFACT, not only in the console. Everything downstream reads this
     # file as a measurement, and most of it was measured by an earlier run: a merged report says

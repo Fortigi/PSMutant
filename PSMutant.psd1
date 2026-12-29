@@ -44,6 +44,8 @@
 
 - killersFirst is gone, and a config that still has it stops with an error.
 - A report made with killersFirst on is never merged into or resumed.
+- A mutant that runs out of time once no longer counts as killed.
+- A report with a mutant that ran out of time only once is never merged into or resumed.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.0'
         }

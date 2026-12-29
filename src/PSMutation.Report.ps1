@@ -1129,6 +1129,9 @@ function Write-PSMutationReport {
         # -MergeIntoBaseline and -ResumeFrom refuse a report that does not say it, because a version
         # that had the killersFirst setting could count a survivor as killed.
         killersFirst = $false
+        # Always written, and always true: a TimedOut row ran out of time twice, the second time alone.
+        # Both options refuse a report that has such rows and does not say it.
+        timeoutsRepeated = $true
         # Recorded for -MergeIntoBaseline, which carries over the status of every mutant a recheck
         # did not evaluate. Those statuses are only as good as the tests that produced them, and
         # nothing else in this document says anything about the tests.
@@ -1261,8 +1264,9 @@ function Write-PSMutationPartialReport {
         # a merge does. A second spelling would be a second thing to keep in step.
         testFiles     = [pscustomobject]$TestFileLength
         killersComplete = $KillersComplete
-        # As in the full report. A resume refuses a report that does not say it.
+        # Both as in the full report. A resume refuses a report that does not say them.
         killersFirst  = $false
+        timeoutsRepeated = $true
         mutants       = $Results
     }
     Save-PSMutationReportDocument -Document $document -ReportPath $ReportPath

@@ -1158,7 +1158,11 @@ function Get-PSMutationRunDeadlineBudget {
     # shorter -- the per-mutant budget already carries a factor of Workers -- so a parallel run
     # would be allowed N^2 times the patience of the serial one it replaced, which is a bound
     # that has stopped bounding anything.
-    $derived = [int]([math]::Ceiling($BaselineSeconds) + ($CandidateCount * $TimeoutSeconds * 2 / $Workers))
+    #
+    # Plus one budget per mutant that is NOT divided: a mutant that runs out of time runs once more,
+    # alone, so more workers do not shorten it. Without it a run on many workers would be stopped as
+    # hung when a few mutants in a hundred run out of time.
+    $derived = [int]([math]::Ceiling($BaselineSeconds) + ($CandidateCount * $TimeoutSeconds * (2 / $Workers + 1)))
     # An explicit setting wins, including a deliberately small one, so a caller who knows their
     # run's shape can tighten it. Zero disables the bound: a consumer running in a harness that
     # already kills wedged jobs should be able to say so rather than tune a number they do not
@@ -1679,8 +1683,8 @@ function Get-PSMutationTimeout {
     # is max(floor, baseline x factor). The floor matters for fast suites: a baseline
     # of 0.2s would otherwise give a 0-second budget and kill every mutant on time
     # rather than on behaviour, scoring 100% against tests that never ran. The factor
-    # matters for slow ones. A mutant that runs past this is cut off and counted
-    # Killed -- which is the right answer for a non-terminating loop.
+    # matters for slow ones. A mutant that runs past this is cut off and runs once more, alone; past
+    # it again, it is counted Killed -- which is the right answer for a non-terminating loop.
     [OutputType([int])]
     [CmdletBinding()]
     param(

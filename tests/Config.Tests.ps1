@@ -1331,13 +1331,14 @@ Describe 'Get-PSMutationWorkerSandboxCount' {
 
 Describe 'Get-PSMutationRunDeadlineBudget' {
     It 'derives a bound no correct run can exceed' {
-        # Baseline plus twice one per-mutant budget for every mutant. The x2 covers per-mutant
+        # Baseline plus three times one per-mutant budget for every mutant: one is for a second run
+        # after a timeout. The x2 of the first run covers per-mutant
         # work outside the bounded child -- reading and splicing the file, restoring it -- and a
         # baseline measured once on a warm machine. Deliberately loose: this exists to end an
         # overnight hang, not to trim a run having a bad day, and a bound that fired on a
         # slow-but-working run would be switched off within a week.
         Get-PSMutationRunDeadlineBudget -Cfg ([pscustomobject]@{}) -CandidateCount 10 `
-            -TimeoutSeconds 15 -BaselineSeconds 20 -Workers 1 | Should-Be 320
+            -TimeoutSeconds 15 -BaselineSeconds 20 -Workers 1 | Should-Be 470
     }
 
     It 'lets an explicit setting win, including a small one' {
@@ -1355,13 +1356,14 @@ Describe 'Get-PSMutationRunDeadlineBudget' {
             -CandidateCount 10 -TimeoutSeconds 15 -BaselineSeconds 20 -Workers 1 | Should-Be 0
     }
 
-    It 'DIVIDES the bound by the worker count' {
+    It 'DIVIDES the bound by the worker count, except for the second runs' {
         # The other half of the same arithmetic. The per-mutant budget already carries a factor
         # of Workers, so leaving this undivided would let a parallel run take N^2 times the
         # patience of the serial one it replaced -- a bound that has stopped bounding anything.
-        # 20 + (10 x 15 x 2 / 4) = 20 + 75.
+        # A second run after a timeout is alone, so for those there is no more than one worker.
+        # 20 + (10 x 15 x 2 / 4) + (10 x 15) = 20 + 75 + 150.
         Get-PSMutationRunDeadlineBudget -Cfg ([pscustomobject]@{}) -CandidateCount 10 `
-            -TimeoutSeconds 15 -BaselineSeconds 20 -Workers 4 | Should-Be 95
+            -TimeoutSeconds 15 -BaselineSeconds 20 -Workers 4 | Should-Be 245
     }
 
     It 'scales with the mutant count, not just the budget' {

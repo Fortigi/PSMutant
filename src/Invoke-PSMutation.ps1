@@ -590,7 +590,8 @@ function Invoke-PSMutation {
         test cannot revive a mutant the earlier run killed; editing or deleting one can, and a
         resume never looks at it again. A report made with killersFirst on is refused too: that
         setting, which 0.11.0 removed, could count a surviving mutant as killed. Reports written
-        before 0.10.1 do not record it, so they are refused as well.
+        before 0.10.1 do not record it, so they are refused as well. So is a report from before 0.11.0
+        with a mutant that ran out of time: it ran only once, and a busy machine can cause that.
 
         Up to one worker-count's worth of mutants may be re-evaluated, because a mutant can finish
         without being recorded -- the run is retired in candidate order, so anything past the last
