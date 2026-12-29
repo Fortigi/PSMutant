@@ -36,7 +36,7 @@ BeforeAll {
     $script:deep, $script:deeper = & (Get-Module v) { [Box]::new([Box]::new(1)); [Box]::new([Box]::new([Box]::new(1))) }
     $script:table = @{ one = 1; two = 2; three = 3 }
     $script:own_module = Get-Module v
-    $script:same_process = 'a--b'; $script:process = "a-$PID-b"; $script:number = "1$($PID)2"; $script:type = [string]
+    $script:same_process = 'a--b'; $script:loaded = 5; $script:process = "a-$PID-b"; $script:number = "1$($PID)2"; $script:type = [string]
     $script:module_path = "$((Get-Module v).Path)"
     $script:bad = & (Get-Module v) { , [Unreadable]::new() }
     Get-Double 0
@@ -64,7 +64,7 @@ Describe 'd' {
         $script:ordinary = 'x', 'm', 'v', 'i', 'key', 'state', 'found', 'before', 'variables', 'modules', 'setup', 'start', 'hit', 'times', 'value' |
             Where-Object { -not (Get-Variable -Name $_ -ErrorAction Ignore) }
         $script:argument = @{ psmRoot = $script:root; psmTests = @($script:label); psmSource = @('src/v.psm1')
-            psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper', 'process', 'number', 'type', 'same_process') + $script:ordinary
+            psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper', 'process', 'number', 'type', 'same_process', 'loaded') + $script:ordinary
             psmGlobal = @('psmutrecorderfixture', 'lastexitcode'); psmFunction = @('Get-Never', 'Get-Double') }
         function script:Clear-Left {
             Remove-Item (Join-Path $script:root 'left.txt') -ErrorAction Ignore
@@ -157,6 +157,12 @@ Describe 'd' {
         $first = (Entry 15)[0]
         $first.Start['module_path'] | Should-NotBeNull
         $first.Start['own_module'] | Should-Be $first.Start['module_path']
+    }
+
+    It 'finds the same in a test that changes nothing, also for a name the module has too' {
+        $first = (Entry 15)[0]
+        $first.Start['loaded'] | Should-NotBeNull
+        $first.End['loaded'] | Should-Be $first.Start['loaded']
     }
 
     It 'leaves the process id out of a text, and not a part of another number' {
@@ -359,6 +365,7 @@ Describe 'which tests run alone' {
         # The mutants take 2 seconds each.
         $reach = @{ x = [int[]]@(1, 2) }
         @(Get-PSMutationAloneTest -Suite (Suite 3 2) -Run (Whole) -CandidateCommand $reach).Count | Should-Be 2
+        @(Get-PSMutationAloneTest -Suite (Suite 5) -Run (Whole) -CandidateCommand $reach).Count | Should-Be 2
         @(Get-PSMutationAloneTest -Suite (Suite 2 2) -Run (Whole) -CandidateCommand $reach).Count | Should-Be 0
     }
     It 'is none when none reaches a mutant' {
@@ -502,6 +509,8 @@ Describe 'Get-PSMutationFirstPassMap' {
         # Ten times one mutant's deadline.
         Should-Invoke Invoke-PSMutationRecording -Exactly 1 -ParameterFilter { $TimeoutSeconds -eq 60 -and ($Root -join ',') -eq 'copy1,copy2' }
         Should-Invoke Remove-PSMutationSandbox -Exactly 2
+        # A run that nobody watches must not stop to ask.
+        Should-Invoke Remove-PSMutationSandbox -Exactly 2 -ParameterFilter { $PesterBoundParameters.Confirm -eq $false }
     }
     It 'records nothing without a suite that is worth it' {
         $got = Get-PSMutationFirstPassMap @script:map -Candidates @($script:cands | Select-Object -First 9)

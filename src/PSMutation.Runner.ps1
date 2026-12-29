@@ -687,7 +687,8 @@ function Step-PSMutationFirstPass {
 function Update-PSMutationQuickKill {
     <#
     .SYNOPSIS
-        Remember a verdict that rests on a first pass, and act on one the whole files do not share.
+        Remember a verdict that rests on a first pass, and act on one the whole files do not share. Any
+        other verdict changes nothing here.
     .DESCRIPTION
         When the check of a quick kill finds that the whole files let the mutant live, the suite's other
         quick kills are no better founded. They are all decided again by the whole files, and no later
@@ -768,7 +769,7 @@ function Complete-PSMutationSweep {
             }
         }
         $finished = Get-PSMutationFinishedMutant -Job $job -State $state -SandboxRoot $Context.SandboxRoot
-        if ($job.FirstPass) { Update-PSMutationQuickKill -Schedule $Schedule -Job $job -Row $finished.Row }
+        Update-PSMutationQuickKill -Schedule $Schedule -Job $job -Row $finished.Row
         # A mutant decided again can have its row in the report's list already.
         if ($job.Index -lt $Schedule.Retired) { $Context.Sink[$job.Index] = $finished.Row }
         else { $Schedule.Parked[$job.Index] = $finished }

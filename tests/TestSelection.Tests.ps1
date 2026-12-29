@@ -127,6 +127,8 @@ Describe 'whether a test is trusted' {
         $one = Rec 't:2' @{ 1 = 1 }; $two = Rec 't:2' @{ 2 = 1 }
         Why @($one, $two) @($one, $two) | Should-Be ''
         Why @($one, $two) @($one, $one) | Should-Be 'runs other code alone'
+        $three = Rec 't:2' @{ 3 = 1 }
+        Why @($one, $two, $three) @($one, $two, $three) | Should-Be ''
         Why @($one, $two) @($one) | Should-Be 'runs another number of times alone'
     }
     It 'is not when its setup ran something alone that no setup of its file had run yet' -ForEach @(

@@ -104,7 +104,7 @@ function Get-PSMutationLineCommand {
                 $sorted[$next]
                 $next++
             })
-        if ($starting.Count -gt 0) { $byLine[$line] = $starting }
+        if ($starting) { $byLine[$line] = $starting }
         elseif ($open.Count -gt 0) { $byLine[$line] = @($open.Peek()) }
     }
     return $byLine

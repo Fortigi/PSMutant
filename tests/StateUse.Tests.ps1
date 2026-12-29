@@ -129,6 +129,7 @@ Describe 'Get-PSMutationRecordHook' {
     }
     It '<Why>' -ForEach @(
         @{ Why = 'calls the recorder around a test'; Text = "It 'a' { 1 }"; Expected = "in te'st.ps1:1|1|out" }
+        @{ Why = 'keeps a body without spaces whole'; Text = "It 'a' {1}"; Expected = "in te'st.ps1:1|1|out" }
         @{ Why = 'calls it when the test throws'; Text = "`nIt 'a' { throw 'x' }"; Expected = "in te'st.ps1:2|out|x" }
         @{ Why = 'leaves a param block first'; Text = "It 'a' { param(`$n) `$n }"; Expected = "in te'st.ps1:1|7|out" }
         @{ Why = 'leaves a test inside a test alone'; Text = "It 'a' { It 'b' { 2 } }"; Expected = "in te'st.ps1:1|2|out" }
