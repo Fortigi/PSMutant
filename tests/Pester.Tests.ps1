@@ -576,7 +576,7 @@ Describe 'fixture' {
         $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
         $out.Result | Should-Be 'Passed'
         # What the fixture set is gone again.
-        [System.Environment]::GetEnvironmentVariable($left) | Should-BeFalsy
+        [System.Environment]::GetEnvironmentVariables().Contains($left) | Should-BeFalse
         Get-Variable $left -Scope Global -ErrorAction Ignore | Should-BeNull
         @($out.Killers) | Should-BeCollection -Count 0
         @($out.Errors) | Should-BeCollection -Count 0

@@ -550,6 +550,8 @@ Describe 'a worker that is replaced' {
             $script:replace.Process | Should-BeTrue
             $seen = foreach ($n in $new, $old, $gone) { "[$([System.Environment]::GetEnvironmentVariable($n))]" }
             $seen -join '' | Should-BeString -CaseSensitive '[][before][before]'
+            # Gone, and not there with an empty value.
+            [System.Environment]::GetEnvironmentVariables().Contains($new) | Should-BeFalse
         }
         finally { foreach ($n in $new, $old, $gone) { [System.Environment]::SetEnvironmentVariable($n, [NullString]::Value) } }
     }
