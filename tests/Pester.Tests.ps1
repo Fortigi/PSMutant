@@ -646,7 +646,7 @@ Describe 'fixture' {
         $ast = [System.Management.Automation.Language.Parser]::ParseInput(
             (Get-PSMutationWarmPesterScript).ToString(), [ref]$null, [ref]$null)
         $params = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
-        $params | Should-BeCollection @('tests', 'recordAllKillers', 'sandboxRoot', 'filter')
+        $params | Should-BeCollection @('tests', 'recordAllKillers', 'sandboxRoot')
     }
 
     It 'keeps the early stop unless every killer is wanted' {
@@ -681,52 +681,6 @@ Describe 'fixture' {
         Should-Invoke Invoke-Pester -Exactly 1 -ParameterFilter {
             ($Configuration.Run.Path.Value -join '|') -eq '/t/a.Tests.ps1|/t/b`[1`].Tests.ps1'
         }
-    }
-}
-
-Describe 'the child script, given a filter (#254)' {
-    BeforeAll {
-        # 'b fails' and 'c fails [x]' both fail; the -ForEach test is one name with two cases.
-        $script:firstFixture = Join-Path $TestDrive "first-$([System.Guid]::NewGuid().ToString('N')).Tests.ps1"
-        @'
-Describe 'd' {
-    It 'a passes' { 1 | Should-Be 1 }
-    It 'b fails' { 1 | Should-Be 2 }
-    It 'case <n>' -ForEach @(@{ n = 1 }, @{ n = 2 }) { $n | Should-BeGreaterThan 0 }
-    It 'c fails [x]' { 1 | Should-Be 2 }
-}
-'@ | Set-Content -LiteralPath $script:firstFixture -Encoding utf8
-        function script:Child { param([string[]]$Filter, [bool]$All = $false)
-            & (Get-PSMutationWarmPesterScript) -tests @($script:firstFixture) -recordAllKillers $All -sandboxRoot $TestDrive -filter $Filter
-        }
-    }
-
-    It 'runs only the tests named, a bracket in a name included' {
-        # Escaped: a filter is a -like pattern.
-        $out = Child -Filter 'd.c fails [x]'
-        $out.Result | Should-Be 'Failed'
-        @($out.Killers) | Should-BeCollection @('c fails [x]')
-        @($out.FailedPath) | Should-BeCollection @('d.c fails [x]')
-        $out.Ran | Should-Be 1
-    }
-
-    It 'runs the whole files without one' {
-        $out = Child -Filter @()
-        @($out.FailedPath) | Should-BeCollection @('d.b fails')
-        $out.Ran | Should-Be 2
-    }
-
-    It 'names each test that failed by the unexpanded path a filter matches' {
-        $out = Child -Filter 'd.a passes', 'd.case <n>', 'd.b fails' -All $true
-        $out.Result | Should-Be 'Failed'
-        $out.Ran | Should-Be 4
-        @($out.FailedPath) | Should-BeCollection @('d.b fails')
-    }
-
-    It 'answers a filter that matches no test with a pass over nothing' {
-        $out = Child -Filter 'd.gone'
-        $out.Result | Should-Be 'Passed'
-        $out.Ran | Should-Be 0
     }
 }
 

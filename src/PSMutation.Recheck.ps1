@@ -152,28 +152,20 @@ function Get-PSMutationMergeFault {
 function Get-PSMutationShortcutFault {
     <#
     .SYNOPSIS
-        Why this run may not take over the verdicts of a report whose kills are not all the whole test
-        files' own, or an empty string. Pure.
+        Why no run may take over the verdicts of a report that the removed killersFirst setting can
+        have decided, or an empty string. Pure.
     #>
     [OutputType([string])]
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)] $Report,
-        # Whether this run uses selectedTests itself.
-        [Parameter(Mandatory)] [bool]$SelectedTests
+        [Parameter(Mandatory)] $Report
     )
-    # A carried-over kill is never run again. A run that uses selectedTests accepts that for its own
-    # kills, so a report made the same way adds nothing new. killersFirst, which older versions had, could
-    # count a surviving mutant as killed far more easily, and nothing accepts that any more.
-    if ($Report.selectedTests -eq $false -or ($null -eq $Report.selectedTests -and $Report.killersFirst -eq $false)) { return '' }
-    if ($Report.selectedTests -and $SelectedTests) { return '' }
+    # killersFirst could count a surviving mutant as killed, and a carried-over kill is never run again.
+    if ($Report.killersFirst -eq $false) { return '' }
     # Only the report's own word counts. killersComplete looks like proof that every mutant ran its
     # whole files, but a merge by an older version left it true on a report it had added such kills to.
-    if ($Report.selectedTests) {
-        return 'that report was made with selectedTests on, and this run has it off. Not every kill in it was checked with the whole test files, and those kills would be carried over'
-    }
-    $why = $Report.killersFirst ? 'was made with killersFirst on' : 'does not record whether killersFirst was on'
-    return "that report $why. That old setting could count a surviving mutant as killed, and those kills would be carried over"
+    $why = $null -eq $Report.killersFirst ? 'does not record whether killersFirst was on' : 'was made with killersFirst on'
+    return "that report $why. That setting could count a surviving mutant as killed, and those kills would be carried over"
 }
 
 function Get-PSMutationMergeTargetFault {
@@ -184,15 +176,13 @@ function Get-PSMutationMergeTargetFault {
     [OutputType([string])]
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)] $Report,
-        # Whether the config of the recheck has selectedTests on.
-        [Parameter(Mandatory)] [bool]$SelectedTests
+        [Parameter(Mandatory)] $Report
     )
     # A merge writes a score. A partial report holds the mutants that ran first and a recheck report
     # holds an earlier run's survivors, so a score over either is a percentage of a subset nobody
     # chose -- and the report schema refuses one there.
     if ($Report.mode -notin 'Partial', 'Recheck') {
-        $shortcut = Get-PSMutationShortcutFault -Report $Report -SelectedTests $SelectedTests
+        $shortcut = Get-PSMutationShortcutFault -Report $Report
         return $shortcut ? "$shortcut. Run the full set once, then merge into its report." : ''
     }
     # Only a partial report can be resumed, so a recheck report must not be sent there.
@@ -594,9 +584,8 @@ function Get-PSMutationResumeFault {
            changed file or a changed operator set makes the recorded ids point at other mutants.
            That is exactly the question `-RecheckFrom` asks, and it is asked with the same
            function -- a second implementation would be a second answer.
-        3. **Could its kills be wrong from the start?** A run with selectedTests, or with
-           the killersFirst of older versions, can hold a kill the whole files would not give, and a
-           resume never runs that mutant again. Asked before the tests, because no
+        3. **Could its kills be wrong from the start?** A run with the removed killersFirst could count a survivor
+           as killed, and a resume never runs that mutant again. Asked before the tests, because no
            change to a test file can answer it.
         4. **Could the carried-over verdicts have gone stale?** THIS is the one the issue behind
            the feature did not name. A resume carries over every verdict in the report, and those
@@ -611,9 +600,7 @@ function Get-PSMutationResumeFault {
         [Parameter(Mandatory)] $Report,
         [Parameter(Mandatory)] [hashtable]$SourceHashes,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Operators,
-        [Parameter(Mandatory)] [hashtable]$CurrentTests,
-        # Whether the resuming run uses selectedTests.
-        [Parameter(Mandatory)] [bool]$SelectedTests
+        [Parameter(Mandatory)] [hashtable]$CurrentTests
     )
     if ($Report.mode -ne 'Partial') {
         return ("that report is '$($Report.mode)', not 'Partial'. -ResumeFrom continues a run that " +
@@ -622,7 +609,7 @@ function Get-PSMutationResumeFault {
     }
     $why = Test-PSMutationRecheckCompatible -Report $Report -SourceHashes $SourceHashes -Operators $Operators
     if ($why.Count -gt 0) { return ($why -join '; ') + '. Run the full set to start over.' }
-    $shortcut = Get-PSMutationShortcutFault -Report $Report -SelectedTests $SelectedTests
+    $shortcut = Get-PSMutationShortcutFault -Report $Report
     if ($shortcut) { return "$shortcut. Run the full set to start over." }
     $stale = Get-PSMutationMergeFault -BaselineTests $Report.testFiles -CurrentTests $CurrentTests
     if ($stale.Count -gt 0) {
@@ -658,14 +645,13 @@ function Get-PSMutationResumeState {
         [Parameter(Mandatory)] [hashtable]$Plan,
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [Parameter(Mandatory)] [hashtable]$SourceHashes,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Operators,
-        [Parameter(Mandatory)] [bool]$SelectedTests
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Operators
     )
     if (-not $ResumeFrom) {
         return [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $true; Lines = @() }
     }
     $prior = Get-Content $ResumeFrom -Raw | ConvertFrom-Json
-    $fault = Get-PSMutationResumeFault -Report $prior -SourceHashes $SourceHashes -Operators $Operators -SelectedTests $SelectedTests `
+    $fault = Get-PSMutationResumeFault -Report $prior -SourceHashes $SourceHashes -Operators $Operators `
         -CurrentTests (Get-PSMutationTestFileLength -Path $Plan.AllTests -SandboxRoot $SandboxRoot)
     if ($fault) { throw "Cannot resume from '$ResumeFrom': $fault" }
     $remaining = Select-PSMutationResumeCandidate -Candidates $Candidates -Report $prior -SandboxRoot $SandboxRoot
@@ -729,7 +715,7 @@ function Invoke-PSMutationRecheckRun {
     }
     # Before the loop: what the report is and how it was made is known now, and no verdict can change
     # the answer.
-    $targetFault = $MergeIntoBaseline ? (Get-PSMutationMergeTargetFault -Report $prior -SelectedTests (Get-PSMutationSelectedTest -Cfg $Cfg)) : ''
+    $targetFault = $MergeIntoBaseline ? (Get-PSMutationMergeTargetFault -Report $prior) : ''
     if ($targetFault) {
         throw "Cannot merge into '$RecheckFrom': $targetFault"
     }
@@ -747,11 +733,8 @@ function Invoke-PSMutationRecheckRun {
         -TimeoutSeconds $TimeoutSeconds -SandboxRoot $SandboxRoot -WorkerSandbox $WorkerSandbox
     $timeoutByFile = Get-PSMutationTimeoutByFile -Cfg $Cfg -FileSeconds $fileSeconds
     $ProvenanceArgs.PerMutantTimeoutSeconds = Get-PSMutationLargestTimeout -TimeoutByFile $timeoutByFile -Fallback $TimeoutSeconds
-    # The whole files for every mutant, whatever the config says: a recheck has few mutants, and the
-    # records that selectedTests needs would take longer than they save.
     $results = Invoke-PSMutationLoop -Candidates $targets -Sink $rows -TestsByFile $Plan.TestsByFile -AllTests $Plan.AllTests `
-        -TimeoutByFile $timeoutByFile -TimeoutSeconds $TimeoutSeconds -SandboxRoot $SandboxRoot -WorkerSandbox $WorkerSandbox -Quiet:$Quiet `
-        -TimeoutRule (Get-PSMutationTimeoutRule -Cfg $Cfg)
+        -TimeoutByFile $timeoutByFile -TimeoutSeconds $TimeoutSeconds -SandboxRoot $SandboxRoot -WorkerSandbox $WorkerSandbox -Quiet:$Quiet
     $recheckPath = Get-PSMutationRecheckReportPath -ReportPath $ReportPath
     # The prior report's own hashes and operator set travel with the new one, so the next
     # round can validate against them. Recomputing here would describe the CURRENT source

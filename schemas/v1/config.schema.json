@@ -70,14 +70,6 @@
         ]
       }
     },
-    "selectedTests": {
-      "type": [
-        "boolean",
-        "null"
-      ],
-      "description": "Before running a mutant's whole covering files, run only the tests that reach the mutant's line. A failure there kills the mutant at once when that test finds and runs the same alone as in its place in the whole files, which is measured before the first mutant; otherwise the whole files run. One in twenty such kills is checked against the whole files. Faster for a suite with many tests and mutants, but state that no code names, such as a value in a .NET static that another test set, is not seen, so the score can still be too high. Default false. Off under recordAllKillers and in a -RecheckFrom run.",
-      "default": false
-    },
     "ignoreCalls": {
       "type": [
         "array",

@@ -1,28 +1,20 @@
-## [0.11.0] - 2026-12-28
+## [0.11.0] - 2026-12-29
 
 ### For consumers
 
-**`selectedTests` replaces `killersFirst`, and a config that still has `killersFirst` stops.** The
-error names the new setting. Remove the line `"killersFirst": ...` from the config for the exact score, or
-write `"selectedTests": true` instead for a faster run. `killersFirst` first tried the tests that had
-killed a mutant nearby, and could count a surviving mutant as killed. Both settings are off when left out,
-so a config without `killersFirst` runs as before.
+**`killersFirst` is gone, and a config that still has it stops with an error.** Remove the line, also when it
+says `false`. The setting first tried the tests that had killed a mutant nearby, and could count a
+surviving mutant as killed. It was off by default since 0.10.0. Every mutant now runs against its whole
+test files, so a config without the setting runs and scores as before.
 
-**A mutant can start with only the tests that reach its line.** With `selectedTests` on, PSMutant first
-measures which tests reach which line, and which behave the same alone as in their file. Only a failure
-of such a test kills a mutant at once; otherwise the whole test files run, as they do without it. One in
-twenty of these quick kills is checked with the whole files. One gap remains: state that no code names,
-such as a static property of a .NET class, set by a test that never reaches the line. The score can then
-be too high, so keep a run without it for the score you gate on. The README has the details and times.
-
-**The report holds `selectedTests` in place of `killersFirst`.** `-ResumeFrom` and `-MergeIntoBaseline`
-refuse a report made with it on, unless the run has it on as well. They still refuse a report made with
-`killersFirst`, or one that does not say.
+**A report made with `killersFirst` on is never merged into or resumed.** `-MergeIntoBaseline` and
+`-ResumeFrom` made an exception for a run that had the setting on too. A report from before 0.10.1 does
+not say whether it was on and is refused as well: run the full set once.
 
 ### Internal
 
-- `PSMutation.Killers.ps1` is gone. `PSMutation.TestSelection.ps1`, `PSMutation.TestMap.ps1` and
-  `PSMutation.StateUse.ps1` hold the choice of tests, the measurement, and the state a test can read.
+- `PSMutation.Killers.ps1` is gone. `docs/decisions/runner-and-workers.md` records why no mutant starts
+  with a selection of its tests, with the measurements.
 - `PSMutation.Runner.ps1` keeps the workers and the mutant loop. What comes before the first mutant is in
   `PSMutation.Preparation.ps1`, the covered lines and the choice of mutants in `PSMutation.Coverage.ps1`,
   and what an outcome means in `PSMutation.Verdict.ps1`. Each has its own covering suite, and every

@@ -78,9 +78,6 @@ BeforeAll {
 
         'PSMutation.Runner.ps1 -> PSMutation.Operators.ps1'
         'PSMutation.Runner.ps1 -> PSMutation.Pester.ps1'
-        # Whether a first pass kills, and how long it may take: pure and apart, so its mutants pay for
-        # a cheap suite rather than the runner's.
-        'PSMutation.Runner.ps1 -> PSMutation.TestSelection.ps1'
         'PSMutation.Runner.ps1 -> PSMutation.Sandbox.ps1'
         # The loop asks which tests cover a mutant and what a finished job says about it. Neither
         # answer knows that there are workers, so nothing points back at the runner.
@@ -100,18 +97,6 @@ BeforeAll {
         'PSMutation.Preparation.ps1 -> PSMutation.Pester.ps1'
         'PSMutation.Preparation.ps1 -> PSMutation.Sandbox.ps1'
         'PSMutation.Preparation.ps1 -> PSMutation.Output.ps1'
-        # The record of the unmutated tests is made in worker processes, with the runner's jobs and the
-        # answers the preparation already gives. The runner is handed the result as data.
-        'Invoke-PSMutation.ps1 -> PSMutation.TestMap.ps1'
-        'PSMutation.TestMap.ps1 -> PSMutation.StateUse.ps1'
-        'PSMutation.TestMap.ps1 -> PSMutation.TestSelection.ps1'
-        'PSMutation.TestMap.ps1 -> PSMutation.Runner.ps1'
-        'PSMutation.TestMap.ps1 -> PSMutation.Preparation.ps1'
-        'PSMutation.TestMap.ps1 -> PSMutation.Coverage.ps1'
-        'PSMutation.TestMap.ps1 -> PSMutation.Operators.ps1'
-        'PSMutation.TestMap.ps1 -> PSMutation.Pester.ps1'
-        'PSMutation.TestMap.ps1 -> PSMutation.Sandbox.ps1'
-        'PSMutation.TestMap.ps1 -> PSMutation.Output.ps1'
         # The SARIF log is a projection of the report's rows: it addresses a mutant with the
         # report's equivalence key, so an alert and the declaration that retires it agree.
         'PSMutation.Sarif.ps1 -> PSMutation.Output.ps1'

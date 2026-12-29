@@ -7,7 +7,7 @@
 BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     foreach ($f in 'PSMutation.Output.ps1', 'PSMutation.Sandbox.ps1', 'PSMutation.Operators.ps1', 'PSMutation.Pester.ps1',
-        'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.TestSelection.ps1', 'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1',
+        'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1',
         'PSMutation.Report.ps1', 'PSMutation.Config.ps1', 'PSMutation.Recheck.ps1',
         'PSMutation.Incremental.ps1') {
         . (Join-Path $src $f)
@@ -27,9 +27,9 @@ BeforeAll {
         return $root
     }
     function script:Basis {
-        param([string]$Pester = '6.2.0', [double]$Factor = 4, [bool]$SelectedTests = $false)
+        param([string]$Pester = '6.2.0', [double]$Factor = 4)
         New-PSMutationIncrementalBasis -ModuleVersion '0.8.0' -PesterVersion $Pester -PowerShellVersion '7.5' `
-            -TimeoutRule ([pscustomobject]@{ Factor = $Factor; Floor = 15 }) -RecordAllKillers $false -SelectedTests $SelectedTests
+            -TimeoutRule ([pscustomobject]@{ Factor = $Factor; Floor = 15 }) -RecordAllKillers $false
     }
     function script:Cand {
         param([string]$File, [int]$Id, [string]$Description = "d$Id", [int]$Line = 1, [string]$Operator = 'BinaryOperator')
@@ -46,15 +46,13 @@ AfterAll { foreach ($t in $script:trees) { Remove-Item -LiteralPath $t -Recurse 
 Describe 'New-PSMutationIncrementalBasis' {
     It 'records the versions and the settings a verdict depends on, in a fixed order' {
         $b = Basis
-        @($b.Keys) | Should-BeCollection @('psmutant', 'pester', 'powershell', 'timeoutFactor', 'timeoutFloorSeconds', 'recordAllKillers', 'selectedTests')
+        @($b.Keys) | Should-BeCollection @('psmutant', 'pester', 'powershell', 'timeoutFactor', 'timeoutFloorSeconds', 'recordAllKillers')
         $b.psmutant | Should-Be '0.8.0'
         $b.pester | Should-Be '6.2.0'
         $b.powershell | Should-Be '7.5'
         $b.timeoutFactor | Should-Be 4.0
         $b.timeoutFloorSeconds | Should-Be 15.0
         Should-BeFalse -Actual $b.recordAllKillers
-        Should-BeFalse -Actual $b.selectedTests
-        Should-BeTrue -Actual (Basis -SelectedTests $true).selectedTests
     }
 }
 
@@ -67,11 +65,6 @@ Describe 'Get-PSMutationIncrementalBasisFault' {
     It 'names the FIRST difference, with both values' {
         $round = (Basis -Pester '6.1.0' -Factor 2) | ConvertTo-Json | ConvertFrom-Json
         Get-PSMutationIncrementalBasisFault -Prior $round -Current (Basis) | Should-Be "its pester was '6.1.0' and is '6.2.0' now"
-    }
-
-    It 'does not reuse a run that tried earlier killers first, whose kills can be wrong' {
-        $round = (Basis -SelectedTests $true) | ConvertTo-Json | ConvertFrom-Json
-        Get-PSMutationIncrementalBasisFault -Prior $round -Current (Basis) | Should-Be "its selectedTests was 'True' and is 'False' now"
     }
 
     It 'tells two values apart that differ only in case' {

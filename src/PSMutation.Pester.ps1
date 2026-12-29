@@ -752,10 +752,7 @@ function Invoke-PSMutationChild {
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param(
-        $tests, $recordAllKillers, [string]$sandboxRoot,
-        # Run only the tests by these names -- the ones that reach the mutant's line -- rather than the
-        # whole files. Empty runs everything.
-        [string[]]$filter = @()
+        $tests, $recordAllKillers, [string]$sandboxRoot
     )
     # Every module loaded from THIS worker's sandbox is removed first (#249). The runspace is
     # reused across mutants, and `Import-Module` without -Force hands back a module already
@@ -780,9 +777,6 @@ function Invoke-PSMutationChild {
     # property rather than an `if` on it: it runs once where the Pester has CIFormat and never on
     # 5.2.2, and an `if` here could only be tested on a Pester the suite does not load.
     foreach ($ciFormat in $c.Output.PSObject.Properties['CIFormat']) { $ciFormat.Value = 'None' }
-    # Escaped: a filter is a -like pattern, and a test named with a bracket matches nothing
-    # unescaped. Matched against the UNEXPANDED name, so a -ForEach test runs every case.
-    $c.Filter.FullName = [string[]]@(Get-EscapedPattern $filter)
     # SkipRemainingOnFailure stops the suite at the first failing test. A mutant only ever asks one
     # question -- does ANY test notice -- and once one has, every test after it is work whose
     # outcome cannot change the verdict. Measured against a killed mutant in this repo's sibling: a
@@ -825,9 +819,6 @@ function Invoke-PSMutationChild {
     # `exit`, `break` or `return` reached at the top of it, or in a Describe body -- loses its
     # tests silently, and Pester calls a run of none 'Passed'.
     #
-    # The tests that failed are named again by the UNEXPANDED path a filter matches, which is the name
-    # the records of the unmutated tests know a test by.
-    #
     # foreach STATEMENTS, which iterate zero times over a list that is not there. Measured on 6.1.0, a
     # green run's Failed is an empty collection rather than $null -- but a pipeline over $null would
     # run once, and nothing here should rest on which a given Pester returns.
@@ -835,7 +826,6 @@ function Invoke-PSMutationChild {
         Result = [string]$r.Result; Ran = $r.PassedCount + $r.FailedCount
         Killers = @(foreach ($t in $r.Failed) { $t.ExpandedName })
         KillerError = @(Get-KillerError -Failed $r.Failed)
-        FailedPath = @(@(foreach ($t in $r.Failed) { $t.Path -join '.' }) | Select-Object -Unique)
         FailedFile = @(Get-FailedFile -Containers $r.Containers -Root $sandboxRoot)
         # What failed outside the tests (#329). An AfterAll, or Pester's own removal of TestDrive at
         # the end of a file, fails no test, so the run is 'Failed' with no killer. Pester keeps that

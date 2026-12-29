@@ -21,9 +21,6 @@
     "src/PSMutation.Inline.ps1",
     "src/PSMutation.Glob.ps1",
     "src/PSMutation.Output.ps1",
-    "src/PSMutation.TestSelection.ps1",
-    "src/PSMutation.StateUse.ps1",
-    "src/PSMutation.TestMap.ps1",
     "src/PSMutation.Coverage.ps1",
     "src/PSMutation.Verdict.ps1",
     "src/PSMutation.Runner.ps1",
@@ -64,15 +61,6 @@
     ],
     "src/PSMutation.Output.ps1": [
       "tests/Output.Tests.ps1"
-    ],
-    "src/PSMutation.TestSelection.ps1": [
-      "tests/TestSelection.Tests.ps1"
-    ],
-    "src/PSMutation.StateUse.ps1": [
-      "tests/StateUse.Tests.ps1"
-    ],
-    "src/PSMutation.TestMap.ps1": [
-      "tests/TestMap.Tests.ps1"
     ],
     "src/PSMutation.Coverage.ps1": [
       "tests/Coverage.Tests.ps1"

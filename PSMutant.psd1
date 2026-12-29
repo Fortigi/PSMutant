@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PSMutant.psm1'
-    ModuleVersion = '0.11.0'
+    ModuleVersion     = '0.11.0'
     GUID              = '9c19f399-e58d-4087-829a-22e5a7ec3282'
     Author            = 'Fortigi'
     CompanyName       = 'Fortigi'
@@ -42,9 +42,8 @@
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
             ReleaseNotes = 'PSMutant 0.11.0
 
-- selectedTests replaces killersFirst, and a config that still has killersFirst stops.
-- A mutant can start with only the tests that reach its line.
-- The report holds selectedTests in place of killersFirst.
+- killersFirst is gone, and a config that still has it stops with an error.
+- A report made with killersFirst on is never merged into or resumed.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.0'
         }

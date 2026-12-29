@@ -488,26 +488,6 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Should-Invoke Save-PSMutationReportDocument -Times 0 -Exactly
     }
 
-    It 'merges into a report made with selectedTests when the config has it on, and runs whole files itself' {
-        # The report still says so afterwards, or a later run without it would take these kills over.
-        '{ "selectedTests": true, "survivors": [], "mutants": [] }' | Set-Content $script:reportFile -Encoding utf8
-        Mock Get-PSMutationAnnotationHost { $null }
-        Mock Write-PSMutationOutput { }
-        Mock Test-PSMutationRecheckCompatible { , @() }
-        Mock Select-PSMutationRecheckCandidate { @('cand-1') }
-        Mock Invoke-PSMutationLoop { , @([pscustomobject]@{ Id = 1; File = 'src/a.ps1'; Status = 'Killed' }) }
-        Mock Get-PSMutationRecheckReportPath { Join-Path $TestDrive 'out.recheck.json' }
-        Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 1; StillSurviving = 0 } }
-        Mock Get-PSMutationMergeFault { , @() }
-        Mock Save-PSMutationReportDocument { }
-
-        $null = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-            -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 -Cfg ([pscustomobject]@{ selectedTests = $true }) `
-            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline
-        Should-Invoke Invoke-PSMutationLoop -Times 1 -Exactly -ParameterFilter { -not $FirstPass }
-        Should-Invoke Save-PSMutationReportDocument -Times 1 -Exactly -ParameterFilter { $Document.selectedTests -eq $true }
-    }
-
     It 'still rechecks from such a report when nothing is merged into it' {
         # A recheck report seeding the next round is the ordinary loop, so the refusal above must
         # depend on the switch and not only on the report.
@@ -890,59 +870,38 @@ Describe 'Get-PSMutationMergeTargetFault' {
     ) {
         # Merged into, either would carry a score over a subset -- and fail the report schema. The
         # advice differs because -ResumeFrom refuses a recheck report.
-        Get-PSMutationMergeTargetFault -SelectedTests $false -Report ([pscustomobject]@{ mode = $Mode }) |
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mode = $Mode }) |
             Should-BeLikeString "that report is '$Mode'*can carry. $Next"
     }
 
     It 'accepts a full report, which carries no mode at all' {
-        Get-PSMutationMergeTargetFault -SelectedTests $false -Report ([pscustomobject]@{ mutationScore = 50; killersFirst = $false }) | Should-Be ''
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mutationScore = 50; killersFirst = $false }) | Should-Be ''
     }
 
     It 'accepts a scoped report, whose score is a measurement of the files it names' {
-        Get-PSMutationMergeTargetFault -SelectedTests $false -Report ([pscustomobject]@{ mode = 'Changed'; killersFirst = $false }) | Should-Be ''
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mode = 'Changed'; killersFirst = $false }) | Should-Be ''
     }
 
-    It 'refuses a report that does not say how its kills were made, also when the recheck uses selectedTests' {
-        $old = [pscustomobject]@{ mutationScore = 50 }
-        foreach ($on in $false, $true) {
-            Get-PSMutationMergeTargetFault -SelectedTests $on -Report $old |
-                Should-BeLikeString 'that report does not record whether killersFirst was on.*carried over. Run the full set once, then merge into its report.'
-        }
+    It 'refuses a report whose kills killersFirst can have decided' {
+        Get-PSMutationMergeTargetFault -Report ([pscustomobject]@{ mutationScore = 50 }) |
+            Should-BeLikeString 'that report does not record whether killersFirst was on.*carried over. Run the full set once, then merge into its report.'
     }
 }
 
 Describe 'Get-PSMutationShortcutFault' {
-    It 'accepts <Report> into a run with selectedTests <Run>' -ForEach @(
-        @{ Report = '{ "selectedTests": false }'; Run = $false }
-        @{ Report = '{ "selectedTests": false }'; Run = $true }
-        # A run that uses the setting accepts such kills of its own.
-        @{ Report = '{ "selectedTests": true }'; Run = $true }
-        # What 0.10.1 wrote.
-        @{ Report = '{ "killersFirst": false }'; Run = $false }
-        @{ Report = '{ "killersFirst": false }'; Run = $true }
-    ) {
-        Get-PSMutationShortcutFault -Report ($Report | ConvertFrom-Json) -SelectedTests $Run | Should-Be ''
+    It 'accepts a report that says no shortcut decided its kills' {
+        Get-PSMutationShortcutFault -Report ([pscustomobject]@{ killersFirst = $false }) | Should-Be ''
     }
 
-    It 'refuses a report made with selectedTests in a run without it, whatever its killersFirst says' -ForEach @(
-        @{ Report = '{ "selectedTests": true }' }
-        @{ Report = '{ "selectedTests": true, "killersFirst": false }' }
-    ) {
-        Get-PSMutationShortcutFault -Report ($Report | ConvertFrom-Json) -SelectedTests $false |
-            Should-Be 'that report was made with selectedTests on, and this run has it off. Not every kill in it was checked with the whole test files, and those kills would be carried over'
-    }
-
-    It 'refuses <Report> in every run, and says why' -ForEach @(
+    It 'refuses <Report>, and says why' -ForEach @(
         @{ Report = '{ "killersFirst": true }'; Why = 'was made with killersFirst on' }
         # What 0.10.0 and every older version wrote.
         @{ Report = '{ "producedBy": { "version": "0.9.2" } }'; Why = 'does not record whether killersFirst was on' }
         # An older merge left this true on a report it had added a recheck's kills to.
         @{ Report = '{ "killersComplete": true }'; Why = 'does not record whether killersFirst was on' }
     ) {
-        foreach ($on in $false, $true) {
-            Get-PSMutationShortcutFault -Report ($Report | ConvertFrom-Json) -SelectedTests $on |
-                Should-Be "that report $Why. That old setting could count a surviving mutant as killed, and those kills would be carried over"
-        }
+        Get-PSMutationShortcutFault -Report ($Report | ConvertFrom-Json) |
+            Should-Be "that report $Why. That setting could count a surviving mutant as killed, and those kills would be carried over"
     }
 }
 
@@ -1299,7 +1258,7 @@ Describe 'Get-PSMutationResumeFault' {
         }
         function script:ResumeFaultFor($Report) {
             Get-PSMutationResumeFault -Report $Report -SourceHashes $script:okHashes `
-                -Operators @('BinaryOperator') -SelectedTests $false -CurrentTests $script:okTests
+                -Operators @('BinaryOperator') -CurrentTests $script:okTests
         }
     }
 
@@ -1337,7 +1296,7 @@ Describe 'Get-PSMutationResumeFault' {
         # -- editing or deleting one can, and a resume never re-looks. Same decision
         # -MergeIntoBaseline uses, asked unchanged.
         Get-PSMutationResumeFault -Report (script:PartialFor) -SourceHashes $script:okHashes `
-            -Operators @('BinaryOperator') -SelectedTests $false -CurrentTests @{ 'tests/a.Tests.ps1' = 40 } |
+            -Operators @('BinaryOperator') -CurrentTests @{ 'tests/a.Tests.ps1' = 40 } |
             Should-MatchString 'carries those verdicts over without re-running them'
     }
 
@@ -1345,7 +1304,7 @@ Describe 'Get-PSMutationResumeFault' {
         # The test file shrank as well. No edit to it can make those kills right, so that is not what
         # the reader is sent to look at.
         Get-PSMutationResumeFault -Report (script:PartialFor @{ killersFirst = $true }) -SourceHashes $script:okHashes `
-            -Operators @('BinaryOperator') -SelectedTests $false -CurrentTests @{ 'tests/a.Tests.ps1' = 40 } |
+            -Operators @('BinaryOperator') -CurrentTests @{ 'tests/a.Tests.ps1' = 40 } |
             Should-BeLikeString 'that report was made with killersFirst on*carried over. Run the full set to start over.'
     }
 
@@ -1353,7 +1312,7 @@ Describe 'Get-PSMutationResumeFault' {
         # Growth permits rather than certifies -- see Get-PSMutationMergeFault. Paired with the
         # shrink case above so neither can pass by the guard being inert.
         Get-PSMutationResumeFault -Report (script:PartialFor) -SourceHashes $script:okHashes `
-            -Operators @('BinaryOperator') -SelectedTests $false -CurrentTests @{ 'tests/a.Tests.ps1' = 400 } | Should-Be ''
+            -Operators @('BinaryOperator') -CurrentTests @{ 'tests/a.Tests.ps1' = 400 } | Should-Be ''
     }
 
     It 'asks about the SOURCE before it asks about the tests' {
@@ -1361,7 +1320,7 @@ Describe 'Get-PSMutationResumeFault' {
         # its verdicts carried over at all, so complaining about a test file first would send the
         # reader to look at the wrong thing.
         Get-PSMutationResumeFault -Report (script:PartialFor @{ operators = @('BooleanLiteral') }) `
-            -SourceHashes $script:okHashes -Operators @('BinaryOperator') -SelectedTests $false `
+            -SourceHashes $script:okHashes -Operators @('BinaryOperator') `
             -CurrentTests @{ 'tests/a.Tests.ps1' = 40 } | Should-MatchString 'operator set changed'
     }
 }
@@ -1379,9 +1338,9 @@ Describe 'Get-PSMutationResumeState' {
             $Document | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $p -Encoding utf8
             return $p
         }
-        function script:StateFor([string]$Path, [bool]$SelectedTests = $false) {
+        function script:StateFor([string]$Path) {
             Get-PSMutationResumeState -ResumeFrom $Path -Candidates $script:sCands -Plan $script:sPlan `
-                -SandboxRoot $script:sRoot -SourceHashes @{} -Operators @('BinaryOperator') -SelectedTests $SelectedTests
+                -SandboxRoot $script:sRoot -SourceHashes @{} -Operators @('BinaryOperator')
         }
     }
     AfterAll { Remove-Item $script:sRoot -Recurse -Force -ErrorAction SilentlyContinue }
@@ -1437,13 +1396,12 @@ Describe 'Get-PSMutationResumeState' {
         $line.Text | Should-MatchString '1 left to evaluate'
     }
 
-    It 'takes over a report made with selectedTests only in a run that has it on' {
+    It 'refuses a report that does not record killersFirst' {
         $path = script:WriteResumeReport ([pscustomobject]@{
-                mode = 'Partial'; operators = @('BinaryOperator'); sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}; selectedTests = $true
+                mode = 'Partial'; operators = @('BinaryOperator'); sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}
                 mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
             })
-        @((script:StateFor $path -SelectedTests $true).PriorRows).Count | Should-Be 1
-        { script:StateFor $path } | Should-Throw -ExceptionMessage 'Cannot resume from*made with selectedTests on*'
+        { script:StateFor $path } | Should-Throw -ExceptionMessage 'Cannot resume from*does not record whether killersFirst was on*'
     }
 
     It 'THROWS rather than returning a fault, and names the report' {

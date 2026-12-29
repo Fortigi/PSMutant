@@ -55,25 +55,9 @@ function Get-PSMutationCoveredLine {
 }
 
 function Get-PSMutationFileCoveredLine {
-    # The covered lines of ONE file, from its commands: every line one of whose deciding commands
-    # ran. Pure.
-    #
-    # Both types, as for every comma-wrapped return here: `, $set` is statically an Object[]
-    # wrapper that PowerShell unrolls on the way out, and the caller receives the set.
-    [OutputType([System.Collections.Generic.HashSet[int]], [object[]])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [object[]]$Command)
-    $covered = [System.Collections.Generic.HashSet[int]]::new()
-    $byLine = Get-PSMutationLineCommand -Command $Command
-    foreach ($line in $byLine.Keys) { if ($byLine[$line].Hit -contains $true) { [void]$covered.Add($line) } }
-    return , $covered
-}
-
-function Get-PSMutationLineCommand {
     <#
     .SYNOPSIS
-        Line -> the commands that decide whether it ran: the ones that start on it, or else the
-        innermost one that spans it. Pure.
+        The covered lines of ONE file, from its commands. Pure.
     .DESCRIPTION
         One pass over the lines with a stack of the commands still open. Extents from one parse
         are nested or disjoint, so after the commands that ended above a line are popped, the top
@@ -84,13 +68,12 @@ function Get-PSMutationLineCommand {
         stack. It never decides a line: it ended on the line it was pushed on, so it is popped
         before any later line is judged.
     #>
-    [OutputType([hashtable])]
+    # Both types, as for every comma-wrapped return here: `, $set` is statically an Object[]
+    # wrapper that PowerShell unrolls on the way out, and the caller receives the set.
+    [OutputType([System.Collections.Generic.HashSet[int]], [object[]])]
     [CmdletBinding()]
-    param(
-        # { StartLine; StartColumn; EndLine }, and whatever else the caller wants handed back.
-        [Parameter(Mandatory)] [object[]]$Command
-    )
-    $byLine = @{}
+    param([Parameter(Mandatory)] [object[]]$Command)
+    $covered = [System.Collections.Generic.HashSet[int]]::new()
     # Sorted, because Pester hands executed and missed back as two lists and neither order is a
     # promise. The stack only works over commands in document order.
     $sorted = @($Command | Sort-Object StartLine, StartColumn)
@@ -99,15 +82,18 @@ function Get-PSMutationLineCommand {
     $next = 0
     for ($line = $sorted[0].StartLine; $line -le $last; $line++) {
         while ($open.Count -gt 0 -and $open.Peek().EndLine -lt $line) { [void]$open.Pop() }
-        $starting = @(while ($next -lt $sorted.Count -and $sorted[$next].StartLine -eq $line) {
-                $open.Push($sorted[$next])
-                $sorted[$next]
-                $next++
-            })
-        if ($starting) { $byLine[$line] = $starting }
-        elseif ($open.Count -gt 0) { $byLine[$line] = @($open.Peek()) }
+        # Every command starting here: a start line is covered when ANY of them ran, which is the
+        # rule this function inherits unchanged.
+        while ($next -lt $sorted.Count -and $sorted[$next].StartLine -eq $line) {
+            if ($sorted[$next].Hit) { [void]$covered.Add($line) }
+            $open.Push($sorted[$next])
+            $next++
+        }
+        # Every other line: the innermost command spanning it decides. On a start line this is
+        # the command just pushed, which the loop above has already answered for.
+        if ($open.Count -gt 0 -and $open.Peek().Hit) { [void]$covered.Add($line) }
     }
-    return $byLine
+    return , $covered
 }
 
 function Test-PSMutantCovered {
@@ -130,26 +116,15 @@ function Test-PSMutantCovered {
     $f = [System.IO.Path]::GetFullPath($Candidate.File)
     if (-not $CoveredLines.ContainsKey($f)) { return $false }
     $lines = $CoveredLines[$f]
-    return Test-PSMutationAnyLineCovered -Covered $lines -Line (Get-PSMutationDecidingLine -Candidate $Candidate -AttributeRanges $AttributeRanges)
-}
-
-function Get-PSMutationDecidingLine {
-    # The lines any one of which, when it ran, says a candidate was reached: its own, and for a
-    # candidate inside the argument of a [Parameter()] or [CmdletBinding()] attribute the lines of
-    # that function's body. Pure.
-    [OutputType([int])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] $Candidate,
-        # From Get-PSMutationParamAttributeRange for the candidate's file.
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$AttributeRanges
-    )
-    [int]$Candidate.Line
+    if ($lines.Contains([int]$Candidate.Line)) { return $true }
     foreach ($r in $AttributeRanges) {
         # Contained, start AND end, like a loop-condition zone: the candidate is the argument or
         # lies inside it.
-        if ($Candidate.StartOffset -ge $r.Start -and $Candidate.EndOffset -le $r.End) { $r.BodyLine }
+        if ($Candidate.StartOffset -ge $r.Start -and $Candidate.EndOffset -le $r.End) {
+            return Test-PSMutationAnyLineCovered -Covered $lines -Line $r.BodyLine
+        }
     }
+    return $false
 }
 
 function Test-PSMutationAnyLineCovered {

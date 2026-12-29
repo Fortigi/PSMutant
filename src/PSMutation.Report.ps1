@@ -1052,8 +1052,6 @@ function Write-PSMutationReport {
         # measured, 20 of 118 killed mutants still carried several -- so a row's length says
         # nothing about how many tests really kill it.
         [bool]$KillersComplete = $false,
-        # Whether selectedTests can have decided any of the rows' verdicts.
-        [bool]$SelectedTests = $false,
         # The mapped test files that killed nothing, from Get-PSMutationTestWithoutKill. Only
         # meaningful alongside a complete killer list, which is why the schema forbids it without one.
         [AllowEmptyCollection()] [string[]]$TestsWithoutKills = @(),
@@ -1127,9 +1125,10 @@ function Write-PSMutationReport {
         # The disclosure that makes every KilledBy list readable. Always written, so a consumer
         # never has to guess which shape it is holding.
         killersComplete = $KillersComplete
-        # Always written: -MergeIntoBaseline and -ResumeFrom refuse a report that does not say it,
-        # because a kill of a run with selectedTests is not one the whole test files gave.
-        selectedTests = $SelectedTests
+        # Always written, and always false: only whole covering files decide a verdict.
+        # -MergeIntoBaseline and -ResumeFrom refuse a report that does not say it, because a version
+        # that had the killersFirst setting could count a survivor as killed.
+        killersFirst = $false
         # Recorded for -MergeIntoBaseline, which carries over the status of every mutant a recheck
         # did not evaluate. Those statuses are only as good as the tests that produced them, and
         # nothing else in this document says anything about the tests.
@@ -1238,8 +1237,6 @@ function Write-PSMutationPartialReport {
         # Whether the rows below name every killing test. A resume may run under another config, and
         # these rows are the only ones it cannot answer for itself.
         [Parameter(Mandatory)] [bool]$KillersComplete,
-        # Whether selectedTests can have decided any of them. A resume refuses a report that does not say.
-        [Parameter(Mandatory)] [bool]$SelectedTests,
         [hashtable]$Provenance = @{}
     )
     $document = [pscustomobject]@{
@@ -1264,7 +1261,8 @@ function Write-PSMutationPartialReport {
         # a merge does. A second spelling would be a second thing to keep in step.
         testFiles     = [pscustomobject]$TestFileLength
         killersComplete = $KillersComplete
-        selectedTests = $SelectedTests
+        # As in the full report. A resume refuses a report that does not say it.
+        killersFirst  = $false
         mutants       = $Results
     }
     Save-PSMutationReportDocument -Document $document -ReportPath $ReportPath

@@ -261,7 +261,7 @@ be withdrawn — and runs, in order:
     install different versions.
 
 - **The mutation run is divided over five machines, by whole files.** On one machine it took 48 to 68
-  minutes with every mutant on its whole test files. `PSMutation.Runner.ps1` alone was 58% of the mutants' time, so it was
+  minutes. `PSMutation.Runner.ps1` alone was 58% of the mutants' time, so it was
   first cut in three by line number. Since that file is four files with a suite each, whole files
   balance. `tools/MutationParts.ps1` holds the division, `tools/Invoke-PSMutantMutationPart.ps1` runs
   one part.

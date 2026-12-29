@@ -29,16 +29,13 @@ function Get-PSMutationSuiteShell {
         # The worker's own sandbox: modules loaded from it are removed before each run (#249).
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [switch]$RecordAllKillers,
-        # Run only the tests by these names; empty runs the whole files.
-        [AllowEmptyCollection()] [string[]]$Filter = @(),
         # In the worker's own process rather than this one (#256).
         [switch]$Process
     )
     $ps = Get-PSMutationWarmShell -WorkerId $WorkerId -Process:$Process
     $ps.Commands.Clear()
     [void]$ps.AddScript((Get-PSMutationWarmPesterScript).ToString()).AddParameter('tests', $Tests).
-        AddParameter('recordAllKillers', [bool]$RecordAllKillers).AddParameter('sandboxRoot', $SandboxRoot).
-        AddParameter('filter', $Filter)
+        AddParameter('recordAllKillers', [bool]$RecordAllKillers).AddParameter('sandboxRoot', $SandboxRoot)
     return $ps
 }
 
@@ -83,12 +80,10 @@ function Start-PSMutantEvaluation {
         # The sandbox this worker mutates, whose modules the child unloads before running.
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [switch]$RecordAllKillers,
-        # Run only the tests by these names -- a mutant's first pass. Empty runs them all.
-        [AllowEmptyCollection()] [string[]]$Filter = @(),
         # In the worker's own process (#256).
         [switch]$Process
     )
-    $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $CoveringTests -SandboxRoot $SandboxRoot -RecordAllKillers:$RecordAllKillers -Filter $Filter -Process:$Process
+    $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $CoveringTests -SandboxRoot $SandboxRoot -RecordAllKillers:$RecordAllKillers -Process:$Process
     Invoke-PSMutationSandboxWrite -Path $Candidate.File -Content $MutatedContent
     # The clock starts at BeginInvoke rather than when the candidate was queued, so a mutant's
     # measured seconds are what it spent running and not what it spent waiting for a worker.
@@ -152,7 +147,6 @@ function Receive-PSMutationJob {
     }
     return [pscustomobject]@{
         Result = $outcome; Ran = [int]$result.Ran; Killers = @($result.Killers)
-        FailedPath = @($result.FailedPath)
         FailedFile = @($result.FailedFile)
         Errors = @(Get-PSMutationOutsideTestError -Errors $result.Errors)
         KillerReason = @(Get-PSMutationKillerReason -KillerError $result.KillerError)
@@ -425,8 +419,7 @@ function Wait-PSMutationWorker {
         Block until an in-flight mutant finishes or the earliest per-mutant budget runs out.
     .DESCRIPTION
         There is ALWAYS something in flight when this is called, and that is an invariant of
-        the loop rather than a hope. A mutant to decide again is dispatched before any other, so it
-        is in flight or every worker is busy. Otherwise every candidate is in exactly one of four states -- not
+        the loop rather than a hope. Every candidate is in exactly one of four states -- not
         yet dispatched, in flight, parked, retired -- and the loop only reaches here with at
         least one not retired. The next one to retire is not parked, because retirement drains
         every parked mutant whose turn has come; so it is either in flight, or not yet
@@ -528,19 +521,8 @@ function Set-PSMutationTestMarker {
     return , @($kept)
 }
 
-function Get-PSMutationScheduledPass {
-    # The first pass this mutant starts with, or nothing: it has none, its verdict is being decided
-    # again, or its suite gave a kill that the whole files did not. Pure.
-    [OutputType([pscustomobject])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] $Context, [Parameter(Mandatory)] [int]$Index, [switch]$Again)
-    $first = $Context.FirstPass[$Index]
-    if ($Again -or -not $first -or $Schedule.Distrusted.Contains($first.Suite)) { return }
-    return $first
-}
-
 function Start-PSMutationWorkerJob {
-    # Dispatch one candidate to one idle worker, addressed inside THAT worker's sandbox copy.
+    # Dispatch the next candidate to one idle worker, addressed inside THAT worker's sandbox copy.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Writes only inside the throwaway sandbox; tracked source is never touched.')]
     [OutputType([pscustomobject])]
@@ -548,12 +530,9 @@ function Start-PSMutationWorkerJob {
     param(
         [Parameter(Mandatory)] $Schedule,
         [Parameter(Mandatory)] $Context,
-        [Parameter(Mandatory)] [int]$WorkerId,
-        [Parameter(Mandatory)] [int]$Index,
-        # Its verdict is being decided again, by the whole files.
-        [switch]$Again
+        [Parameter(Mandatory)] [int]$WorkerId
     )
-    $c = $Context.Candidates[$Index]
+    $c = $Context.Candidates[$Schedule.Next]
     # One read per FILE, not per mutant. A file contributes many candidates -- 125 for the largest
     # in this repo's sibling -- and every one of them re-read the same unchanged bytes to splice
     # against. Keyed on the PRIMARY path, so every worker shares one read: the copies are byte
@@ -582,135 +561,38 @@ function Start-PSMutationWorkerJob {
     # Parsed before it is written (#252). A mutant that does not parse is decided here, without a
     # test run, and goes through the same retirement as every other -- so the report keeps its
     # candidate order and the worker is free again on the next sweep.
-    if (-not (Test-PSMutationParsable -Content $mutated)) {
-        $job = New-PSMutationDecidedJob -Candidate $exec -Source $c -Index $Index -WorkerId $WorkerId `
+    # Nothing to restore unless the run marks its tests and this mutant reaches a run.
+    $marked = @()
+    $job = if (-not (Test-PSMutationParsable -Content $mutated)) {
+        New-PSMutationDecidedJob -Candidate $exec -Source $c -Index $Schedule.Next -WorkerId $WorkerId `
             -OriginalContent $content -Status 'CompileError'
-        return Add-PSMutationJobPlan -Job $job -TimeoutSeconds $timeout
     }
-    $first = Get-PSMutationScheduledPass -Schedule $Schedule -Context $Context -Index $Index -Again:$Again
-    $run = $first ? @{ CoveringTests = [string[]]@(foreach ($f in $first.File) { Join-Path $root $f }); Filter = $first.Name } : @{ CoveringTests = $tests }
-    # Marked before the run and restored when it is collected (#270), only in a run whose mutate
-    # files define a class or enum.
-    $marked = $Context.MarkTests ? (Set-PSMutationTestMarker -Tests $tests -Id "$($c.Id)") : @()
-    $job = Start-PSMutantEvaluation @run -Candidate $exec -Source $c -Index $Index -MutatedContent $mutated -OriginalContent $content `
-        -WorkerId $WorkerId -SandboxRoot $root -RecordAllKillers:$Context.RecordAllKillers -Process:$Context.Process
-    if (-not $first) { return Add-PSMutationJobPlan -Job $job -TimeoutSeconds $timeout -TestOriginals $marked }
-    # A first pass gets its own, shorter deadline: one that hangs on this mutant is cut off in seconds
-    # and the whole files run after it, rather than the hang costing the mutant its whole budget. What
-    # the whole run needs to start is kept.
-    return Add-PSMutationJobPlan -Job $job -TestOriginals $marked -FirstPass $first -Whole @{ Tests = $tests; Root = $root; TimeoutSeconds = $timeout } `
-        -TimeoutSeconds (Get-PSMutationFirstPassTimeout -Seconds $first.Seconds -Rule $Context.TimeoutRule -Cap $timeout)
-}
-
-function Add-PSMutationJobPlan {
-    # Hand back a job with what the sweep asks of it: its deadline, the test files to restore, and for
-    # a first pass that pass and the whole-files run that can follow it.
-    [OutputType([pscustomobject])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] $Job,
-        [Parameter(Mandatory)] [int]$TimeoutSeconds,
-        [AllowEmptyCollection()] [object[]]$TestOriginals = @(),
-        $FirstPass = $null,
-        [hashtable]$Whole = $null
-    )
-    $Job | Add-Member -NotePropertyMembers @{ TimeoutSeconds = $TimeoutSeconds; TestOriginals = $TestOriginals
-        FirstPass = $FirstPass; Whole = $Whole
-        # Quick: its verdict is a first pass's. Audit: a first pass killed it, and the whole files
-        # are asked whether they do.
-        Quick = $false; Audit = $false } -Force
-    return $Job
+    else {
+        # Marked before the run and restored when it is collected (#270), only in a run whose
+        # mutate files define a class or enum.
+        $marked = $Context.MarkTests ? (Set-PSMutationTestMarker -Tests $tests -Id "$($c.Id)") : @()
+        Start-PSMutantEvaluation -Candidate $exec -Source $c -Index $Schedule.Next `
+            -MutatedContent $mutated -OriginalContent $content `
+            -CoveringTests $tests -WorkerId $WorkerId -SandboxRoot $root -RecordAllKillers:$Context.RecordAllKillers -Process:$Context.Process
+    }
+    $job | Add-Member -NotePropertyName TimeoutSeconds -NotePropertyValue $timeout -Force
+    $job | Add-Member -NotePropertyName TestOriginals -NotePropertyValue @($marked) -Force
+    return $job
 }
 
 function Start-PSMutationDispatch {
-    # Hand the next candidate to every idle worker, until one of the two runs out. A mutant to decide
-    # again goes before the next new one.
+    # Hand the next candidate to every idle worker, until one of the two runs out.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Writes only inside the throwaway sandbox; tracked source is never touched.')]
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] $Context)
-    while ($Schedule.Again.Count -gt 0 -or $Schedule.Next -lt $Context.Total) {
+    while ($Schedule.Next -lt $Context.Total) {
         $w = Get-PSMutationFreeWorker -InFlight $Schedule.InFlight
         if ($w -lt 0) { break }
-        if ($Schedule.Again.Count -gt 0) {
-            $Schedule.InFlight[$w] = Start-PSMutationWorkerJob -Schedule $Schedule -Context $Context -WorkerId $w -Index $Schedule.Again.Dequeue() -Again
-            continue
-        }
-        $Schedule.InFlight[$w] = Start-PSMutationWorkerJob -Schedule $Schedule -Context $Context -WorkerId $w -Index $Schedule.Next
+        $Schedule.InFlight[$w] = Start-PSMutationWorkerJob -Schedule $Schedule -Context $Context -WorkerId $w
         $Schedule.Next++
     }
-}
-
-# One in how many mutants that a first pass kills runs the whole files as well.
-$script:PSMutationAuditInterval = 20
-
-function Step-PSMutationFirstPass {
-    <#
-    .SYNOPSIS
-        Collect a mutant's first pass: either the job carries the verdict, or it has become the
-        whole-files run and is in flight again.
-    .DESCRIPTION
-        A trusted test that fails kills the mutant, and the verdict rides on the job the way a decided
-        job's does, so the ordinary collection restores the file and records it. Anything else -- the
-        tests passed, one that is not trusted failed, or they ran out of their short deadline -- says
-        nothing about the mutant, and the whole files run against it as they would have without a first
-        pass. A timed-out pass is not a TimedOut verdict: in the whole files an earlier test may fail
-        before the one that hangs, which is what the verdict must agree with.
-
-        One in twenty kills runs the whole files as well, to check the first pass itself. So does every
-        kill of a suite whose kills are no longer believed.
-    #>
-    [OutputType([void])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] $Job, [Parameter(Mandatory)] [string]$State, [Parameter(Mandatory)] $Context)
-    if ($State -eq 'Complete') {
-        $run = Receive-PSMutationJob -Job $Job
-        if (Test-PSMutationQuickKill -Run $run -FirstPass $Job.FirstPass) {
-            $Job.Audit = $Job.Index % $script:PSMutationAuditInterval -eq 0
-            if (-not $Job.Audit -and -not $Schedule.Distrusted.Contains($Job.FirstPass.Suite)) {
-                $Job | Add-Member -NotePropertyName Verdict -NotePropertyValue (Get-PSMutationVerdict -Run $run)
-                $Job.Quick = $true
-                return
-            }
-        }
-    }
-    else { [void](Stop-PSMutationJob -Job $Job) }
-    # The mutant is still in the file: nothing is restored until the job is collected for good.
-    $Job.Shell = Get-PSMutationSuiteShell -WorkerId $Job.WorkerId -Tests $Job.Whole.Tests -SandboxRoot $Job.Whole.Root -Process:$Context.Process
-    $Job.Async = $Job.Shell.BeginInvoke()
-    $Job.Clock.Restart()
-    $Job.TimeoutSeconds = $Job.Whole.TimeoutSeconds
-    $Job.Whole = $null
-}
-
-function Update-PSMutationQuickKill {
-    <#
-    .SYNOPSIS
-        Remember a verdict that rests on a first pass, and act on one the whole files do not share. Any
-        other verdict changes nothing here.
-    .DESCRIPTION
-        When the check of a quick kill finds that the whole files let the mutant live, the suite's other
-        quick kills are no better founded. They are all decided again by the whole files, and no later
-        mutant of the suite gets a first pass.
-    #>
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
-        Justification = 'Changes only the schedule of this run.')]
-    [OutputType([void])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] $Job, [Parameter(Mandatory)] $Row)
-    $suite = $Job.FirstPass.Suite
-    if ($Job.Quick) {
-        if (-not $Schedule.Quick.ContainsKey($suite)) { $Schedule.Quick[$suite] = [System.Collections.Generic.List[int]]::new() }
-        $Schedule.Quick[$suite].Add($Job.Index)
-        return
-    }
-    if (-not $Job.Audit -or $Row.Status -in 'Killed', 'TimedOut' -or -not $Schedule.Distrusted.Add($suite)) { return }
-    foreach ($i in $Schedule.Quick[$suite]) { $Schedule.Again.Enqueue($i) }
-    # NOT passed -Quiet: it says that verdicts already printed can change.
-    Write-PSMutationOutput -Quiet:$false -Lines (New-PSMutationLine -Role 'Bad' `
-            -Text ("  A selected test killed $($Row.File):$($Row.Line), and the whole test files do not. $($Schedule.Again.Count) earlier kill(s) " +
-                'of the same test files are decided again, and those files run whole from here on.'))
 }
 
 function Get-PSMutationFinishedMutant {
@@ -759,20 +641,8 @@ function Complete-PSMutationSweep {
         # Freed BEFORE collecting, so a collection that throws cannot leave a slot pointing at a
         # job nobody will ever wait on again.
         $Schedule.InFlight[$job.WorkerId] = $null
-        # A first pass that decided nothing turns the job into the whole-files run, back in flight;
-        # judged in a later sweep by its own state, like any other job.
-        if ($job.Whole) {
-            Step-PSMutationFirstPass -Schedule $Schedule -Job $job -State $state -Context $Context
-            if (-not $job.Quick) {
-                $Schedule.InFlight[$job.WorkerId] = $job
-                continue
-            }
-        }
         $finished = Get-PSMutationFinishedMutant -Job $job -State $state -SandboxRoot $Context.SandboxRoot
-        Update-PSMutationQuickKill -Schedule $Schedule -Job $job -Row $finished.Row
-        # A mutant decided again can have its row in the report's list already.
-        if ($job.Index -lt $Schedule.Retired) { $Context.Sink[$job.Index] = $finished.Row }
-        else { $Schedule.Parked[$job.Index] = $finished }
+        $Schedule.Parked[$job.Index] = $finished
     }
 }
 
@@ -893,13 +763,6 @@ function Invoke-PSMutationLoop {
         [AllowEmptyCollection()] [string[]]$WorkerSandbox = @(),
         [switch]$Quiet,
         [switch]$RecordAllKillers,
-        # The place of a mutant in Candidates -> the tests it tries before its whole covering files
-        # (Get-PSMutationFirstPassMap). A mutant that is not in it runs the whole files at once.
-        [hashtable]$FirstPass = @{},
-        # How a first pass's deadline is sized from what its tests took alone: the run's timeoutFactor
-        # and timeoutFloorSeconds, as every other deadline is. MANDATORY: a default here would be a
-        # second copy of the config's defaults, which nothing could tell from the first.
-        [Parameter(Mandatory)] $TimeoutRule,
         # Wall-clock budget for the whole loop. Zero disables it. Checked as a mutant is RETIRED,
         # never inside one, so the mutant it stops after has already had its file restored. Other
         # workers may still be mid-flight with a file spliced -- their sandboxes are removed by
@@ -914,21 +777,17 @@ function Invoke-PSMutationLoop {
         DeadlineSeconds = $DeadlineSeconds; Originals = @{}; Sink = $Sink
         RunClock = [System.Diagnostics.Stopwatch]::StartNew()
         MarkTests = Test-PSMutationDefinesType -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique)
-        FirstPass = $FirstPass; TimeoutRule = $TimeoutRule
         # More than one worker runs each in a pwsh process of its own (#256); one runs in this process,
         # where it is as fast and starts without paying for a process.
         Process = $roots.Count -gt 1
     }
-    # Mutable, and a pscustomobject rather than a hashtable so the fields are named at every
+    # Mutable, and a pscustomobject rather than a hashtable so the four fields are named at every
     # use. The counters have to live here rather than in locals: dispatch, sweep and retirement
     # each move them, and PowerShell would give each function its own copy of a local.
     $schedule = [pscustomobject]@{
         InFlight = [object[]]::new($roots.Count); Parked = @{}; Next = 0; Retired = 0
-        # Suite -> the mutants whose kill rests on a first pass; the suites whose first passes are no
-        # longer believed; and the mutants whose verdict is still to be decided again.
-        Quick = @{}; Distrusted = [System.Collections.Generic.HashSet[string]]::new(); Again = [System.Collections.Generic.Queue[int]]::new()
     }
-    while ($schedule.Retired -lt $context.Total -or $schedule.Again.Count -gt 0 -or @($schedule.InFlight | Where-Object { $_ }).Count -gt 0) {
+    while ($schedule.Retired -lt $context.Total) {
         Start-PSMutationDispatch -Schedule $schedule -Context $context
         Wait-PSMutationWorker -Schedule $schedule -Context $context
         Complete-PSMutationSweep -Schedule $schedule -Context $context
