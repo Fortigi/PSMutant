@@ -1030,6 +1030,8 @@ Describe 'a worker in a process of its own (#256)' {
             # A process that has ended, as the record of a worker that ended during its start.
             $script:ended = Start-Process -FilePath (Join-Path $PSHOME 'pwsh') -PassThru -NoNewWindow `
                 -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'exit'
+            # As the module does it: on Windows 7.0 to 7.3 otherwise give no exit code.
+            $null = $script:ended.Handle
             $null = $script:ended.WaitForExit(30000)
             function script:New-FailedStart {
                 param([int]$WorkerId, [string]$Failure, [System.Diagnostics.Process]$Process = $script:ended)
@@ -1205,6 +1207,8 @@ Describe 'the standard streams of a worker process (#309)' {
         Close-PSMutationWarmRunspace -WorkerId 31
         # Ended, not waited for: closing kills and moves on, as the other process tests show.
         Should-BeTrue -Actual $worker.Process.WaitForExit(5000)
+        # Known after its end too, for the message about a worker that did not start.
+        $worker.Process.ExitCode | Should-NotBeNull
         Test-Path -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) "CoreFxPipe_$($worker.PipeName)") | Should-BeFalse
     }
 
