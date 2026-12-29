@@ -318,7 +318,11 @@ function Close-PSMutationWorkerProcess {
     $worker = $script:PSMutationWarmProcess[$WorkerId]
     $script:PSMutationWarmProcess.Remove($WorkerId)
     # Ended, not asked to end: a worker stuck in a blocking call does not answer a request.
-    Stop-Process -InputObject $worker.Process -Force -ErrorAction Ignore
+    #
+    # Handed over as the array the parameter takes. From a single process PowerShell first makes a text,
+    # and on 7.0 and 7.1 that throws for a process that has ended, so a mutant that ends its worker would
+    # stop the whole run.
+    Stop-Process -InputObject ([System.Diagnostics.Process[]]$worker.Process) -Force -ErrorAction Ignore
     # Best effort, and not waited for. On Unix an open file can be removed anyway; on Windows
     # Start-Process keeps the redirected files open in THIS process until a garbage collection
     # releases them -- measured -- so waiting for the worker to exit would not make them removable.

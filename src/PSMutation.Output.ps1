@@ -226,8 +226,12 @@ function Write-PSMutationProgress {
     # NO zero-total guard here: Get-PSMutationProgressPercent already answers 0 for one, so a
     # guard would only suppress a harmless "0 of 0" -- a branch whose two arms differ by nothing
     # anybody can observe, which self-mutation duly reported as five survivors on one line.
-    Write-Progress -Activity $Activity -Status "$Index of $Total" `
-        -PercentComplete (Get-PSMutationProgressPercent -Index $Index -Total $Total)
+    #
+    # Caught, because a progress bar must never end a run: on PowerShell 7.0 and 7.1 Write-Progress throws
+    # when the console has no width, as in a container or a CI job on Linux.
+    $percent = Get-PSMutationProgressPercent -Index $Index -Total $Total
+    try { Write-Progress -Activity $Activity -Status "$Index of $Total" -PercentComplete $percent }
+    catch { Write-Debug "No progress bar: $($_.Exception.Message)" }
 }
 
 function Write-PSMutationOutput {

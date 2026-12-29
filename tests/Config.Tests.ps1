@@ -794,9 +794,11 @@ Describe 'the schema walk that words a config fault on every PowerShell (#289)' 
     It 'gives the same verdict as Test-Json on every document here, on any PowerShell' {
         # Messages differ by version; the VERDICT does not, so that is what the two are held to.
         $schemaText = Get-PSMutationConfigSchema
-        foreach ($j in @(
+        # Before PowerShell 7.4 Test-Json does not take 2.0 for a whole number, where the walk does.
+        $whole = @(if (Test-Json -Json '2.0' -Schema '{ "type": "integer" }' -ErrorAction Ignore) { '{ "mutate": ["a"], "tests": {}, "workers": 2.0 }' })
+        foreach ($j in $whole + @(
                 '{ "mutate": ["a"], "tests": {} }', '{}', '{ "mutate": [], "tests": {} }', '{ "mutate": ["a"], "tests": {}, "workers": 1.5 }'
-                '{ "mutate": ["a"], "tests": {}, "workers": 2.0 }', '{ "mutate": ["a"], "thresholds": { "break": "80" }, "tests": {} }'
+                '{ "mutate": ["a"], "thresholds": { "break": "80" }, "tests": {} }'
                 '{ "mutate": ["a"], "tests": {}, "Workers": 1 }', '{ "mutate": ["a"], "tests": {}, "_x": 1 }'
                 '{ "mutate": ["a"], "tests": { "a": [1] } }', '{ "mutate": ["a"], "tests": {}, "timeoutFactor": 0 }')) {
             $valid = Test-Json -Json $j -Schema $schemaText -ErrorAction SilentlyContinue

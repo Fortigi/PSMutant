@@ -1,3 +1,21 @@
+## [0.11.1] - 2026-12-29
+
+### For consumers
+
+**On PowerShell 7.0 and 7.1 a run no longer stops when the console has no width.** That is the case in many
+containers and CI jobs on Linux. Every run stopped there with "Length cannot be less than zero", because
+those versions cannot draw a progress bar on such a console.
+
+**On PowerShell 7.0 and 7.1 a mutant that ends its worker process no longer stops the run.** It stopped with
+"Cannot process request because the process has exited". The mutant now gets its verdict and the run goes
+on, as on later versions.
+
+**On PowerShell 7.0 `ConditionForcing` works on a `switch` with a `default`.** The run stopped with "Cannot bind
+argument to parameter 'Tokens' because it is null".
+
+**On PowerShell 7.0 and 7.1 the mutation testing report also works for files with Windows line endings.** The
+line breaks were not found there, so positions were wrong or writing the report failed.
+
 ## [0.11.0] - 2026-12-29
 
 ### For consumers

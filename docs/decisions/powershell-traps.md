@@ -52,3 +52,13 @@
   `PSUseOutputTypeCorrectly` contradicts a bare `[string[]]`. Rewriting the expression does not
   help; only the declaration does. Declaring `[object[]]` alone silences it and stops documenting
   what a caller actually receives, which is why both are named.
+
+- **Four things mean something else on PowerShell 7.0 or 7.1, and all four stopped a run.** No test ran on
+  those versions, so nothing showed it. Each has a form that means the same on every version, and `src/`
+  uses that form; there is no branch on a version.
+  - `$text.IndexOf("`n")` compares by culture, and does not find a line feed after a carriage return.
+    Search for the `[char]`.
+  - A single process given to `Stop-Process -InputObject` is turned into a text first, and that throws for a
+    process that has ended. Give it as a `[Process[]]`.
+  - The keyword `default` in a `switch` has the token kind `Identifier` on 7.0. Look at its text.
+  - `Write-Progress` throws on a console without a width, as in a container.
