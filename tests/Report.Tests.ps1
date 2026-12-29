@@ -644,7 +644,7 @@ Describe 'the contract a consumer actually depends on' {
                 Should-BeCollection @(
                     'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
                     'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
-                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'timeoutsRepeated', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'unnamedKillsRepeated', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
                     'filesWithNoCandidate', 'filesWithoutTestMapping',
                     'staleEquivalents', 'thresholds', 'operators',
                     'sourceHashes', 'survivors', 'mutants')
@@ -661,7 +661,7 @@ Describe 'the contract a consumer actually depends on' {
                 Should-BeCollection @(
                     'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
                     'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
-                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'timeoutsRepeated', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'unnamedKillsRepeated', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
                     'filesWithNoCandidate', 'filesWithoutTestMapping',
                     'staleEquivalents', 'thresholds', 'operators',
                     'sourceHashes', 'survivors', 'mutants', 'mode', 'changedFiles', 'changedLines', 'skippedAsUnchanged')
@@ -1389,7 +1389,7 @@ Describe 'Write-PSMutationPartialReport' {
         $doc.killersComplete      | Should-BeTrue
         # And that no shortcut decided them, without which a resume is refused.
         $doc.killersFirst         | Should-BeFalse
-        $doc.timeoutsRepeated     | Should-BeTrue
+        $doc.unnamedKillsRepeated | Should-BeTrue
     }
 
     It 'returns the path it wrote, so the caller can name it' {
@@ -1451,7 +1451,7 @@ Describe 'the report discloses whether its killer lists are complete' {
         # Merge and resume refuse a report that says otherwise, so with true no report could be used again.
         $doc = script:WriteKb -Complete $true -Rows $script:kbRows
         $doc.killersFirst | Should-BeFalse
-        $doc.timeoutsRepeated | Should-BeTrue
+        $doc.unnamedKillsRepeated | Should-BeTrue
     }
 
     It 'names the tests that killed nothing ONLY when the lists are complete' {

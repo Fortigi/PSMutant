@@ -13,6 +13,9 @@ BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     . (Join-Path $src 'PSMutation.Sandbox.ps1')    # ConvertFrom-PSMutationSandboxPath
     . (Join-Path $src 'PSMutation.Runner.ps1')     # Invoke-PSMutationLoop, mocked below
+    . (Join-Path $src 'PSMutation.Verdict.ps1')    # which kills name no failed test
+    # What the loop would keep its sandbox copies in; it is mocked, so nothing is copied.
+    $script:spare = New-PSMutationSpareSandbox -Subtrees @()
     . (Join-Path $src 'PSMutation.Preparation.ps1') # Assert-PSMutationWorkerGreen, mocked below
     . (Join-Path $src 'PSMutation.Report.ps1')     # the equivalence key, to skip declared ones
     . (Join-Path $src 'PSMutation.Output.ps1')
@@ -416,7 +419,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @() -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-                -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet } |
+                -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet } |
             Should-Throw -ExceptionMessage '*Cannot recheck*source changed for src/a.ps1*regenerate*'
     }
 
@@ -427,7 +430,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @() -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-                -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet } |
+                -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet } |
             Should-Throw -ExceptionMessage '*Cannot recheck*source changed for src/a.ps1; operators changed. Run*regenerate*'
     }
 
@@ -450,7 +453,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
             -Equivalents ([pscustomobject]@{ 'src/a.ps1:F:g' = 'a reason' }) -Exclusion $exclusion `
-            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline | Out-Null
+            -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline | Out-Null
 
         # The mutants inside ignored calls reach the merge: the report itself does not hold them.
         Should-Invoke Save-PSMutationReportDocument -Times 1 -ParameterFilter { "$($Document.staleEquivalents)" -like '*F:g*not evaluated: it is inside a call*' }
@@ -474,7 +477,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-                -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
+                -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage "Cannot merge into*that report is 'Recheck'*full report instead."
         Should-Invoke Save-PSMutationReportDocument -Times 0 -Exactly
     }
@@ -487,7 +490,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-                -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
+                -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage 'Cannot merge into*does not record whether killersFirst was on*'
         Should-Invoke Save-PSMutationReportDocument -Times 0 -Exactly
     }
@@ -506,7 +509,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         $summary = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
+            -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
         $summary.NowKilled | Should-Be 1
     }
 
@@ -525,7 +528,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-                -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
+                -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage '*Run the full set to get a report that measured all of them*'
         Should-Invoke Save-PSMutationReportDocument -Times 0
     }
@@ -545,7 +548,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         $nl = [Environment]::NewLine
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-                -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
+                -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage "*written$nl  - tests/b.Tests.ps1 is gone$nl*"
     }
 
@@ -561,7 +564,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         $s = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a', 'b', 'c') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
+            -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
 
         $s.NowKilled | Should-Be 1
         # The narrowed set is what makes a recheck cheap; passing all candidates
@@ -601,7 +604,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Get-PSMutationAnnotationHost { 'GitHub' }
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet | Out-Null
+            -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet | Out-Null
         # Filtered on what the call CARRIES, not on whether -Quiet was passed. An unbound switch
         # inside a ParameterFilter is a scope-resolution question -- $false, or the caller's own
         # $Quiet further up -- and the answer differed between the runner's PowerShell and this
@@ -631,7 +634,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Get-PSMutationAnnotationHost { 'GitHub' }
         $s = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
+            -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
         $s.NowKilled | Should-Be 1
     }
 
@@ -653,7 +656,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Get-PSMutationAnnotationHost { $null }
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet | Out-Null
+            -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet | Out-Null
         # The same filter as its pair above, so the two read as one claim about one thing.
         Should-NotInvoke Write-PSMutationOutput -ParameterFilter {
             @($Lines).Count -gt 0 -and @($Lines)[0].Role -eq 'Annotation'
@@ -672,7 +675,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
-            -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') | Out-Null
+            -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') | Out-Null
 
         Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Lines.Text -match 'Rechecking 2 previous survivor' }
         # The closing summary is the second call, and it carries the caveat that stops a
@@ -695,7 +698,7 @@ Describe 'a recheck sizes each deadline as a full run does (#253)' {
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 0; StillSurviving = 0 } }
         $prov = @{ PerMutantTimeoutSeconds = 15 }
         $null = Invoke-PSMutationRecheckRun -RecheckFrom $report -Candidates @('a') -Plan @{ TestsByFile = @{}; AllTests = @('t.ps1') } `
-            -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 15 -SandboxRoot $TestDrive `
+            -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 15 -Spare $script:spare -SandboxRoot $TestDrive `
             -ReportPath (Join-Path $TestDrive 'out253.json') -WorkerSandbox @($TestDrive) -ProvenanceArgs $prov -Quiet
         # 10s, factor 4: 40, with TWO workers as with one (#310). The 10s were measured in both
         # workers at once; 80 was the load counted twice.
@@ -909,19 +912,20 @@ Describe 'Get-PSMutationShortcutFault' {
     }
 }
 
-Describe 'Get-PSMutationSingleTimeoutFault' {
+Describe 'Get-PSMutationSingleRunFault' {
     It 'accepts <Name>' -ForEach @(
-        @{ Name = 'a report whose timeouts ran twice'; Report = '{ "timeoutsRepeated": true, "mutants": [ { "Status": "TimedOut" } ] }' }
-        # What 0.10.1 wrote, which is as good as a new one when nothing ran out of time.
-        @{ Name = 'an older report with no timeout'; Report = '{ "mutants": [ { "Status": "Killed" }, { "Status": "Survived" } ] }' }
+        @{ Name = 'a report whose timeouts ran twice'; Report = '{ "unnamedKillsRepeated": true, "mutants": [ { "Status": "TimedOut", "KilledBy": [] } ] }' }
+        # What 0.10.1 wrote, which is as good as a new one when a test is named for every kill.
+        @{ Name = 'an older report whose kills all name a test'
+            Report = '{ "mutants": [ { "Status": "Killed", "KilledBy": ["t"] }, { "Status": "Survived", "KilledBy": [] } ] }' }
     ) {
-        Get-PSMutationSingleTimeoutFault -Report ($Report | ConvertFrom-Json) | Should-Be ''
+        Get-PSMutationSingleRunFault -Report ($Report | ConvertFrom-Json) | Should-Be ''
     }
 
-    It 'refuses a report whose timeouts may have run only once, and counts them' {
-        $report = '{ "mutants": [ { "Status": "TimedOut" }, { "Status": "Killed" }, { "Status": "TimedOut" } ] }' | ConvertFrom-Json
-        Get-PSMutationSingleTimeoutFault -Report $report | Should-Be ('that report counts 2 mutant(s) as killed because they ran ' +
-            'out of time once, which a busy machine can cause too, and those kills would be carried over')
+    It 'refuses a report whose kills without a failed test may have run only once, and counts them' {
+        $report = '{ "mutants": [ { "Status": "TimedOut", "KilledBy": [] }, { "Status": "Killed", "KilledBy": ["t"] }, { "Status": "Killed", "KilledBy": [] } ] }' | ConvertFrom-Json
+        Get-PSMutationSingleRunFault -Report $report | Should-Be ('that report counts 2 mutant(s) as killed after one run that names no failed test, ' +
+            'such as a timeout. A busy machine or an earlier mutant can cause that too, and those kills would be carried over')
     }
 
     It 'is asked by a merge and by a resume' {
@@ -1027,7 +1031,7 @@ Describe 'Get-PSMutationMergedBaseline' {
         # is worse than not merging: the score is what everything downstream reads.
         $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
         # The next merge asks for it, also when the baseline is an older report with no timeout.
-        $doc.timeoutsRepeated | Should-BeTrue
+        $doc.unnamedKillsRepeated | Should-BeTrue
         $doc.mutationScore | Should-Be 66.7
         $doc.killed | Should-Be 2
         $doc.survived | Should-Be 1

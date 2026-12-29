@@ -136,8 +136,12 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 - The child body is a script block with parameters, never a string or lines added to it.
 - A mutant that runs out of time counts as killed, so a limit that is too short makes the score too good.
   One timeout never decides: the mutant runs again under the same limit, with nothing beside it.
-  Never record the first timeout, not even in a partial report.
-  Scale by workers only a time measured **alone**, and never scale the floor. The limit per mutant comes from
+- **A kill that names no failed test counts only when a second run says it too**: a timeout, a dead worker, a
+  file that failed outside its tests. Before its next mutant that worker gets a new process **and** a new
+  sandbox copy, in a new folder. Copies come from the spare one, made after the green check, in which no
+  test runs. Never record the first run, not even in a partial report. A worker whose Pester was replaced
+  is closed too.
+- Scale by workers only a time measured **alone**, and never scale the floor. The limit per mutant comes from
   the baseline's `WallSeconds`, not from the sum of the files. The run limit is divided by the workers. A
   limit below the unmutated suite's own time is refused, not raised. The run limit is loose and checked
   between mutants. The scheduler waits for the soonest deadline; it does not poll.
@@ -163,7 +167,8 @@ Every temp file goes in the sandbox or deletes itself: the sweep only finds know
 
 - The sandbox name has 128 bits from `RandomNumberGenerator`, not `Get-Random` and not a GUID: nobody may be
   able to predict it. An existing path is refused, never cleared. After creation it must be a plain directory.
-  The sweep skips links and sandboxes of a running process, and still accepts the old name form.
+  The sweep skips links and sandboxes of a running process, and still accepts the old name form. Nothing is
+  removed whose name is not that of a sandbox.
 - Every config path goes through the mapper, which checks that the **result** is inside the sandbox.
 - Convert sandbox paths to repository paths at one point, before they reach a report. Compare paths
   only in the same form.

@@ -43,6 +43,16 @@ function Get-Count { $i = 0; while ($i -lt 3) { $i = $i + 1 }; return $i }
         $expired = -not $job.Async.AsyncWaitHandle.WaitOne([timespan]::FromSeconds($TimeoutSeconds))
         return Complete-PSMutantEvaluation -Job $job -Expired:$expired
     }
+
+    function Invoke-LoopForTest {
+        param($Candidates, $Code, $Test, $TimeoutSeconds)
+        $spare = New-PSMutationSpareSandbox -Subtrees @(Get-ChildItem -LiteralPath $script:proj -Name)
+        try {
+            return Invoke-PSMutationLoop -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $Candidates `
+                -TestsByFile @{ $Code = @($Test) } -AllTests @($Test) -TimeoutSeconds $TimeoutSeconds -SandboxRoot $script:proj -Spare $spare -Quiet
+        }
+        finally { foreach ($d in $spare.Made) { Remove-PSMutationSandbox -SandboxRoot $d } }
+    }
 }
 
 AfterAll { Remove-Item $script:proj -Recurse -Force -ErrorAction SilentlyContinue }
@@ -105,11 +115,40 @@ Describe 'd' {
             [pscustomobject]@{ Id = 2; Function = 'Get-Unused'; File = $code; Line = 2; Operator = 'BinaryOperator'; Description = '+ -> -'
                 StartOffset = $original.IndexOf('1 + 1') + 2; EndOffset = $original.IndexOf('1 + 1') + 3; Mutated = '-' }
         )
-        $r = Invoke-PSMutationLoop -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $cands `
-            -TestsByFile @{ $code = @($test) } -AllTests @($test) -TimeoutSeconds 30 -SandboxRoot $script:proj -Quiet
+        $r = Invoke-LoopForTest -Candidates $cands -Code $code -Test $test -TimeoutSeconds 30
         @($r | ForEach-Object Status) | Should-BeCollection @('Killed', 'Survived')
         @($r[0].KilledBy) | Should-BeCollection @('needs')
         [System.IO.File]::ReadAllText($code) | Should-Be $original
+    }
+
+    It 'gives a cut-off mutant and the next one a sandbox without what its tests left behind' {
+        # The first run makes the file and is cut off before it removes it. A second run that still finds
+        # the file fails at once, and then it, and every later mutant, counts as killed by this test.
+        $code = Join-Path $script:proj 'src/stuck.ps1'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $code) -Force | Out-Null
+        $original = "function Wait-Done { `$i = 0; while (`$i -lt 1) { `$i = `$i + 1 } }`nfunction Get-Unused { 1 + 1 }`n"
+        [System.IO.File]::WriteAllText($code, $original)
+        $test = Join-Path $script:proj 'src/stuck.Tests.ps1'
+        @'
+BeforeAll { . "$PSScriptRoot/stuck.ps1" }
+Describe 'd' {
+    It 'waits' {
+        New-Item "$PSScriptRoot/busy.txt" -ErrorAction Stop
+        Wait-Done
+        Remove-Item "$PSScriptRoot/busy.txt"
+    }
+}
+'@ | Set-Content $test -Encoding utf8
+        $plus = $original.IndexOf('$i + 1') + 3
+        $free = $original.IndexOf('1 + 1') + 2
+        $cands = @(
+            [pscustomobject]@{ Id = 1; Function = 'Wait-Done'; File = $code; Line = 1; Operator = 'BinaryOperator'; Description = '+ -> -'
+                StartOffset = $plus; EndOffset = $plus + 1; Mutated = '-' }
+            [pscustomobject]@{ Id = 2; Function = 'Get-Unused'; File = $code; Line = 2; Operator = 'BinaryOperator'; Description = '+ -> -'
+                StartOffset = $free; EndOffset = $free + 1; Mutated = '-' }
+        )
+        $r = Invoke-LoopForTest -Candidates $cands -Code $code -Test $test -TimeoutSeconds 4
+        @($r | ForEach-Object Status) | Should-BeCollection @('TimedOut', 'Survived')
     }
 }
 

@@ -304,9 +304,10 @@ Describe 'Invoke-PSMutation' {
         # A sandbox is a full subtree copy in temp. Leaking one per failed run is how a
         # developer temp directory fills up, and the startup sweep only reclaims
         # sandboxes whose owning process has already exited.
-        Mock Invoke-PSMutationLoop { throw 'mutation exploded' }
+        Mock Invoke-PSMutationLoop { $Spare.Made.Add('a copy the loop made'); throw 'mutation exploded' }
         { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } | Should-Throw
-        Should-Invoke Remove-PSMutationSandbox -Exactly 1
+        Should-Invoke Remove-PSMutationSandbox -Exactly 2
+        Should-Invoke Remove-PSMutationSandbox -Exactly 1 -ParameterFilter { $SandboxRoot -eq 'a copy the loop made' }
     }
 
     It 'writes a PARTIAL report when the run is interrupted, rather than nothing' {
