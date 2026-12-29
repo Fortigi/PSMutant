@@ -986,8 +986,9 @@ Describe 'Get-PSMutantSwallowedFailureFault' {
     It 'catches a matrix leg left out by <_>' -ForEach '        exclude: [{ os: windows-latest }]', '        "exclude" : [{ os: windows-latest }]' {
         # The remaining legs succeed, so the job does too, and Windows was never tested.
         $f = @(EditedFault -After '        os: [ubuntu-latest, windows-latest]' -Add $_)
-        $f.Count | Should-Be 1
+        $f.Count | Should-Be 2
         $f[0] | Should-BeLikeString "The job 'gates' has 'exclude'*"
+        $f[1] | Should-BeLikeString "The job 'suite' has 'exclude'*"
     }
 
     It 'leaves the word exclude alone in <_>' -ForEach '          Get-ChildItem ./src -Exclude x | exclude', '        shell: pwsh # exclude: nothing' {
@@ -1072,12 +1073,26 @@ Describe 'Get-PSMutantMissingCheckFault' {
 
     It 'catches both legs of the matrix running on Linux' {
         $f = @(MissingFault -Find '    runs-on: ${{ matrix.os }}' -Replace '    runs-on: ubuntu-latest')
-        $f.Count | Should-Be 1
+        $f.Count | Should-Be 2
         $f[0] | Should-BeLikeString "The job 'gates' has a matrix over os but runs on 'ubuntu-latest'*"
+        $f[1] | Should-BeLikeString "The job 'suite' has a matrix over os but runs on 'ubuntu-latest'*"
+    }
+
+    It 'catches the job <_> losing Windows while the other keeps it' -ForEach 'gates', 'suite' {
+        # The parity rule reads the workflow as a whole and still finds both systems.
+        $job = ''
+        $edited = @(foreach ($l in $script:ciLine) {
+                if ($l -match '^  ([\w-]+):') { $job = $Matches[1] }
+                if ($job -eq $_ -and $l -match '^        os:') { '        os: [ubuntu-latest]' } else { $l }
+            })
+        $f = @(Get-PSMutantMissingCheckFault -Line $edited)
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The job '$_' must run on both systems, and its matrix says ' ?ubuntu-latest?'*"
     }
 
     It 'catches a step that is gone from the job <Job>: <Step>' -ForEach @(
         @{ Job = 'gates'; Step = 'Unit tests'; Line = '      - name: Unit tests' }
+        @{ Job = 'suite'; Step = 'Coverage gate (100%)'; Line = '      - name: Coverage gate (100%)' }
         @{ Job = 'mutation'; Step = '*plan'; Line = '      - *plan' }
         @{ Job = 'test'; Step = 'Every job passed'; Line = '      - name: Every job passed' }
     ) {
@@ -1100,6 +1115,30 @@ Describe 'Get-PSMutantJobResultFault' {
 
     It 'refuses an empty list, which has no failure in it either' {
         @(Get-PSMutantJobResultFault -Result @{}) -join ' ' | Should-BeLikeString 'No job results*'
+    }
+}
+
+Describe 'Get-PSMutantCiTimeNote' {
+    BeforeAll {
+        # The text GitHub sends, so the dates go through the same reading as in a run.
+        $script:ciJob = @('[{"name":"gates (x)","started_at":"2026-12-29T10:00:00Z","completed_at":"2026-12-29T10:11:00Z"},
+            {"name":"mutation (y)","started_at":"2026-12-29T10:07:30Z","completed_at":"2026-12-29T10:20:00Z"},
+            {"name":"test","started_at":"2026-12-29T10:20:05Z","completed_at":null}]' | ConvertFrom-Json)
+    }
+
+    It 'counts from the first start to the last end and names the longest job' {
+        Get-PSMutantCiTimeNote -Job $script:ciJob |
+            Should-Be "The checks took 20.0 minutes. The longest job was 'mutation (y)' with 12.5."
+    }
+
+    It 'warns only above the limit' {
+        Get-PSMutantCiTimeNote -Job $script:ciJob -LimitMinutes 19.9 |
+            Should-BeLikeString '::warning title=CI time::The checks took 20.0 minutes.*The limit is 19.9.*'
+    }
+
+    It 'says so when no job has finished' {
+        Get-PSMutantCiTimeNote -Job @($script:ciJob[2]) | Should-BeLikeString '::warning *No finished job*'
+        Get-PSMutantCiTimeNote -Job @() | Should-BeLikeString '::warning *No finished job*'
     }
 }
 
@@ -1126,7 +1165,7 @@ Describe 'Test-PSMutantJobResult.ps1' {
         try {
             foreach ($e in @(
                     @{ At = '  gates:'; Add = '  gates:', '    continue-on-error: true'; Say = "*'gates' has continue-on-error*" }
-                    @{ At = '    needs: [gates, mutation]'; Add = @('    needs: [mutation]'); Say = "*does not wait for the job 'gates'*" }
+                    @{ At = '    needs: [gates, suite, mutation]'; Add = @('    needs: [mutation]'); Say = "*does not wait for the job 'gates'*" }
                     @{ At = "        if: steps.plan.outputs.selfmutation != 'false'"; Add = @('        if: false'); Say = "*has the condition 'false'*" }
                     @{ At = '        id: plan'; Add = @(); Say = '*reads steps.plan*' })) {
                 @(foreach ($l in $lines) { if ($l -eq $e.At) { $e.Add } else { $l } }) | Set-Content -LiteralPath $file

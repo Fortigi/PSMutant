@@ -3,8 +3,8 @@
 # a self-mutation regression all block the merge. Dependencies are pinned for
 # reproducibility.
 #
-# Self-mutation has jobs of its own, beside the other gates: on one machine it takes three times
-# as long as all of them together, and neither needs anything the other produces.
+# The work is divided over jobs that run side by side, because none needs anything another produces.
+# The whole run may take 20 minutes at most and should take about 15: the last job warns above that.
 #
 # Pester is pinned to ONE version for the test estate, and every step imports that exact
 # version rather than letting PowerShell resolve the name. CI used to pin 5.8.0 while
@@ -56,11 +56,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # Nothing else bounds the job, and a wedged runner would sit on the 6-hour default. The
-    # slowest leg takes 16 minutes, the Windows one.
+    # Nothing else bounds the job, and a wedged runner would sit on the 6-hour default.
     timeout-minutes: 30
-    # A step marked with an anchor (&checkout) is one the mutation job below runs too, through
-    # its alias (*checkout). One definition, so the two jobs cannot set up different tools.
+    # A step marked with an anchor (&checkout) is one the jobs below run too, through its
+    # alias (*checkout). One definition, so no two jobs can set up different tools.
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -218,19 +217,6 @@ jobs:
               -ContainerName @($r.Containers | ForEach-Object { Split-Path $_.Item -Leaf })
           if ($fault) { throw $fault }
 
-      # The step above ran the suite alphabetically. The mutation gate below runs the mapped
-      # covering suites in config order, and those two orders differ -- which is how a variable
-      # one file cleared and never restored made the suite green locally and red in the gate,
-      # for three CI rounds. Runs on every leg: an order dependency can be platform-specific.
-      - name: Order independence (the suite, reversed)
-        shell: pwsh
-        run: |
-          Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
-          ./tools/Test-PSMutantOrderIndependence.ps1
-
-      # Coverage is measured by a committed script, not by a snippet living only here, so
-      # that a developer checking by hand runs exactly what the gate runs. The figure used
-      # to be folklore; it is now enforced at 100.
       # The SYMPTOM half of the shared-state guard; tests/SuiteHygiene.Tests.ps1 catches the
       # cause statically in the ordinary suite. Both, for the reason the order-independence gate
       # keeps its two halves: this one is a probe over the blocks that exist, while the static
@@ -249,12 +235,6 @@ jobs:
         run: |
           Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
           ./tools/Test-PSMutantBlockIsolation.ps1
-
-      - name: Coverage gate (100%)
-        shell: pwsh
-        run: |
-          Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
-          ./tools/Measure-PSMutantCoverage.ps1
 
       # Complexity gate via PSComplexity (faithful cognitive metric).
       - name: Complexity gate (PSComplexity)
@@ -301,6 +281,41 @@ jobs:
         # from pins.env, so running it by hand is the same run. It refuses an empty list rather
         # than reporting a pass over zero versions.
         run: ./tools/Test-PSMutantPesterCompatibility.ps1
+
+  # The suite twice more: reversed, and measured for coverage. Each takes as long as the unit tests
+  # above, and one machine doing all three was the slowest part of the whole run. Both systems, like
+  # the job above and for the same reason. No gate plan: nothing here is ever skipped.
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *pins
+      - *module-cache
+      - *modules
+
+      # `gates` runs the suite alphabetically. The mutation job runs the mapped
+      # covering suites in config order, and those two orders differ -- which is how a variable
+      # one file cleared and never restored made the suite green locally and red in the gate,
+      # for three CI rounds. Runs on every leg: an order dependency can be platform-specific.
+      - name: Order independence (the suite, reversed)
+        shell: pwsh
+        run: |
+          Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
+          ./tools/Test-PSMutantOrderIndependence.ps1
+
+      # Coverage is measured by a committed script, not by a snippet living only here, so
+      # that a developer checking by hand runs exactly what the gate runs. The figure used
+      # to be folklore; it is now enforced at 100.
+      - name: Coverage gate (100%)
+        shell: pwsh
+        run: |
+          Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
+          ./tools/Measure-PSMutantCoverage.ps1
 
   # PSMutant against its own source. A job of its own, so it runs beside the gates above instead
   # of after them.
@@ -397,7 +412,7 @@ jobs:
   # required check as passed. The script holds both, and refuses continue-on-error wherever it would
   # hide a failure, a matrix leg that is left out, and a step condition it does not know.
   test:
-    needs: [gates, mutation]
+    needs: [gates, suite, mutation]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -408,3 +423,11 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: ./tools/Test-PSMutantJobResult.ps1
+
+      # So that slow growth is seen before it hurts. It warns and never fails: a slow machine says
+      # nothing about the change.
+      - name: Time of this run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/Measure-PSMutantCiTime.ps1
