@@ -14,14 +14,16 @@ files in the current change and writes an untracked `psmutant.scoped.config.json
 One file scopes to about 80 mutants and half a minute, against 400-odd and several minutes
 for the whole set.
 
-**Run the full set only when you are about to push.** During development there are two
-cheaper answers and they are not interchangeable:
+**The full set need not run locally.** CI runs it over several machines, faster than one machine
+can, and a pull request cannot pass without it. A survivor outside the changed files then shows up
+in CI and costs another push; that is accepted. Locally there are three cheaper answers, and they are
+not interchangeable:
 
 | Situation | Use | Cost |
 |---|---|---|
 | changed a file, want to know if it is still clean | `New-PSMutantScopedConfig.ps1 -Since HEAD` | ~80 mutants, ~30s |
 | just fixed a survivor, want to know if it is dead | `-RecheckFrom <report>` | the survivors only, seconds |
-| about to push, or opening a PR | the real config | 500-odd mutants, ~9 min |
+| about to push, or opening a PR | `New-PSMutantScopedConfig.ps1 -Run` | every file the branch changed |
 
 The middle row is the one that gets forgotten, and it is the one this module exists to
 provide. A recheck seeded from the last report evaluates **only** what survived, skips
@@ -66,7 +68,7 @@ have caught it. None of that is reproducible here.
 So do not push in order to find out whether something works. A red CI should be a surprise
 worth investigating, not a step in the loop -- `publish.yml` requires CI green for the exact
 commit, and a signal that fires routinely stops being a signal. Run the cheap local checks
-always, the full local gate when the change is broad, and expect CI green.
+always, the scoped mutation run before a pull request, and expect CI green.
 
 The corollary is a gap worth knowing: when CI's mutation gate does fail, it prints
 `Self mutation score: 99.8% (532/533)` and nothing else. `-Quiet` is all-or-nothing and the
@@ -77,7 +79,8 @@ failed. That is #54's subject, and until it is fixed the answer is a local `-Rec
 score describes the files it mutated, not this project, so it can be a confident 100% over
 a change that broke something two files away. The output is untracked, it writes to its own
 `reportPath` so it cannot overwrite the artifact CI reads, it prints the files it left out
-by name, and the generated config says so in a `_comment`. Before a PR, run the real config.
+by name, and the generated config says so in a `_comment`. The real config runs in CI, on every pull request
+that can change a verdict.
 
 Two narrowing decisions are worth knowing. A changed **test** file pulls in the source it
 covers, because writing the assertion that kills a survivor is exactly the edit whose effect

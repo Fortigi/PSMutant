@@ -21,8 +21,9 @@ something truly cannot be measured, say so in one place with the reason. Every e
 - `tools/Measure-PSMutantCoverage.ps1`: 100%.
 - PSComplexity: at most 15 cyclomatic and 15 cognitive per function.
 - Self-mutation. While developing: `tools/New-PSMutantScopedConfig.ps1 -Since HEAD` for a changed
-  file, `-RecheckFrom <report>` for a fixed survivor. Before a pull request: the whole
-  `psmutant.self.config.json`. A scoped run is never the gate.
+  file, `-RecheckFrom <report>` for a fixed survivor. Before a pull request: the scoped run over what the
+  branch changed. The whole `psmutant.self.config.json` runs in CI and must pass there; it need not run
+  locally. A scoped run is never the gate.
 - CI is the last gate, not a way to find out whether something works. It also checks reversed order,
   each block alone, parity with PSComplexity, and every supported Pester and PowerShell minor.
 
