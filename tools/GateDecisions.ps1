@@ -584,6 +584,20 @@ $script:PSMutantToolTestFile = @(
 # all others together, and on every version it would not fit in one job.
 $script:PSMutantOuterVersionTestFile = @('EndToEnd.Tests.ps1')
 
+# The one tag that keeps a test from an older PowerShell, and the first version that runs it. Only for a test
+# whose TOOL cannot do it there: before 7.4 Test-Json reads neither `if` nor `const` in a schema. A test of the
+# module itself never gets it.
+$script:PSMutantNewerHostTag = 'NeedsPowerShell7.4'
+$script:PSMutantNewerHostVersion = [version]'7.4'
+
+function Get-PSMutantHostExcludedTag {
+    # The tags whose tests one PowerShell leaves out.
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [version]$Version)
+    return [string[]]@(if ($Version -lt $script:PSMutantNewerHostVersion) { $script:PSMutantNewerHostTag })
+}
+
 function Get-PSMutantHostSuitePlan {
     <#
     .SYNOPSIS
@@ -632,7 +646,8 @@ function Get-PSMutantHostSuiteFault {
         [Parameter(Mandatory)] [int]$ExitCode,
         # Everything the child wrote.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [object[]]$Output,
-        # The tests this host finds in all files, as "file<tab>name", one entry per test case.
+        # The tests this host finds in all files, as "file<tab>name", one entry per test case, with the tag
+        # that keeps it from an older PowerShell as a third part when it has one.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Found,
         # The same for the tests that passed there. $null when the child did not come to its end.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [string[]]$Passed
@@ -648,7 +663,11 @@ function Get-PSMutantHostSuiteFault {
     if ($ExitCode -ne 0) { return "$where a test fails there, named above (exit code $ExitCode)." }
     if ($null -eq $Passed) { return "$where the tests stopped before their end, although the exit code is 0. A test may have ended the process." }
     $count = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
-    foreach ($name in $Found) { if ($name.StartsWith("$File`t", [System.StringComparison]::Ordinal)) { $count[$name]++ } }
+    $excluded = @(Get-PSMutantHostExcludedTag -Version $Version)
+    foreach ($test in $Found) {
+        $of, $name, $tag = $test -split "`t"
+        if ($of -ceq $File -and ($null -eq $tag -or $tag -notin $excluded)) { $count["$of`t$name"]++ }
+    }
     if ($count.Count -eq 0) { return "$where this host found no test in it, so there was nothing to compare with." }
     foreach ($name in $Passed) { if ($count.ContainsKey($name)) { $count[$name]-- } }
     $lost = @($count.Keys | Where-Object { $count[$_] -gt 0 } | ForEach-Object { ($_ -split "`t", 2)[1] })

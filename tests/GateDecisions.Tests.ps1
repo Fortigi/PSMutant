@@ -353,6 +353,15 @@ Describe 'Get-PSMutantHostSuiteFault' {
         LegFault -Passed @() | Should-BeLikeString '*2 test(s)*'
     }
 
+    It 'misses a test that needs PowerShell 7.4 from that version on, and not before' {
+        $found = @("a.ps1`tone", "a.ps1`ttwo`tNeedsPowerShell7.4")
+        LegFault -Found $found -Passed "a.ps1`tone" | Should-BeNull
+        Get-PSMutantHostSuiteFault -Version '7.4.22' -File 'a.ps1' -ExitCode 0 -Output 'STARTED 7.4.22' -Found $found -Passed "a.ps1`tone" |
+            Should-BeLikeString '*: two.'
+        # Only that tag. Any other one says nothing about a version.
+        LegFault -Found "a.ps1`tone", "a.ps1`ttwo`tOther" -Passed "a.ps1`tone" | Should-BeLikeString '*: two.'
+    }
+
     It 'counts the cases of a test, and tells names apart by case' {
         LegFault -Found "a.ps1`tone", "a.ps1`tone" -Passed "a.ps1`tone" | Should-BeLikeString '*: one.'
         LegFault -Found "a.ps1`tone", "a.ps1`tONE" -Passed "a.ps1`tone", "a.ps1`tone" | Should-BeLikeString '*: ONE.'

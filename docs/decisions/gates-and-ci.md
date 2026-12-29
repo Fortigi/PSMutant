@@ -305,7 +305,9 @@ be withdrawn — and runs, in order:
     PowerShell, and may use what only that one has. A new test file runs everywhere until somebody lists it.
   - **A test that is skipped or not found on another version fails.** The runner's own PowerShell lists the
     tests without running them, and every one it would run has to pass there. A leg that stops half way, or
-    in which another version ran than the one meant, fails too.
+    in which another version ran than the one meant, fails too. The tag `NeedsPowerShell7.4` keeps a test
+    from an older version, and is only for a test whose tool cannot do it there: before 7.4 `Test-Json`
+    ignores `if` and `const` in a schema.
   - **PowerShell 7.0 to 7.3 get a temporary copy of Pester with another build inside.** Pester 6 picks its
     .NET 8 build there, which does not load; its Windows PowerShell build does. When a later Pester drops
     that build, the script says so.

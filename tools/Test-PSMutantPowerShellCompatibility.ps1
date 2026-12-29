@@ -39,7 +39,8 @@
     module run on every version, and EndToEnd.Tests.ps1, which takes longer than all others together,
     on the oldest and the newest. The tests of the scripts in tools/ do not run here: those scripts run
     only on the runner's own PowerShell. Every test this host finds has to pass on the other version, so
-    one that is skipped or not found there is a fault too.
+    one that is skipped or not found there is a fault too. The exception is a test with the tag
+    NeedsPowerShell7.4, whose tool cannot do it on an older version.
 
     That suite needs the estate's Pester 6, which does not load on PowerShell 7.0 to 7.3: it picks its
     .NET 8 build on every PowerShell 7. Its other build, meant for Windows PowerShell, loads on all
@@ -247,6 +248,7 @@ if ($Child -and $SuitePester) {
     $cfg.Run.Path = $TestFile
     $cfg.Run.PassThru = $true
     $cfg.Run.SkipRun = [bool]$Discover
+    if (-not $Discover) { $cfg.Filter.ExcludeTag = @(Get-PSMutantHostExcludedTag -Version $PSVersionTable.PSVersion) }
     $cfg.Output.Verbosity = 'None'
     $cfg.Should.DisableV5 = $true
     $result = Invoke-Pester -Configuration $cfg
@@ -261,7 +263,8 @@ if ($Child -and $SuitePester) {
     $tests = $Discover ? @($result.Tests | Where-Object { -not $_.Skip }) : @($result.Passed)
     # Last, so that the file is there only when the run came to its end. A name can hold a line break.
     Set-Content -LiteralPath $ResultFile -Encoding utf8 -Value @($tests | ForEach-Object {
-            "$(Split-Path -Leaf $_.ScriptBlock.File)`t$($_.Path -join '.' -replace '\s+', ' ')" })
+            $tag = $Discover -and $_.Tag -contains $PSMutantNewerHostTag ? "`t$PSMutantNewerHostTag" : ''
+            "$(Split-Path -Leaf $_.ScriptBlock.File)`t$($_.Path -join '.' -replace '\s+', ' ')$tag" })
     exit 0
 }
 
