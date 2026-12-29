@@ -1965,6 +1965,25 @@ Describe 'Invoke-PSMutationSurvivorBaseline' {
                 -MutateFiles @('src/a.ps1') -Quiet } | Should-Throw
     }
 
+    It 'refuses a baseline without a list of survivors, and says how to correct it: <Text>' -ForEach @(
+        # Taken for "no baseline configured", each of these accepts every survivor without a word.
+        @{ Text = '' }
+        @{ Text = '[]' }
+        @{ Text = '{}' }
+        @{ Text = '{ "schemaVersion": 1, "Survivors": {} }' }
+        @{ Text = '{ "schemaVersion": 1, "survivors": null }' }
+        @{ Text = '{ "schemaVersion": 1, "survivors": ["src/a.ps1:F:d"] }' }
+    ) {
+        [System.IO.File]::WriteAllText($script:bPath, $Text)
+        { Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Quiet } |
+            Should-Throw -ExceptionMessage ("The survivor baseline '$([WildcardPattern]::Escape($script:bPath))' has no list named 'survivors', in lower case, so it does not say " +
+                'which mutants are accepted. Write the file again with -UpdateBaseline, or correct it by hand: { "schemaVersion": 1, "survivors": {} } accepts none.')
+        # What the message advises has to work on this very file.
+        $null = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Update -Quiet
+        $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Quiet
+        @($f).Count | Should-Be 0
+    }
+
     It 'prints each fault UNSILENCED, even under -Quiet' {
         # -Quiet silences the progress log; a finding is not log. In CI these lines are the only
         # place the mutants a reader must act on ever appear.

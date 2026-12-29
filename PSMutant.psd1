@@ -62,6 +62,7 @@
 - A folder in tests works when the source holds a class or an enum.
 - -MergeIntoBaseline works when -RecheckFrom is a file name without a folder.
 - The survivor baseline holds two mutants that differ only in upper and lower case.
+- A survivor baseline file without a survivors list stops the run.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.0'
         }

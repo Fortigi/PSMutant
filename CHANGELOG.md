@@ -91,6 +91,9 @@ mutants and then failed on an empty path.
 recorded one of `'ABC' -> ''` and `'abc' -> ''`, and every later run called the other one new. An older
 PSMutant cannot read a baseline that holds such a pair; any other baseline is the same file as before.
 
+**A survivor baseline file without a `survivors` list stops the run.** An empty file, `[]` or a file without
+that name accepted every survivor without a word. A file that is not there yet still accepts none.
+
 ### Internal
 
 - `PSMutation.Killers.ps1` is gone. `docs/decisions/runner-and-workers.md` records why no mutant starts
