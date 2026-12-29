@@ -39,7 +39,7 @@ function Get-PSMutationSuiteShell {
     )
     $ps = Get-PSMutationWarmShell -WorkerId $WorkerId -Process:$Process
     $ps.Commands.Clear()
-    [void]$ps.AddScript((Get-PSMutationWarmPesterScript).ToString()).AddParameter('tests', $Tests).
+    [void]$ps.AddScript((Get-PSMutationWarmPesterScript).ToString(), $true).AddParameter('tests', $Tests).
         AddParameter('recordAllKillers', [bool]$RecordAllKillers).AddParameter('sandboxRoot', $SandboxRoot)
     return $ps
 }
@@ -550,10 +550,26 @@ function Set-PSMutationTestMarker {
     return , $kept
 }
 
+function Restore-PSMutationEnvironment {
+    # Make this process's environment variables as they were in -Was.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Puts back what a cut-off test changed in this process; nothing outside it is touched.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Collections.IDictionary]$Was)
+    $now = [System.Environment]::GetEnvironmentVariables()
+    foreach ($n in @($now.Keys) + @($Was.Keys)) {
+        # Only what differs: before .NET 9, setting an empty value removes the variable.
+        if ("$($now[$n])" -cne "$($Was[$n])") {
+            [System.Environment]::SetEnvironmentVariable($n, ($Was.Contains($n) ? $Was[$n] : [NullString]::Value))
+        }
+    }
+}
+
 function Reset-PSMutationWorker {
     <#
     .SYNOPSIS
-        Give one worker a new runspace or process, and a new copy of the sandbox.
+        Give one worker a new process and a new copy of the sandbox.
     .DESCRIPTION
         For a worker whose last mutant was killed without a failed test to name. Tests that were cut
         off never reached their AfterAll, so a file they made is still in the copy, and a test that
@@ -563,6 +579,10 @@ function Reset-PSMutationWorker {
         still hold a file in the old one on Windows, and so can a test in this process that did not
         stop yet. The old folder is removed as far as it can be now, and by the run's own finally
         otherwise. The primary sandbox stays, because the report is still made from it.
+
+        A single worker runs in this process until then. A test that hangs in a call that cannot be
+        stopped is still in here, with whatever it set for the whole process, so the worker goes on in a
+        process of its own. That one inherits the environment variables, so they are put back first.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Replaces a throwaway sandbox copy and a worker this module owns; tracked source is never touched.')]
@@ -570,6 +590,8 @@ function Reset-PSMutationWorker {
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Context, [Parameter(Mandatory)] [int]$WorkerId)
     Close-PSMutationWarmRunspace -WorkerId $WorkerId
+    Restore-PSMutationEnvironment -Was $Context.Env
+    $Context.Process = $true
     $old = $Context.Roots[$WorkerId]
     $Context.Roots[$WorkerId] = Copy-PSMutationSpareSandbox -Spare $Context.Spare -From $Context.Spare.Root
     if ($old -ne $Context.SandboxRoot) { Remove-PSMutationSandbox -SandboxRoot $old }
@@ -587,7 +609,10 @@ function Start-PSMutationWorkerJob {
         [Parameter(Mandatory)] [int]$Index,
         [Parameter(Mandatory)] [int]$WorkerId
     )
-    if ($Context.Worn.Remove($WorkerId)) { Reset-PSMutationWorker -Context $Context -WorkerId $WorkerId }
+    # Every mutant starts from the same files, whatever the one before it left behind.
+    if ($Context.Worn.Remove($WorkerId) -or -not (Restore-PSMutationSandbox -SandboxRoot $Context.Roots[$WorkerId] -Spare $Context.Spare)) {
+        Reset-PSMutationWorker -Context $Context -WorkerId $WorkerId
+    }
     $c = $Context.Candidates[$Index]
     # One read per FILE, not per mutant. A file contributes many candidates -- 125 for the largest
     # in this repo's sibling -- and every one of them re-read the same unchanged bytes to splice
@@ -904,6 +929,7 @@ function Invoke-PSMutationLoop {
     # Made HERE, after the unmutated check: a test file may need what another one left in the sandbox,
     # and in this state every covering suite has just passed. An earlier copy was never tried.
     $Spare.Root = Copy-PSMutationSpareSandbox -Spare $Spare -From $SandboxRoot
+    $Spare.State = Get-PSMutationFolderState -Root $Spare.Root
     $context = [pscustomobject]@{
         Candidates = $Candidates; Total = $Candidates.Count; Roots = $roots; SandboxRoot = $SandboxRoot
         TestsByFile = $TestsByFile; AllTests = $AllTests; TimeoutSeconds = $TimeoutSeconds; TimeoutByFile = $TimeoutByFile
@@ -912,8 +938,9 @@ function Invoke-PSMutationLoop {
         RunClock = [System.Diagnostics.Stopwatch]::StartNew()
         MarkTests = Test-PSMutationDefinesType -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique)
         # More than one worker runs each in a pwsh process of its own (#256); one runs in this process,
-        # where it is as fast and starts without paying for a process.
+        # where it is as fast and starts without paying for a process, until it has to be replaced.
         Process = $roots.Count -gt 1
+        Env = [System.Environment]::GetEnvironmentVariables()
         Spare = $Spare
         # The workers whose last mutant was killed without a failed test, until they are replaced.
         Worn = [System.Collections.Generic.HashSet[int]]::new()

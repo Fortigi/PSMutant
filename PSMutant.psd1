@@ -47,6 +47,7 @@
 - A mutant that runs out of time once no longer counts as killed.
 - Any other kill that names no failed test now needs a second run too.
 - What the tests of a cut-off mutant leave behind no longer counts for another mutant.
+- What a failed test did not clean up no longer counts for another mutant.
 - A mutant that removes the loaded modules no longer damages the ones after it.
 - -Incremental no longer misses a file because of a variable inside PSMutant.
 - A report with a kill that ran only once and names no failed test is never reused.

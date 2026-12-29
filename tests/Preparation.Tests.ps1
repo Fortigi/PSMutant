@@ -1605,7 +1605,7 @@ Describe 'Get-PSMutationWorkerGreenFault, for a suite that runs again' {
         $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one -- locked') }) `
             -Suite @('a.Tests.ps1') -WorkerId 1 -TimeoutSeconds 5 -Again
         $f | Should-Be ('The covering suite passed in a worker but fails when it runs again after the other covering suites, as it does between mutants: ' +
-            'a.Tests.ps1 in worker 1. Failed: A.one -- locked. Either a test file leaves something behind, such as an environment variable, a global variable or a file -- this suite itself or another one -- ' +
+            'a.Tests.ps1 in worker 1. Failed: A.one -- locked. Either a test file leaves something behind, such as a file, a lock or a static property of a .NET class -- this suite itself or another one -- ' +
             'or two suites need the same port or file at the same moment. ' +
             'Every mutant it covers would be scored Killed by that failure rather than by a test.')
     }

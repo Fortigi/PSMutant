@@ -479,13 +479,13 @@ Describe 'Get-PSMutationWorkerPath' {
 }
 
 Describe 'Copy-PSMutationSpareSandbox' {
-    It 'copies the named folders from the given root, and records every copy for the caller to remove' {
+    It 'copies everything in the given root, and records every copy for the caller to remove' {
         $from = Join-Path $TestDrive "from-$([System.Guid]::NewGuid().ToString('N'))"
         foreach ($d in 'src', 'other') {
             New-Item -ItemType Directory -Path (Join-Path $from $d) -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $from "$d/a.ps1") -Value $d
         }
-        $spare = New-PSMutationSpareSandbox -Subtrees @('src')
+        $spare = New-PSMutationSpareSandbox
         $spare.Root | Should-Be ''
         $spare.Made.Count | Should-Be 0
         $one = Copy-PSMutationSpareSandbox -Spare $spare -From $from
@@ -494,9 +494,79 @@ Describe 'Copy-PSMutationSpareSandbox' {
             @($spare.Made) | Should-BeCollection @($one, $two)
             $two | Should-NotBe $one
             Get-Content -LiteralPath (Join-Path $two 'src/a.ps1') | Should-Be 'src'
-            Test-Path -LiteralPath (Join-Path $two 'other') | Should-BeFalse
+            # Beside the configured folders, where a test file may have made what another one needs.
+            Test-Path -LiteralPath (Join-Path $two 'other/a.ps1') | Should-BeTrue
         }
         finally { foreach ($d in $spare.Made) { Remove-PSMutationSandbox -SandboxRoot $d } }
+    }
+}
+
+Describe 'Restore-PSMutationSandbox' {
+    # What a test left behind when a mutant made it fail before its own clean-up.
+    BeforeEach {
+        $tag = [System.Guid]::NewGuid().ToString('N')
+        $script:rSpare = New-PSMutationSpareSandbox
+        $script:rSpare.Root = Join-Path $TestDrive "spare-$tag"
+        $script:rBox = Join-Path $TestDrive "box-$tag"
+        New-Item -ItemType Directory -Path (Join-Path $script:rSpare.Root 'src/sub') -Force | Out-Null
+        foreach ($f in 'src/a.ps1', 'src/b.ps1', 'src/sub/c.ps1') { Set-Content -LiteralPath (Join-Path $script:rSpare.Root $f) -Value $f }
+        Copy-Item -LiteralPath $script:rSpare.Root -Destination $script:rBox -Recurse
+        $script:rSpare.State = Get-PSMutationFolderState -Root $script:rSpare.Root
+        function BoxFile { ((Get-ChildItem -LiteralPath $script:rBox -Recurse -Name -Force) -replace '\\', '/' | Sort-Object) -join ' ' }
+    }
+
+    It 'removes what is new, puts back what changed or is gone, and leaves the rest alone' {
+        Set-Content -LiteralPath (Join-Path $script:rBox 'src/a.ps1') -Value 'a mutant'
+        Remove-Item -LiteralPath (Join-Path $script:rBox 'src/sub/c.ps1')
+        New-Item -ItemType Directory -Path (Join-Path $script:rBox 'new/deep') -Force | Out-Null
+        foreach ($f in 'new/deep/x.txt', 'src/data.txt', 'top.txt') { Set-Content -LiteralPath (Join-Path $script:rBox $f) -Value 'x' }
+        Restore-PSMutationSandbox -SandboxRoot $script:rBox -Spare $script:rSpare | Should-BeTrue
+        BoxFile | Should-Be 'src src/a.ps1 src/b.ps1 src/sub src/sub/c.ps1'
+        foreach ($f in 'src/a.ps1', 'src/sub/c.ps1') { Get-Content -LiteralPath "$($script:rBox)/$f" | Should-Be $f }
+        # Equal to the spare one in every detail, or each later mutant would copy it again.
+        (Get-PSMutationFolderChange -Was $script:rSpare.State -Now (Get-PSMutationFolderState -Root "$($script:rBox)/")).Copy | Should-BeCollection @()
+    }
+
+    It 'sees a file whose text has the same length, by the time of its last change' {
+        $f = Join-Path $script:rBox 'src/a.ps1'
+        $text = [System.IO.File]::ReadAllText($f)
+        [System.IO.File]::WriteAllText($f, $text.ToUpperInvariant())
+        [System.IO.File]::SetLastWriteTimeUtc($f, [datetime]::UtcNow.AddMinutes(1))
+        Restore-PSMutationSandbox -SandboxRoot $script:rBox -Spare $script:rSpare | Should-BeTrue
+        [System.IO.File]::ReadAllText($f) | Should-BeString -CaseSensitive $text
+    }
+
+    It 'removes a link and a link in place of a file, and nothing they point at' -Skip:$IsWindows {
+        # Windows lets an ordinary user make no symbolic link.
+        $mine = Join-Path $TestDrive "mine-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $mine | Out-Null
+        Set-Content -LiteralPath (Join-Path $mine 'keep.txt') -Value 'mine'
+        New-Item -ItemType SymbolicLink -Path (Join-Path $script:rBox 'src/link') -Target $mine | Out-Null
+        Remove-Item -LiteralPath (Join-Path $script:rBox 'src/a.ps1')
+        New-Item -ItemType SymbolicLink -Path (Join-Path $script:rBox 'src/a.ps1') -Target (Join-Path $mine 'keep.txt') | Out-Null
+        (Get-PSMutationFolderState -Root $script:rBox)['src/link'] | Should-Be 'link'
+        Restore-PSMutationSandbox -SandboxRoot $script:rBox -Spare $script:rSpare | Should-BeTrue
+        BoxFile | Should-Be 'src src/a.ps1 src/b.ps1 src/sub src/sub/c.ps1'
+        Get-Content -LiteralPath (Join-Path $mine 'keep.txt') | Should-Be 'mine'
+        Get-Content -LiteralPath (Join-Path $script:rBox 'src/a.ps1') | Should-Be 'src/a.ps1'
+    }
+
+    It 'says no when a folder is gone, or something cannot be put back' {
+        Remove-Item -LiteralPath (Join-Path $script:rBox 'src/sub') -Recurse
+        Restore-PSMutationSandbox -SandboxRoot $script:rBox -Spare $script:rSpare | Should-BeFalse
+        # The folder is not made again: the worker gets another copy.
+        BoxFile | Should-Be 'src src/a.ps1 src/b.ps1'
+        Restore-PSMutationSandbox -SandboxRoot (Join-Path $TestDrive 'not-there') -Spare $script:rSpare | Should-BeFalse
+    }
+}
+
+Describe 'Get-PSMutationFolderChange' {
+    It 'removes only the top of what is new, and repairs no folder' {
+        $was = @{ 'src' = 'folder'; 'a' = '1|1'; 'b' = '1|1' }
+        $new = Join-Path 'new' 'x'
+        $change = Get-PSMutationFolderChange -Was $was -Now @{ 'src' = 'folder'; 'a' = '1|2'; 'new' = 'folder'; $new = '1|1' }
+        $change.Remove | Should-BeCollection @('new')
+        $change.Copy | Should-BeCollection @('a', 'b') -IgnoreOrder
     }
 }
 

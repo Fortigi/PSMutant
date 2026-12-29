@@ -2481,7 +2481,8 @@ Describe 'stuck' { It 'waits for the right answer' { while ((Get-Stuck) -ne 2) {
 
 Describe 'a test file listed last that leaves state behind for an earlier one' {
     # The leaking file runs AFTER the one it breaks, so one pass over the suites is green, and every
-    # mutant of the broken one would then be Killed although its tests catch nothing.
+    # mutant of the broken one would then be Killed although its tests catch nothing. A global function,
+    # because files and variables are put back after every run.
     BeforeAll {
         $script:lproj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-leak-$([System.Guid]::NewGuid().ToString('N'))"
         New-Item -ItemType Directory -Path (Join-Path $script:lproj 'src'), (Join-Path $script:lproj 'tests') -Force | Out-Null
@@ -2489,7 +2490,7 @@ Describe 'a test file listed last that leaves state behind for an earlier one' {
         'function Get-Last { param($n) return ($n -gt 5) }' | Set-Content (Join-Path $script:lproj 'src/last.ps1') -Encoding utf8
         @'
 BeforeAll { . "$PSScriptRoot/../src/first.ps1" }
-Describe 'first' { It 'needs a clean session' { $null = Get-First 9; $global:PSMutE2ELeak | Should -BeNullOrEmpty } }
+Describe 'first' { It 'needs a clean session' { $null = Get-First 9; Get-Command PSMutE2ELeak -ErrorAction Ignore | Should -BeNullOrEmpty } }
 '@ | Set-Content (Join-Path $script:lproj 'tests/first.Tests.ps1') -Encoding utf8
         @{
             mutate = @('src/first.ps1', 'src/last.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'
@@ -2498,7 +2499,7 @@ Describe 'first' { It 'needs a clean session' { $null = Get-First 9; $global:PSM
         function WriteLastSuite {
             param([string]$Teardown)
             @"
-BeforeAll { . "`$PSScriptRoot/../src/last.ps1"; `$global:PSMutE2ELeak = 'set' }
+BeforeAll { . "`$PSScriptRoot/../src/last.ps1"; function global:PSMutE2ELeak { 1 } }
 AfterAll { $Teardown }
 Describe 'last' { It 'runs' { `$null = Get-Last 9 } }
 "@ | Set-Content (Join-Path $script:lproj 'tests/last.Tests.ps1') -Encoding utf8
@@ -2514,7 +2515,7 @@ Describe 'last' { It 'runs' { `$null = Get-Last 9 } }
     }
 
     It 'runs, and counts no kill, once that file cleans up after itself' {
-        WriteLastSuite -Teardown 'Remove-Variable -Name PSMutE2ELeak -Scope Global'
+        WriteLastSuite -Teardown 'Remove-Item function:PSMutE2ELeak'
         $r = Invoke-PSMutation -ConfigFile (Join-Path $script:lproj 'c.json') -SourceRoot $script:lproj -Quiet
         $r.Total | Should-Be 2
         $r.Killed | Should-Be 0

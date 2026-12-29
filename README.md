@@ -708,14 +708,19 @@ largest deadline any mutant got.
 
 **Tests must clean up after themselves.** After that pass, each covering suite runs once more, in one
 worker. A suite that fails then stops the run: some test file, perhaps the suite itself, left
-something behind, such as an environment variable, a global variable or a file. The same worker runs
+something behind, such as a file, a lock or a static property of a .NET class. The same worker runs
 many mutants, so every mutant of that suite would otherwise be scored as killed.
 
 This check is one extra run, so it does not see everything. It misses what builds up over many runs, such
-as a counter that fails a test at the tenth run, and a test that fails now and then by chance. It also
-cannot see what only a mutant makes the tests leave behind: when a mutant is killed by a failed test, that
-test may have skipped its own cleaning up, and the worker goes on. Clean up in `AfterEach` or `AfterAll`,
-which run after a failure too, and not in the last lines of the test.
+as a counter that fails a test at the tenth run, and a test that fails now and then by chance.
+
+**What a mutant makes the tests leave behind is put back.** A test that fails skips its own last lines, so
+what it would have cleaned up there is still present. Before each mutant the files in the sandbox are made
+as they were, and after each run the environment variables and global variables. When a run loads a module
+for the first time, the variables stay as that run left them, because the module may need them. Other
+things are not put back: a file outside the sandbox, a port, a database, a global function, a static
+property of a .NET class. Clean those up in `AfterEach` or `AfterAll`, which run after a failure too, and
+not in the last lines of the test.
 
 ## Operators
 

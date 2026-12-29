@@ -46,7 +46,7 @@ function Get-Count { $i = 0; while ($i -lt 3) { $i = $i + 1 }; return $i }
 
     function Invoke-LoopForTest {
         param($Candidates, $Code, $Test, $TimeoutSeconds)
-        $spare = New-PSMutationSpareSandbox -Subtrees @(Get-ChildItem -LiteralPath $script:proj -Name)
+        $spare = New-PSMutationSpareSandbox
         try {
             return Invoke-PSMutationLoop -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $Candidates `
                 -TestsByFile @{ $Code = @($Test) } -AllTests @($Test) -TimeoutSeconds $TimeoutSeconds -SandboxRoot $script:proj -Spare $spare -Quiet

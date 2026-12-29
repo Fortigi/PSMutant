@@ -177,23 +177,102 @@ function New-PSMutationWorkerSandbox {
 function New-PSMutationSpareSandbox {
     # The holder of the sandbox copies that Invoke-PSMutationLoop makes: the spare one that no test
     # runs in, and the one each replaced worker gets. Nothing is copied yet. Every copy is in Made, so
-    # that the run's finally can remove them however the loop ended.
+    # that the run's finally can remove them however the loop ended. State is what the spare one holds,
+    # from Get-PSMutationFolderState.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Pure: returns a new object, changes no state.')]
     [OutputType([pscustomobject])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Subtrees)
-    return [pscustomobject]@{ Root = ''; Subtrees = $Subtrees; Made = [System.Collections.Generic.List[string]]::new() }
+    param()
+    return [pscustomobject]@{ Root = ''; State = $null; Made = [System.Collections.Generic.List[string]]::new() }
 }
 
 function Copy-PSMutationSpareSandbox {
-    # One new sandbox copy of -From, recorded in the holder; its root path.
+    # One new sandbox copy of -From, recorded in the holder; its root path. Of everything in it, and not
+    # only of the configured subtrees: a test file may need what another one left beside those.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Spare, [Parameter(Mandatory)] [string]$From)
-    $root = New-PSMutationSandbox -RepoRoot $From -Subtrees $Spare.Subtrees
+    $root = New-PSMutationSandbox -RepoRoot $From -Subtrees @(Get-ChildItem -LiteralPath $From -Name -Force)
     $Spare.Made.Add($root)
     return $root
+}
+
+function Get-PSMutationFolderState {
+    <#
+    .SYNOPSIS
+        What is in a folder: relative path -> length and time of last change, or 'folder'.
+    .DESCRIPTION
+        Two listings are compared for every mutant, so this reads no file. A copy keeps the time of the
+        original, so a file that nothing touched is equal in every copy.
+    .OUTPUTS
+        [Dictionary[string, string]] with case-sensitive keys.
+    #>
+    [OutputType([System.Collections.Generic.Dictionary[string, string]])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Root)
+    $dir = [System.IO.DirectoryInfo]::new([System.IO.Path]::TrimEndingDirectorySeparator($Root))
+    $skip = $dir.FullName.Length + 1
+    $state = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
+    foreach ($e in $dir.EnumerateFileSystemInfos('*', [System.IO.SearchOption]::AllDirectories)) {
+        # A link is neither: it never equals the file or folder it stands in for.
+        $state[$e.FullName.Substring($skip)] = $e.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint) ? 'link' :
+            $e -is [System.IO.DirectoryInfo] ? 'folder' : "$($e.Length)|$($e.LastWriteTimeUtc.Ticks)"
+    }
+    return $state
+}
+
+function Get-PSMutationFolderChange {
+    <#
+    .SYNOPSIS
+        What to remove from a folder, and what to copy into it, to make it as it was. Pure.
+    .DESCRIPTION
+        Remove holds only the TOP of what is new: a file below a new folder, or below a new link to
+        one, goes with it. Naming it would remove, through the link, a file that is somebody else's.
+    .OUTPUTS
+        [pscustomobject] with Remove and Copy.
+    #>
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Collections.IDictionary]$Was, [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.IDictionary]$Now)
+    $remove = foreach ($p in $Now.Keys) {
+        $parent = [System.IO.Path]::GetDirectoryName($p)
+        if (-not $Was.ContainsKey($p) -and ($parent -eq '' -or $Was.ContainsKey($parent))) { $p }
+    }
+    $differs = @(foreach ($p in $Was.Keys) { if ($Was[$p] -ne $Now[$p]) { $p } })
+    return [pscustomobject]@{
+        Remove = [string[]]@($remove); Copy = [string[]]$differs
+    }
+}
+
+function Restore-PSMutationSandbox {
+    <#
+    .SYNOPSIS
+        Make one worker's sandbox copy equal to the spare one again. True when it is.
+    .DESCRIPTION
+        A test that fails skips its own last lines, so what it would have removed there is still in the
+        copy, and could fail the tests of a later mutant. $false when something cannot be put back, such
+        as a file that a program still holds open on Windows.
+    #>
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$SandboxRoot, [Parameter(Mandatory)] $Spare)
+    try {
+        $change = Get-PSMutationFolderChange -Was $Spare.State -Now (Get-PSMutationFolderState -Root $SandboxRoot)
+        # Removed before it is copied, also when it is there: writing to a link writes through it.
+        foreach ($p in $change.Remove + $change.Copy) {
+            $full = Join-Path $SandboxRoot $p
+            # Neither follows a link, so what a link points at stays.
+            if ([System.IO.Directory]::Exists($full)) { [System.IO.Directory]::Delete($full, $true) } else { [System.IO.File]::Delete($full) }
+        }
+        # A folder that is gone, or that something took the place of, is no file, so this throws.
+        foreach ($p in $change.Copy) { [System.IO.File]::Copy((Join-Path $Spare.Root $p), (Join-Path $SandboxRoot $p)) }
+        return $true
+    }
+    catch {
+        Write-Verbose "The sandbox $SandboxRoot could not be put back: $($_.Exception.Message)"
+        return $false
+    }
 }
 
 function Get-PSMutationWorkerPath {

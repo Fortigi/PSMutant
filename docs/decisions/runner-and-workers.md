@@ -462,6 +462,11 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **A new folder each time.** On Windows a process that was just ended can still hold a file in the old one,
     and with one worker a cut-off test can still be running there. The primary sandbox is never removed,
     because the report is made from it.
+  - **A single worker goes on in a process of its own** once it is replaced, and this process's environment
+    variables are put back first, because the new process inherits them. Until then it runs in this process,
+    where a test that hangs in a call that cannot be stopped keeps everything it set.
+  - **What a copy costs** depends on the project: about 3 seconds for 100 MB on Windows. There a run with 12
+    hanging mutants took 201 seconds instead of 130.
   - **Replaced before the worker's next mutant**, not at once: after the last mutant nothing needs it.
   - **Only a timeout needs a run alone.** A crash does not come from a busy machine, so its second run is
     beside the others. A crash and then a timeout makes three runs, which is the most there can be.
@@ -470,12 +475,31 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     fails with "The property 'Reason' cannot be found on this object". Seen with 6.2.0 in use and 6.3.0
     installed: 8 survivors counted as killed. The child compares where `Invoke-Pester` comes from before and
     after.
-  - **What is left**: a mutant killed by a named test can also leave something behind, because a test that
-    fails skips its own last lines. Replacing the worker after every kill costs a new process per mutant.
-    Running each suite unmutated again after a batch of mutants, and taking the batch back when it fails,
-    would close it, but makes a run of a project with many suites two to three times as long. Checking a
-    sample gives no guarantee, only a chance.
-    Putting back only the files that changed in the copy is cheap, but does not cover variables; not tried yet.
+
+- **Every mutant starts from the same files and variables** (#408). A test that fails skips its own last lines,
+  so an ordinary `Remove-Item` there never runs. One rightly killed mutant then made every later mutant in
+  that worker count as killed, by a test that is named, so no second run looks at it. Shown with a file,
+  an environment variable and a global variable.
+
+  - **Put back, not replaced.** 49 mutants on 3 workers took 22.9 and 35.8 s without this, 22.1 and 34.7 s with
+    it, and 71 s with a new process and copy for every mutant. Running each suite unmutated again after a
+    batch of mutants would see more, but costs a project with many suites far more than that.
+  - **Two listings are compared, no file is read**: 0.4 ms for 61 files, 20 ms for 5000. A copy keeps the time of
+    the last change, so length and time are enough to see that a file was touched.
+  - **After survivors too.** The mutated code itself can leave something, with every test passing.
+  - **The spare copy holds everything in the primary sandbox**, not only the configured subtrees. A test file
+    may need what another one made beside them, and removing that would make each of its mutants a kill.
+  - **Never through a link.** Only the top of what is new is removed, and a file is removed before it is
+    copied, so what a link points at stays as it is.
+  - **Variables are put back by the child, in a `finally`**, so also when a run in this process is cut off. The
+    child runs in a scope of its own; in the global scope its own variables would be removed with the rest.
+  - **Not after a run that loaded a module.** A module sets its variables once, while it loads. Removed, they do
+    not come back, and the tests that need them fail for every later mutant. Modules from the sandbox do not
+    count, because they are loaded again for every run. Nor do modules whose file is gone when the run ends,
+    such as one a test makes in `TestDrive`: each run loads a new one, so nothing would ever be put back.
+  - **What is left** is everything else: files outside the sandbox, ports, global functions, static properties,
+    what a test changes INSIDE a global hashtable or list, and what the first run that loads a module leaves
+    in variables.
 
 - **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
   `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`
