@@ -58,6 +58,11 @@ function Invoke-PSMutationRecorder {
         }
         Remove-Item -LiteralPath "$psmRoot/coverage.xml" -ErrorAction Ignore
     }
+    function Get-PSMutantRecorderWritten([string]$Path) {
+        # A path as it stands in serialized text, where some characters are written another way: a
+        # TestDrive named Pester_x1ab has another underscore there, and an & is &amp;.
+        return [System.Management.Automation.PSSerializer]::Serialize($Path) -replace '(?s)^.*<S>|</S>.*$'
+    }
     function Get-PSMutantRecorderPrint($Value) {
         # A value as a short text that is equal for equal values in two processes. The names that
         # differ in every run are taken out: this sandbox, the TestDrive, a GUID, the process id. The lines are sorted,
@@ -68,7 +73,7 @@ function Invoke-PSMutationRecorder {
         $Value = @(foreach ($v in $Value) { $v -is [System.Management.Automation.PSModuleInfo] ? $v.Path : $v -is [type] ? $v.FullName : (, $v) })
         try { $text = [System.Management.Automation.PSSerializer]::Serialize($Value, 2) }
         catch { return [guid]::NewGuid().ToString() }
-        foreach ($own in $global:PSMutantRecorder.Root, $global:PSMutantRecorder.Drive) { $text = $text.Replace($own, '') }
+        foreach ($own in $global:PSMutantRecorder.Written) { $text = $text.Replace($own, '') }
         $lines = ($text -replace "[0-9a-fA-F]{8}-?([0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}|RefId=`"\d+`"|(?<!\d)$PID(?!\d)").Split("`n")
         [array]::Sort($lines, [System.StringComparer]::Ordinal)
         return [System.BitConverter]::ToString($global:PSMutantRecorder.Hash.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]::Join("`n", $lines))))
@@ -83,7 +88,7 @@ function Invoke-PSMutationRecorder {
         # test's own locals do not hide them.
         param([hashtable]$psmBefore = @{})
         $psmX = $global:PSMutantRecorder
-        $psmX.Drive = [string]$ExecutionContext.SessionState.PSVariable.GetValue('TestDrive', $psmX.Root)
+        $psmX.Written = @($psmX.Root, $ExecutionContext.SessionState.PSVariable.GetValue('TestDrive', $psmX.Root) | ForEach-Object { Get-PSMutantRecorderWritten $_ })
         $psmModules = @(foreach ($psmM in Get-Module) { if ($psmM.Path -and $psmM.Path.StartsWith($psmX.Own, [System.StringComparison]::OrdinalIgnoreCase)) { $psmM } })
         $psmState = @{}
         $psmFound = @{}
@@ -127,7 +132,7 @@ function Invoke-PSMutationRecorder {
     if ($psmCommand.Count -eq 0) { $psmCommand = @(Get-PSMutantRecorderCommand) }
     $psmOwn = $psmRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
     $global:PSMutantRecorder = @{
-        Root = $psmRoot; Own = $psmOwn; Drive = $psmRoot; Watch = $psmWatch; Global = $psmGlobal
+        Root = $psmRoot; Own = $psmOwn; Written = @(Get-PSMutantRecorderWritten $psmRoot); Watch = $psmWatch; Global = $psmGlobal
         Hash = [System.Security.Cryptography.SHA256]::Create()
         Point = @(
             foreach ($psmC in $psmCommand) { Set-PSBreakpoint -Script ([WildcardPattern]::Escape("$psmRoot/$($psmC.File)")) -Line $psmC.StartLine -Column $psmC.StartColumn -Action {} }

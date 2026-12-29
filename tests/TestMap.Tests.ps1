@@ -11,7 +11,8 @@ BeforeAll {
 
 Describe 'Invoke-PSMutationRecorder' {
     BeforeAll {
-        $script:root = New-Dir
+        # With characters that serialized text writes another way.
+        $script:root = Join-Path (New-Dir) 'a_x1ab & b'
         [void](New-Item -ItemType Directory -Path (Join-Path $script:root 'src'), (Join-Path $script:root 'tests [x]'))
         @'
 $script:loaded = 1
@@ -36,7 +37,7 @@ BeforeAll {
     $script:deep, $script:deeper = & (Get-Module v) { [Box]::new([Box]::new(1)); [Box]::new([Box]::new([Box]::new(1))) }
     $script:table = @{ one = 1; two = 2; three = 3 }
     $script:own_module = Get-Module v
-    $script:same_process = 'a--b'; $script:loaded = 5; $script:process = "a-$PID-b"; $script:number = "1$($PID)2"; $script:type = [string]
+    $script:same_process = 'a--b'; $script:loaded = 5; $script:rooted = "a$(Split-Path -Parent $PSScriptRoot)b"; $script:driven = "a$($TestDrive)b"; $script:process = "a-$PID-b"; $script:number = "1$($PID)2"; $script:type = [string]
     $script:module_path = "$((Get-Module v).Path)"
     $script:bad = & (Get-Module v) { , [Unreadable]::new() }
     Get-Double 0
@@ -64,7 +65,7 @@ Describe 'd' {
         $script:ordinary = 'x', 'm', 'v', 'i', 'key', 'state', 'found', 'before', 'variables', 'modules', 'setup', 'start', 'hit', 'times', 'value' |
             Where-Object { -not (Get-Variable -Name $_ -ErrorAction Ignore) }
         $script:argument = @{ psmRoot = $script:root; psmTests = @($script:label); psmSource = @('src/v.psm1')
-            psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper', 'process', 'number', 'type', 'same_process', 'loaded') + $script:ordinary
+            psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper', 'process', 'number', 'type', 'same_process', 'loaded', 'rooted', 'driven') + $script:ordinary
             psmGlobal = @('psmutrecorderfixture', 'lastexitcode'); psmFunction = @('Get-Never', 'Get-Double') }
         function script:Clear-Left {
             Remove-Item (Join-Path $script:root 'left.txt') -ErrorAction Ignore
@@ -170,6 +171,9 @@ Describe 'd' {
         $first.Start['process'] | Should-Be $first.Start['same_process']
         $first.Start['number'] | Should-Be (Get-Expected "1$($PID)2")
         $first.Start['type'] | Should-Be (Get-Expected 'System.String')
+        # The folders of this run, whatever characters are in them.
+        $first.Start['rooted'] | Should-Be (Get-Expected 'ab')
+        $first.Start['driven'] | Should-Be (Get-Expected 'ab')
     }
 
     It 'looks into an object as far as one object in another' {
