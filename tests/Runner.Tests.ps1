@@ -21,7 +21,11 @@ BeforeAll {
     . (Join-Path $src 'PSMutation.Verdict.ps1')
     . (Join-Path $src 'PSMutation.Runner.ps1')
 
-    $script:fixture = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-runner-$PID-$($script:tag).ps1"
+    # Where every fixture is, and what the tests name as the sandbox. Never the temp folder itself: the
+    # code under test removes sandboxes, and a mutant of it then removes everything in temp.
+    $script:box = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-runner-$($script:tag)"
+    New-Item -ItemType Directory -Path $script:box -Force | Out-Null
+    $script:fixture = Join-Path $script:box 'fixture.ps1'
     @'
 function Test-Fixture {
     param($x)
@@ -44,7 +48,7 @@ function Test-Fixture {
     #
     # The sandbox does not cover this. It protects tracked source from the mutants of a RUN; this
     # is a unit test's own fixture, and its path never went through the sandbox mapper at all.
-    $script:stubFile = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-stub-$($script:tag).ps1"
+    $script:stubFile = Join-Path $script:box 'stub.ps1'
 
     function StubJob {
         param($Source, [int]$Index = 0, [double]$Seconds = 0, $Original = '', [bool]$Completed = $true,
@@ -76,7 +80,7 @@ function Test-Fixture {
 }
 
 AfterAll {
-    Remove-Item $script:fixture -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $script:box -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Get-PSMutationProgressLine' {
@@ -291,13 +295,13 @@ Describe 'the scheduler sweep' {
         # a timeout.
         $cand = [pscustomobject]@{ Id = 1; Function = 'F'; Line = 1
             Operator = 'BinaryOperator'; Description = 'x'
-            File = (Join-Path ([System.IO.Path]::GetTempPath()) 'a.ps1') }
+            File = (Join-Path $script:box 'a.ps1') }
         Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = 'Killed'; Killers = @('t') } }
         $sched = [pscustomobject]@{
             InFlight = [object[]]@((StubJob -Source $cand -Index 4 -WorkerId 0)); Parked = @{}
             Next = 5; Retired = 0
         }
-        Complete-PSMutationSweep -Schedule $sched -Context (SweepContext ([System.IO.Path]::GetTempPath()))
+        Complete-PSMutationSweep -Schedule $sched -Context (SweepContext $script:box)
         # Parked under its CANDIDATE index, not the worker's, or the retirement order is scheduling.
         $sched.Parked.ContainsKey(4) | Should-BeTrue
         $sched.InFlight[0] | Should-BeNull
@@ -310,14 +314,14 @@ Describe 'the scheduler sweep' {
     It 'EXPIRES a worker whose mutant outlived its budget a second time' {
         $cand = [pscustomobject]@{ Id = 1; Function = 'F'; Line = 1
             Operator = 'BinaryOperator'; Description = 'x'
-            File = (Join-Path ([System.IO.Path]::GetTempPath()) 'a.ps1') }
+            File = (Join-Path $script:box 'a.ps1') }
         Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = 'TimedOut'; Killers = @() } }
         $sched = [pscustomobject]@{
             InFlight = [object[]]@((StubJob -Source $cand -Index 0 -WorkerId 0 -Seconds 99 -Completed $false))
             Parked = @{}; Next = 1; Retired = 0
             Again = [System.Collections.Generic.List[object]]@([pscustomobject]@{ Index = 0; WorkerId = 0; Alone = $true })
         }
-        Complete-PSMutationSweep -Schedule $sched -Context (SweepContext ([System.IO.Path]::GetTempPath()))
+        Complete-PSMutationSweep -Schedule $sched -Context (SweepContext $script:box)
         $sched.Parked[0].Row.Status | Should-Be 'TimedOut'
         # No longer waiting, or the run would start it a third time.
         $sched.Again.Count | Should-Be 0
@@ -327,7 +331,7 @@ Describe 'the scheduler sweep' {
     It 'collects a job whose worker PROCESS died as crashed, well inside its budget (#256)' {
         $cand = [pscustomobject]@{ Id = 1; Function = 'F'; Line = 1
             Operator = 'BinaryOperator'; Description = 'x'
-            File = (Join-Path ([System.IO.Path]::GetTempPath()) 'a.ps1') }
+            File = (Join-Path $script:box 'a.ps1') }
         Mock Test-PSMutationWorkerExited { $WorkerId -eq 1 }
         Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = 'Killed'; Killers = @() } }
         $sched = [pscustomobject]@{
@@ -335,7 +339,7 @@ Describe 'the scheduler sweep' {
             Parked = @{}; Next = 1; Retired = 0
             Again = [System.Collections.Generic.List[object]]@([pscustomobject]@{ Index = 0; WorkerId = 1; Alone = $false })
         }
-        Complete-PSMutationSweep -Schedule $sched -Context (SweepContext ([System.IO.Path]::GetTempPath()))
+        Complete-PSMutationSweep -Schedule $sched -Context (SweepContext $script:box)
         $sched.Parked.ContainsKey(0) | Should-BeTrue
         Should-Invoke Complete-PSMutantEvaluation -Exactly 1 -ParameterFilter { $Crashed -and -not $Expired }
     }
@@ -450,9 +454,9 @@ Describe 'a kill that names no failed test' {
             StubJob -Source $Source -Index $Index -WorkerId $WorkerId -Completed (-not $first) -Seconds ($first ? 99 : 0)
         }
         Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = ($Expired ? 'TimedOut' : 'Survived'); Killers = @() } }
-        $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -TestsByFile @{} -AllTests @((Join-Path $TestDrive 't.ps1')) `
+        $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -TestsByFile @{} -AllTests @((Join-Path $script:box 't.ps1')) `
             -Candidates @((AgainCand 1), (AgainCand 2), (AgainCand 3)) -TimeoutSeconds 5 -Quiet `
-            -SandboxRoot ([System.IO.Path]::GetTempPath()) -WorkerSandbox @((Join-Path $TestDrive 'w1'))
+            -SandboxRoot $script:box -WorkerSandbox @((Join-Path $TestDrive 'w1'))
         @($r | ForEach-Object { "$($_.Id) $($_.Status)" }) | Should-BeCollection @('1 Survived', '2 Survived', '3 Survived')
         # 1 again before 3 is started.
         @($script:runs) | Should-BeCollection @('1@0', '2@1', '1@0', '3@0')
@@ -480,20 +484,19 @@ Describe 'a kill that names no failed test' {
             $script:timeouts = 0
             $sink = [System.Collections.Generic.List[object]]::new()
             { Invoke-PSMutationLoop -Spare (NewSpare) -Sink $sink -TestsByFile @{} -AllTests @((Join-Path $TestDrive 't.ps1')) -Quiet `
-                    -Candidates @((AgainCand 1), (AgainCand 2), (AgainCand 3)) -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) } |
+                    -Candidates @((AgainCand 1), (AgainCand 2), (AgainCand 3)) -TimeoutSeconds 5 -SandboxRoot $script:box } |
                 Should-Throw -ExceptionMessage 'stopped'
             @($sink | ForEach-Object { "$($_.Id) $($_.Status)" }) | Should-BeCollection @('1 Survived')
         }
     }
 
-    AfterAll { Remove-Item $script:stubFile -ErrorAction SilentlyContinue }
 }
 
 Describe 'a worker that is replaced' {
     # What a cut-off test left in the sandbox copy would fail every later mutant of that worker.
     BeforeEach {
-        $script:base = Join-Path $TestDrive "base-$([System.Guid]::NewGuid().ToString('N'))"
-        $script:other = "$($script:base)-w1"
+        # Named as sandboxes are, because nothing else is ever removed.
+        $script:base, $script:other = foreach ($n in 1, 2) { Join-Path $TestDrive "psmut-sandbox-$n-$([System.Guid]::NewGuid().ToString('N'))" }
         foreach ($r in $script:base, $script:other) {
             $null = New-Item -ItemType Directory -Path (Join-Path $r 'src')
             Set-Content -LiteralPath (Join-Path $r 'src/a.ps1') -Value 'original' -NoNewline
@@ -503,7 +506,7 @@ Describe 'a worker that is replaced' {
         $script:replace = [pscustomobject]@{ Roots = [string[]]@($script:base, $script:other); SandboxRoot = $script:base; Spare = $script:spare }
         Mock Close-PSMutationWarmRunspace { }
     }
-    AfterEach { foreach ($d in $script:spare.Made) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
+    AfterEach { foreach ($d in $script:spare.Made) { Remove-PSMutationSandbox -SandboxRoot $d } }
 
     It 'gets a new process and a copy without what was left behind, and the old copy goes' {
         Set-Content -LiteralPath (Join-Path $script:other 'src/left.txt') -Value 'x'
@@ -549,7 +552,7 @@ Describe 'Invoke-PSMutationLoop' {
         # -RecheckFrom run whose previous survivors are all dead. Both are ordinary
         # outcomes, so neither may throw.
         $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @() -TestsByFile @{} -AllTests @('t.ps1') `
-            -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) -Quiet
+            -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet
         @($r).Count | Should-Be 0
     }
 
@@ -567,7 +570,7 @@ Describe 'Invoke-PSMutationLoop' {
         $map = @{ $script:fixture = @('specific.Tests.ps1') }
 
         $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cand) -TestsByFile $map -AllTests @('all-tests.ps1') `
-            -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) -Quiet
+            -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet
 
         $script:seenTests | Should-BeCollection @('specific.Tests.ps1')
         $r[0].Status | Should-Be 'Killed'
@@ -586,7 +589,7 @@ Describe 'Invoke-PSMutationLoop' {
         }
 
         Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cand) -TestsByFile @{} -AllTests @('t.ps1') `
-            -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) | Out-Null
+            -TimeoutSeconds 5 -SandboxRoot $script:box | Out-Null
 
         # [[]1/1] escapes the bracket: in a wildcard a bare [1/1] is a character class.
         Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Lines.Text -like '*[[]1/1]*' }
@@ -607,7 +610,7 @@ Describe 'Invoke-PSMutationLoop' {
         }
 
         Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cand) -TestsByFile @{} -AllTests @('t.ps1') `
-            -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) -Quiet | Out-Null
+            -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet | Out-Null
 
         Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Quiet }
     }
@@ -628,7 +631,7 @@ Describe 'Invoke-PSMutationLoop' {
             Description = 'x'; StartOffset = 0; EndOffset = 1; Mutated = ' '
         }
         $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cand) -TestsByFile @{} -AllTests @('all-tests.ps1') `
-            -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) -Quiet
+            -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet
         $script:seenTests | Should-BeCollection @('all-tests.ps1')
         $r[0].Status     | Should-Be 'Killed'
     }
@@ -704,8 +707,8 @@ Describe 'a mutant whose worker died (#256)' {
     It 'collects a finished mutant as crashed only when it crashed' {
         Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = 'Killed'; Killers = @('t') } }
         $cand = [pscustomobject]@{ Id = 1; Function = 'F'; Line = 1; Operator = 'BinaryOperator'; Description = 'x'
-            File = (Join-Path ([System.IO.Path]::GetTempPath()) 'a.ps1') }
-        $null = Get-PSMutationFinishedMutant -Job (StubJob -Source $cand) -State 'Crashed' -SandboxRoot ([System.IO.Path]::GetTempPath())
+            File = (Join-Path $script:box 'a.ps1') }
+        $null = Get-PSMutationFinishedMutant -Job (StubJob -Source $cand) -State 'Crashed' -SandboxRoot $script:box
         Should-Invoke Complete-PSMutantEvaluation -Exactly 1 -ParameterFilter { $Crashed -and -not $Expired }
     }
 }
@@ -849,7 +852,7 @@ Describe 'the mutant row the report publishes' {
             Original = '-eq'
         }
         $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cand) -TestsByFile @{} -AllTests @('t.ps1') `
-            -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) -Quiet
+            -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet
 
         # Function joined this list in #3, deliberately: an equivalence declaration keyed on
         # a line number goes stale whenever anything above the mutant is edited, so the row
@@ -882,7 +885,7 @@ Describe 'the mutate file is read once per FILE, not twice per mutant' {
             }
         }
         $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cands) -TestsByFile @{} -AllTests @('t.Tests.ps1') `
-            -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) -Quiet
+            -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet
 
         @($r).Count | Should-Be 5
         # Five mutants, five identical originals -- and each is the file's real text, so the loop
@@ -920,7 +923,7 @@ Describe 'the mutate file is read once per FILE, not twice per mutant' {
         }
         try {
             $null = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cands) -TestsByFile @{} -AllTests @('t.Tests.ps1') `
-                -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) -Quiet
+                -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet
             # The second mutant must have been handed the original, not what was on disk by then.
             @($script:seenOriginals).Count | Should-Be 2
             $script:seenOriginals[1] | Should-Be $original
@@ -1084,7 +1087,7 @@ Describe 'the worker pool the loop is given' {
         # TESTS are re-rooted too, which is the half that is easy to forget: a worker running the
         # primary sandbox's test files would dot-source unmutated source and every mutant would
         # survive.
-        $root = [System.IO.Path]::GetTempPath()
+        $root = $script:box
         $script:seenWorkers = @()
         $script:seenFiles = @()
         $script:seenSuites = @()
@@ -1125,7 +1128,7 @@ Describe 'the worker pool the loop is given' {
         # Which worker ran a mutant is scheduling, and scheduling must not be visible in the
         # answer: a row naming a per-worker temp directory would differ between two runs of the
         # same config, and a consumer diffing reports would see churn that means nothing.
-        $root = [System.IO.Path]::GetTempPath()
+        $root = $script:box
         Mock Start-PSMutantEvaluation { StubJob -Source $Source -Index $Index -WorkerId $WorkerId }
         Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = 'Killed'; Killers = @('t') } }
         $cands = 1..2 | ForEach-Object {
@@ -1310,7 +1313,7 @@ Describe 'a mutant that does not parse (#252)' {
         Mock Start-PSMutantEvaluation { throw 'a mutant that does not parse must not be run' }
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($script:brokenCand) `
-            -TestsByFile @{} -AllTests @('t.ps1') -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) -Quiet
+            -TestsByFile @{} -AllTests @('t.ps1') -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet
         $r[0].Status | Should-Be 'CompileError'
         # Collected AT ONCE, not when its 5s budget runs out: a decided job is complete when it is
         # made. A job left incomplete, or a handle never set, would be found only by the clock.
@@ -1327,7 +1330,7 @@ Describe 'a mutant that does not parse (#252)' {
         $ok = $script:brokenCand.PSObject.Copy()
         $ok.Mutated = ' }'
         $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($ok) `
-            -TestsByFile @{} -AllTests @('t.ps1') -TimeoutSeconds 5 -SandboxRoot ([System.IO.Path]::GetTempPath()) -Quiet
+            -TestsByFile @{} -AllTests @('t.ps1') -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet
         $r[0].Status | Should-Be 'Killed'
         Should-Invoke Start-PSMutantEvaluation -Exactly 1
     }

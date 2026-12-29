@@ -257,8 +257,14 @@ function ConvertFrom-PSMutationSandboxPath {
 
 function Remove-PSMutationSandbox {
     # Delete a sandbox. Best-effort -- a leftover temp dir is harmless, never tracked.
+    #
+    # Only a folder with the name of one. This deletes everything below the path it is given, so a
+    # caller's mistake about which path it holds must not reach a folder that is somebody else's.
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
     param([Parameter(Mandatory)] [string]$SandboxRoot)
+    if ($null -eq (Get-PSMutationSandboxOwnerId -Name (Split-Path $SandboxRoot -Leaf))) {
+        throw "Refusing to remove $SandboxRoot`: its name is not that of a mutation sandbox."
+    }
     if ($PSCmdlet.ShouldProcess($SandboxRoot, 'Remove mutation sandbox')) {
         if (Test-Path $SandboxRoot) { Remove-Item $SandboxRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }

@@ -74,9 +74,11 @@ Describe 'New/Remove-PSMutationSandbox' {
         New-Item -ItemType Directory -Path (Join-Path $srcDir 'keep') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $srcDir 'skip') -Force | Out-Null
         'hi' | Set-Content (Join-Path $srcDir 'keep/file.txt')
-        $name = "psmut-sandbox-test-$([System.Guid]::NewGuid().ToString('N'))"
+        # The default name, which is the only kind that the removal accepts.
+        $name = 'none'
         try {
-            $sb = New-PSMutationSandbox -RepoRoot $srcDir -Subtrees @('keep') -Name $name
+            $sb = New-PSMutationSandbox -RepoRoot $srcDir -Subtrees @('keep')
+            $name = Split-Path $sb -Leaf
             Test-Path (Join-Path $sb 'keep/file.txt') | Should-BeTrue
             Test-Path (Join-Path $sb 'skip')          | Should-BeFalse
 
@@ -236,13 +238,21 @@ Describe 'New/Remove-PSMutationSandbox' {
         # preference. Measured -- the file-based version of this test passed against the mutant.
         # A mock has no WhatIf semantics, so reaching it is observable.
         Mock Remove-Item { }
-        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-whatif-$([System.Guid]::NewGuid().ToString('N'))"
+        $dir = Join-Path $TestDrive "psmut-sandbox-1-$([System.Guid]::NewGuid().ToString('N'))"
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         try {
             Remove-PSMutationSandbox -SandboxRoot $dir -WhatIf
             Should-Invoke Remove-Item -Times 0
         }
         finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Remove-PSMutationSandbox refuses a folder that is not named as a sandbox' {
+        # It deletes everything below the path. Given the temp folder by mistake, it would empty that.
+        $dir = Join-Path $TestDrive "mine-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        { Remove-PSMutationSandbox -SandboxRoot $dir } | Should-Throw -ExceptionMessage 'Refusing to remove *: its name is not that of a mutation sandbox.'
+        Test-Path -LiteralPath $dir | Should-BeTrue
     }
 
     It 'Remove-PSMutationSandbox is a no-op on a path that is already gone' {
@@ -253,7 +263,7 @@ Describe 'New/Remove-PSMutationSandbox' {
         # -ErrorAction SilentlyContinue is itself a silent no-op. That made the Test-Path guard
         # unfalsifiable from outside: measured, forcing it true left every assertion passing.
         Mock Remove-Item { }
-        $gone = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-never-$([System.Guid]::NewGuid().ToString('N'))"
+        $gone = Join-Path $TestDrive "psmut-sandbox-1-$([System.Guid]::NewGuid().ToString('N'))"
         Remove-PSMutationSandbox -SandboxRoot $gone
         Should-Invoke Remove-Item -Times 0
         Should-BeFalse -Actual (Test-Path $gone)

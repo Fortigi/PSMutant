@@ -45,6 +45,11 @@ needs `File.SetUnixFileMode`, which is .NET 7 (PowerShell 7.3) and above this mo
 unguessable name closes the write-through attack, which is the one with the proof of concept; a
 reader still has to find the name first.
 
+- **A folder is removed only when its name is that of a sandbox.** The removal deletes everything below its
+  path. When a worker began to get a new copy during the run, one swapped comparison in that code, made by
+  a mutant, passed it the temp folder that a test had named as the sandbox, and everything in temp was
+  gone. The tests now use a folder of their own, and the removal refuses any other name.
+
 - **Every path in a config is mapped into the sandbox, and the mapper checks where the path
   landed.** Not whether it contains `..` -- `src/../src/a.ps1` is `src/a.ps1` and was never
   ambiguous -- but whether the mapped result is still inside. The caller writes to whatever the

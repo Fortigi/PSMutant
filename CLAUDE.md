@@ -167,7 +167,8 @@ Every temp file goes in the sandbox or deletes itself: the sweep only finds know
 
 - The sandbox name has 128 bits from `RandomNumberGenerator`, not `Get-Random` and not a GUID: nobody may be
   able to predict it. An existing path is refused, never cleared. After creation it must be a plain directory.
-  The sweep skips links and sandboxes of a running process, and still accepts the old name form.
+  The sweep skips links and sandboxes of a running process, and still accepts the old name form. Nothing is
+  removed whose name is not that of a sandbox.
 - Every config path goes through the mapper, which checks that the **result** is inside the sandbox.
 - Convert sandbox paths to repository paths at one point, before they reach a report. Compare paths
   only in the same form.

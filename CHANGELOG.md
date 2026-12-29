@@ -66,6 +66,7 @@ refused, as other damaged names already were.
   `PSMutation.Preparation.ps1`, the covered lines and the choice of mutants in `PSMutation.Coverage.ps1`,
   and what an outcome means in `PSMutation.Verdict.ps1`. Each has its own covering suite, and every
   mutant kept its verdict.
+- A folder is removed only when its name is that of a sandbox.
 - The self-mutation run on GitHub is divided by whole files and no longer cuts a file by line number.
 
 ## [0.10.1] - 2026-12-28
