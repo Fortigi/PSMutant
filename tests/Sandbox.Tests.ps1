@@ -300,6 +300,29 @@ Describe 'New/Remove-PSMutationSandbox' {
         Test-Path -LiteralPath $dir | Should-BeTrue
     }
 
+    It 'makes a read-only file writable in the copy, and leaves the original and a hidden mark alone' {
+        # Windows refuses to write a mutant to a read-only file.
+        $base = Join-Path $TestDrive "ro-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path "$base/src/deep" -Force | Out-Null
+        foreach ($f in 'src/deep/a.ps1', 'src/.h.ps1') {
+            Set-Content -LiteralPath "$base/$f" -Value $f
+            [System.IO.File]::SetAttributes("$base/$f", [System.IO.FileAttributes]'ReadOnly, Hidden')
+        }
+        $sb = New-PSMutationSandbox -RepoRoot $base -Subtrees @('src')
+        try {
+            foreach ($f in 'src/deep/a.ps1', 'src/.h.ps1') {
+                (Get-Item -LiteralPath "$base/$f" -Force).IsReadOnly | Should-BeTrue
+                (Get-Item -LiteralPath "$sb/$f" -Force).IsReadOnly | Should-BeFalse
+                Get-Content -LiteralPath "$sb/$f" | Should-Be $f
+            }
+            [System.IO.File]::GetAttributes("$sb/src/.h.ps1").HasFlag([System.IO.FileAttributes]::Hidden) | Should-BeTrue
+        }
+        finally {
+            Remove-PSMutationSandbox -SandboxRoot $sb
+            foreach ($f in 'src/deep/a.ps1', 'src/.h.ps1') { [System.IO.File]::SetAttributes("$base/$f", [System.IO.FileAttributes]::Normal) }
+        }
+    }
+
     It 'Remove-PSMutationSandbox is a no-op on a path that is already gone' {
         # Called from a finally block, so it runs even when the sandbox was never
         # created (an early throw). Throwing there would mask the original error.
@@ -407,7 +430,7 @@ Describe 'Test-PSMutationSandboxAbandoned' {
         # The id is live, but that process started after the directory existed, so it
         # cannot be the owner. Without this, a recycled id leaks the directory forever.
         $dirCreated = Get-Date
-        Mock Get-Process { [pscustomobject]@{ StartTime = $dirCreated.AddMinutes(5) } }
+        Mock Get-Process { [pscustomobject]@{ StartTime = $dirCreated.AddDays(5) } }
         Test-PSMutationSandboxAbandoned -Directory (NewDir 'psmut-sandbox-4242' $dirCreated) |
             Should-BeTrue
     }
@@ -434,13 +457,23 @@ Describe 'Test-PSMutationSandboxAbandoned' {
             Should-BeFalse
     }
 
+    It 'SPARES a live owner after the clock was set back while it ran' {
+        # Seen: 37 seconds, on a busy machine. The run that was going on lost its files.
+        $written = Get-Date
+        Mock Get-Process { [pscustomobject]@{ StartTime = $written.AddSeconds(37) } }
+        Test-PSMutationSandboxAbandoned -Directory (NewDir 'psmut-sandbox-4242' $written) | Should-BeFalse
+        # And after an hour was repeated at the end of summer time.
+        Mock Get-Process { [pscustomobject]@{ StartTime = $written.AddHours(1) } }
+        Test-PSMutationSandboxAbandoned -Directory (NewDir 'psmut-sandbox-4242' $written) | Should-BeFalse
+    }
+
     It 'spares an owner that started exactly the slack after the last write, and reclaims one a tick later' {
         # Both sides of the boundary in one place, so neither the comparison nor the size of the
         # slack can move without this failing.
         $written = Get-Date
-        Mock Get-Process { [pscustomobject]@{ StartTime = $written.AddSeconds(2) } }
+        Mock Get-Process { [pscustomobject]@{ StartTime = $written.AddDays(1) } }
         Test-PSMutationSandboxAbandoned -Directory (NewDir 'psmut-sandbox-4242' $written) | Should-BeFalse
-        Mock Get-Process { [pscustomobject]@{ StartTime = $written.AddSeconds(2).AddTicks(1) } }
+        Mock Get-Process { [pscustomobject]@{ StartTime = $written.AddDays(1).AddTicks(1) } }
         Test-PSMutationSandboxAbandoned -Directory (NewDir 'psmut-sandbox-4242' $written) | Should-BeTrue
     }
 
@@ -668,6 +701,114 @@ Describe 'a link that a test left in place of a folder or file of the sandbox' {
         Test-PSMutationBehindLink -Path "$real/psmut-sandbox-1-ab/linked/sub/own.txt" | Should-BeTrue
         # A file that is gone is not behind a link: writing it has to fail, and stop the run.
         Test-PSMutationBehindLink -Path "$real/psmut-sandbox-1-ab/gone/a.ps1" | Should-BeFalse
+    }
+}
+
+Describe 'removing a sandbox that holds a link to a file of the user' {
+    # Remove-Item -Force clears the marks of what it deletes, and those of a link are the file's own.
+    BeforeAll {
+        $script:readOnly = [System.IO.FileAttributes]::ReadOnly
+        # The file itself is asked, because on Windows a listing can still show the mark it had.
+        function script:MarksOf([string]$Path) { "$([System.IO.File]::GetAttributes($Path))$($IsWindows ? '' : (stat -c %a $Path))" }
+    }
+    BeforeEach {
+        $tag = [System.Guid]::NewGuid().ToString('N')
+        $script:mine = Join-Path $TestDrive "mine-$tag"
+        $script:mBox = Join-Path $TestDrive "psmut-sandbox-1-$tag"
+        New-Item -ItemType Directory -Path $script:mine, "$($script:mBox)/src" | Out-Null
+        $script:mFile = Join-Path $script:mine 'a.ps1'
+        Set-Content -LiteralPath $script:mFile -Value 'mine'
+        $script:mName = Join-Path $script:mBox 'src/a.ps1'
+    }
+    AfterEach { [System.IO.File]::SetAttributes($script:mFile, [System.IO.FileAttributes]::Normal) }
+
+    It 'leaves a <Marks> file as it is behind a <Kind>, and removes the sandbox' -ForEach @(
+        @{ Kind = 'HardLink'; Marks = 'ReadOnly' }
+        @{ Kind = 'HardLink'; Marks = 'ReadOnly, Hidden' }
+        @{ Kind = 'HardLink'; Marks = 'Hidden, System' }
+        @{ Kind = 'SymbolicLink'; Marks = 'ReadOnly' }
+    ) {
+        if ($IsWindows -and $Kind -eq 'SymbolicLink') { Set-ItResult -Skipped -Because 'an ordinary user on Windows can make no symbolic link'; return }
+        New-Item -ItemType $Kind -Path $script:mName -Target $script:mFile | Out-Null
+        [System.IO.File]::SetAttributes($script:mFile, [System.IO.FileAttributes]$Marks)
+        # Only the owner may not write: putting back "read-only" would take it from the group too.
+        if (-not $IsWindows -and $Marks -like 'ReadOnly*') { chmod 464 $script:mFile }
+        $before = MarksOf $script:mFile
+        # A read-only file of the sandbox itself is no reason to stop.
+        Set-Content -LiteralPath "$($script:mBox)/src/own.ps1" -Value 'own'
+        [System.IO.File]::SetAttributes("$($script:mBox)/src/own.ps1", $script:readOnly)
+        Remove-PSMutationSandbox -SandboxRoot $script:mBox
+        Test-Path -LiteralPath $script:mBox | Should-BeFalse
+        MarksOf $script:mFile | Should-Be $before
+        Get-Content -LiteralPath $script:mFile | Should-Be 'mine'
+    }
+
+    It 'goes through no link to a folder, whether in the sandbox or in place of it' {
+        $kind = $IsWindows ? 'Junction' : 'SymbolicLink'
+        New-Item -ItemType HardLink -Path (Join-Path $script:mine 'second.ps1') -Target $script:mFile | Out-Null
+        [System.IO.File]::SetAttributes($script:mFile, $script:readOnly)
+        $before = MarksOf $script:mFile
+        New-Item -ItemType $kind -Path "$($script:mBox)/src/linked" -Target $script:mine | Out-Null
+        Remove-PSMutationSandbox -SandboxRoot $script:mBox
+        New-Item -ItemType $kind -Path $script:mBox -Target $script:mine | Out-Null
+        Remove-PSMutationSandbox -SandboxRoot $script:mBox
+        Test-Path -LiteralPath $script:mBox | Should-BeFalse
+        (Get-ChildItem -LiteralPath $script:mine -Name | Sort-Object) -join ' ' | Should-Be 'a.ps1 second.ps1'
+        MarksOf $script:mFile | Should-Be $before
+    }
+
+    It 'asks only about a file that can be a link with something to lose' {
+        # On Windows the question opens the file, which for a large project takes seconds.
+        foreach ($f in 'plain.ps1', 'marked.ps1') { Set-Content -LiteralPath "$($script:mBox)/src/$f" -Value 'x' }
+        [System.IO.File]::SetAttributes("$($script:mBox)/src/marked.ps1", $script:readOnly)
+        Mock Remove-PSMutationLink { }
+        Remove-PSMutationFolder -Path $script:mBox
+        Should-Invoke Remove-PSMutationLink -Exactly 2
+        Should-Invoke Remove-PSMutationLink -Exactly 1 -ParameterFilter { $Path -eq $script:mBox }
+        Should-Invoke Remove-PSMutationLink -Exactly 1 -ParameterFilter { $Path -like '*marked.ps1' }
+    }
+
+    It 'leaves the folder when a link in it cannot be removed' {
+        # Going on would clear the mark after all.
+        New-Item -ItemType HardLink -Path $script:mName -Target $script:mFile | Out-Null
+        [System.IO.File]::SetAttributes($script:mFile, $script:readOnly)
+        Mock Remove-PSMutationLink { if ($Path -like '*.ps1') { throw 'in use' } }
+        $said = Remove-PSMutationFolder -Path $script:mBox -Verbose 4>&1
+        "$said" | Should-Be "$($script:mBox) stays, because a link in it could not be removed: in use"
+        Test-Path -LiteralPath $script:mName | Should-BeTrue
+        [System.IO.File]::GetAttributes($script:mFile).HasFlag($script:readOnly) | Should-BeTrue
+    }
+
+    It 'deletes one name of a read-only file, and the file stays read-only' {
+        New-Item -ItemType HardLink -Path $script:mName -Target $script:mFile | Out-Null
+        [System.IO.File]::SetAttributes($script:mFile, $script:readOnly)
+        $before = MarksOf $script:mFile
+        Remove-PSMutationReadOnlyHardLink -Path $script:mName
+        Test-Path -LiteralPath $script:mName | Should-BeFalse
+        Get-Content -LiteralPath $script:mFile | Should-Be 'mine'
+        MarksOf $script:mFile | Should-Be $before
+    }
+
+    It 'takes that way for a read-only hard link only, and only where a plain delete is refused' {
+        Mock Remove-PSMutationReadOnlyHardLink { }
+        New-Item -ItemType HardLink -Path $script:mName -Target $script:mFile | Out-Null
+        [System.IO.File]::SetAttributes($script:mFile, $script:readOnly)
+        Remove-PSMutationLink -Path $script:mName -KeepsReadOnly $true
+        Should-Invoke Remove-PSMutationReadOnlyHardLink -Exactly 1 -ParameterFilter { $Path -eq $script:mName }
+        [System.IO.File]::SetAttributes($script:mFile, [System.IO.FileAttributes]::Normal)
+        Remove-PSMutationLink -Path $script:mName -KeepsReadOnly $true
+        Test-Path -LiteralPath $script:mName | Should-BeFalse
+        if (-not $IsWindows) {
+            # Opened to be deleted, a symbolic link would take the file it leads to with it.
+            [System.IO.File]::SetAttributes($script:mFile, $script:readOnly)
+            New-Item -ItemType SymbolicLink -Path $script:mName -Target $script:mFile | Out-Null
+            $link = Get-Item -LiteralPath $script:mName
+            $link | Add-Member -NotePropertyName IsReadOnly -NotePropertyValue $true -Force
+            Mock Get-Item { $link }
+            Remove-PSMutationLink -Path $script:mName -KeepsReadOnly $true
+            Test-Path -LiteralPath $script:mFile | Should-BeTrue
+        }
+        Should-Invoke Remove-PSMutationReadOnlyHardLink -Exactly 1
     }
 }
 

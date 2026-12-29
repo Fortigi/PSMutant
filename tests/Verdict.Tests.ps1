@@ -41,6 +41,18 @@ Describe 'Get-PSMutationVerdict' {
         (Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Failed'; Ran = 0; Killers = @() })).Status | Should-Be 'Killed'
     }
 
+    It 'takes a failure under another Pester for no verdict, and a pass there for a survivor' {
+        $run = [pscustomobject]@{ Result = 'Failed'; Ran = 1; Killers = @('t'); FailedFile = @('tests/a.Tests.ps1'); PesterReplaced = $true }
+        $v = Get-PSMutationVerdict -Run $run
+        $v.Status | Should-Be 'RuntimeError'
+        @($v.Killers).Count | Should-Be 0
+        $run.Result = 'Passed'
+        (Get-PSMutationVerdict -Run $run).Status | Should-Be 'Survived'
+        $run.Result = 'Failed'
+        $run.PesterReplaced = $false
+        (Get-PSMutationVerdict -Run $run).Status | Should-Be 'Killed'
+    }
+
     It 'reports TimedOut apart from Killed, because a hang is not evidence' {
         # The bounded runner has always distinguished this; the verdict was discarded one
         # line later, so a suite that was merely too slow scored kills it never earned.

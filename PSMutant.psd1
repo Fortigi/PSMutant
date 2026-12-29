@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PSMutant.psm1'
-    ModuleVersion     = '0.11.0'
+    ModuleVersion     = '0.11.1'
     GUID              = '9c19f399-e58d-4087-829a-22e5a7ec3282'
     Author            = 'Fortigi'
     CompanyName       = 'Fortigi'
@@ -40,36 +40,17 @@
             Tags         = @('mutation-testing', 'testing', 'pester', 'ast', 'quality', 'test-quality', 'coverage')
             LicenseUri   = 'https://github.com/Fortigi/PSMutant/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
-            ReleaseNotes = 'PSMutant 0.11.0
+            ReleaseNotes = 'PSMutant 0.11.1
 
-- killersFirst is gone, and a config that still has it stops with an error.
-- A report made with killersFirst on is never merged into or resumed.
-- A mutant that runs out of time once no longer counts as killed.
-- Any other kill that names no failed test now needs a second run too.
-- What the tests of a cut-off mutant leave behind no longer counts for another mutant.
-- What a failed test did not clean up no longer counts for another mutant.
-- PSMutant no longer writes through a link that a test leaves in the sandbox.
-- A mutant that removes the loaded modules no longer damages the ones after it.
-- -Incremental no longer misses a file because of a variable inside PSMutant.
-- A report with a kill that ran only once and names no failed test is never reused.
-- The check before the first mutant explains a hang or a crash better.
-- -ChangedFile now finds a changed file that is reached through a link.
-- A Windows path in quotes is read as a path.
-- A changed name that is no file on disk is now listed in the output.
-- A changed PowerShell file on another drive than the project stops the run.
-- A project in a folder with [ ] in its path can be run.
-- A merged report says when it was merged, in mergedAt.
-- A declaration in equivalents may write its file as ./src/a.ps1 or src\a.ps1.
-- A declaration no longer matches a mutant that differs only in upper and lower case.
-- An accepted survivor that the run left out is no longer called fixed.
-- A red baseline also names the test files that did not load.
-- A temp folder with a wildcard character in its path is refused with a message that names it.
-- A folder in tests works when the source holds a class or an enum.
-- -MergeIntoBaseline works when -RecheckFrom is a file name without a folder.
-- The survivor baseline holds two mutants that differ only in upper and lower case.
-- A survivor baseline file without a survivors list stops the run.
+- A run no longer deletes the files of another run after the system clock was set back.
+- Removing the sandbox no longer changes a file of yours that a test linked to.
+- A project with read-only source files can be mutated on Windows.
+- A test that fails under another Pester than yours is no longer a kill.
+- Folders that a run could not remove from the temp folder go at the next run in the same session.
+- A hidden test file named in tests gives a message that says what to do.
+- The messages about a damaged survivor baseline fit in more cases.
 
-Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.0'
+Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.1'
         }
     }
 }

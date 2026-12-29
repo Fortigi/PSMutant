@@ -2702,3 +2702,35 @@ Describe 'a' { It 'counts' {
         finally { Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore }
     }
 }
+
+Describe 'a mutant that removes the Pester its tests run under' {
+    It 'gets no verdict when another installed version takes its place' {
+        # In a process of its own, because the other version has to be found before the real one, by a
+        # variable of the whole process. The mutant of $false removes every module; no test notices.
+        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-swap-$([System.Guid]::NewGuid().ToString('N'))"
+        try {
+            foreach ($d in 'src', 'tests', 'modules/Pester/99.0.0') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+            'function Should { throw "the other Pester" }; function Invoke-Pester { }' | Set-Content -LiteralPath "$proj/modules/Pester/99.0.0/Pester.psm1"
+            New-ModuleManifest -Path "$proj/modules/Pester/99.0.0/Pester.psd1" -RootModule 'Pester.psm1' -ModuleVersion '99.0.0' -FunctionsToExport 'Should', 'Invoke-Pester'
+            'function Get-A { if ($false) { Get-Module | Remove-Module -Force }; return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
+            @'
+BeforeAll { . "$PSScriptRoot/../src/a.ps1" }
+Describe 'a' { It 'runs' { $null = Get-A; 1 | Should -Be 1 } }
+'@ | Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            @{ mutate = @('src/a.ps1'); operators = @('BooleanLiteral', 'BinaryOperator'); reportPath = 'r.json'; tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            @'
+param($Pester, $Module, $Root)
+Import-Module $Pester
+$env:PSModulePath = "$Root/modules$([System.IO.Path]::PathSeparator)$env:PSModulePath"
+Import-Module $Module
+$r = Invoke-PSMutation -ConfigFile "$Root/c.json" -SourceRoot $Root -Quiet
+"$($r.Killed) killed, $($r.Survived) survived, $((Get-Content "$Root/r.json" -Raw | ConvertFrom-Json).runtimeErrors) without a verdict"
+'@ | Set-Content -LiteralPath "$proj/run.ps1"
+            $pester = (Get-Module Pester | Sort-Object Version -Descending | Select-Object -First 1).ModuleBase
+            $said = & (Join-Path $PSHOME 'pwsh') -NoProfile -NonInteractive -File "$proj/run.ps1" (Join-Path $pester 'Pester.psd1') $module $proj 2>&1
+            "$said" | Should-Be '0 killed, 1 survived, 1 without a verdict'
+        }
+        finally { Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore }
+    }
+}

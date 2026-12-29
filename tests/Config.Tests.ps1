@@ -1026,6 +1026,21 @@ Describe 'a config path answers for itself before anything uses it' {
         $why | Should-MatchString 'sandboxSubtrees'
     }
 
+    It 'names a hidden test file that is named itself, and nothing that is visible, a folder or gone' {
+        $box = Join-Path $script:tempRoot "psmut-hidden-$([guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path "$box/tests/.dir" -Force | Out-Null
+        foreach ($f in 'a.Tests.ps1', '.b.Tests.ps1') { Set-Content -LiteralPath "$box/tests/$f" -Value 'x' }
+        try {
+            # A name with a dot is hidden by itself on Linux only.
+            foreach ($f in '.b.Tests.ps1', '.dir') { [System.IO.File]::SetAttributes("$box/tests/$f", [System.IO.FileAttributes]::Hidden) }
+            $all = [string[]]@(foreach ($f in 'a.Tests.ps1', '.b.Tests.ps1', '.dir', 'gone.Tests.ps1') { [System.IO.Path]::Combine($box, 'tests', $f) })
+            { Assert-PSMutationVisibleTest -Tests $all -SandboxRoot $box } |
+                Should-Throw -ExceptionMessage "'tests' names hidden test files: tests/.b.Tests.ps1. Pester does not open a hidden file by its own path. Name the folder it is in instead, or make the file visible."
+            Should-BeNull -Actual (Assert-PSMutationVisibleTest -Tests @($all[0], $all[2]) -SandboxRoot $box)
+        }
+        finally { Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It 'says nothing when every path is present' {
         Should-BeNull -Actual (Get-PSMutationMissingSandboxPath -Paths @($PSCommandPath) -Subtrees @('src'))
     }

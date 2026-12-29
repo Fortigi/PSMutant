@@ -1976,12 +1976,41 @@ Describe 'Invoke-PSMutationSurvivorBaseline' {
     ) {
         [System.IO.File]::WriteAllText($script:bPath, $Text)
         { Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Quiet } |
-            Should-Throw -ExceptionMessage ("The survivor baseline '$([WildcardPattern]::Escape($script:bPath))' has no list named 'survivors', in lower case, so it does not say " +
+            Should-Throw -ExceptionMessage ("The survivor baseline '$([WildcardPattern]::Escape($script:bPath))' has no object named 'survivors', in lower case, so it does not say " +
                 'which mutants are accepted. Write the file again with -UpdateBaseline, or correct it by hand: { "schemaVersion": 1, "survivors": {} } accepts none.')
         # What the message advises has to work on this very file.
         $null = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Update -Quiet
         $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Quiet
         @($f).Count | Should-Be 0
+    }
+
+    It 'refuses an entry without a name, and says to delete it' {
+        '{ "survivors": { "": "" } }' | Set-Content -LiteralPath $script:bPath -Encoding utf8
+        { Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Quiet } |
+            Should-Throw -ExceptionMessage "The survivor baseline '$([WildcardPattern]::Escape($script:bPath))' has an entry without a name, which accepts no mutant. Delete that entry."
+    }
+
+    It 'reads an entry named Keys as an entry' {
+        # .Keys of a dictionary that has such an entry gives its value, so every other entry is missed.
+        $accepted = [ordered]@{}
+        $null = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Update -Quiet
+        $document = Get-Content -LiteralPath $script:bPath -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($e in $document.survivors.GetEnumerator()) { $accepted[$e.Key] = $e.Value }
+        $accepted['Keys'] = ''
+        @{ schemaVersion = 1; survivors = $accepted } | ConvertTo-Json | Set-Content -LiteralPath $script:bPath -Encoding utf8
+        $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Quiet
+        $f | Should-BeCollection @('Keys is accepted in the baseline but Keys is no longer in mutate. Dropping a file hides its survivors rather than fixing them.')
+    }
+
+    It 'records a run without survivors as a list that the next run accepts' {
+        $killed = @($script:oneSurvivor | ForEach-Object { $k = $_.PSObject.Copy(); $k.Status = 'Killed'; $k })
+        $null = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $killed -MutateFiles @('src/a.ps1') -Update -Quiet
+        Get-Content -LiteralPath $script:bPath -Raw | Should-MatchString '"survivors":\s*\{\s*\}'
+        $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $killed -MutateFiles @('src/a.ps1') -Quiet
+        @($f).Count | Should-Be 0
+        # And it accepts nothing else.
+        $f = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results $script:oneSurvivor -MutateFiles @('src/a.ps1') -Quiet
+        @($f).Count | Should-Be 1
     }
 
     It 'prints each fault UNSILENCED, even under -Quiet' {

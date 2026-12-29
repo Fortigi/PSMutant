@@ -573,7 +573,9 @@ above it.
    A mutant whose covering tests "passed" without running a single test is a `RuntimeError`, not
    a survivor: it ended their discovery -- an `exit` reached while a test file was loading, say in
    a function a `BeforeDiscovery` calls for its cases -- so nothing was asked about it. It is left
-   out of the score and counted as `runtimeErrors`, and the summary line says how many.
+   out of the score and counted as `runtimeErrors`, and the summary line says how many. So is a mutant
+   that removes the loaded modules when another installed version of Pester then takes the place of
+   yours: a test that fails there says nothing about the mutant.
 
    A mutant whose covering run failed with no test failing is `Killed` with an empty `KilledBy`:
    an `AfterAll` failed, a test file did not load, or Pester's own teardown of the file failed. Its row then carries
