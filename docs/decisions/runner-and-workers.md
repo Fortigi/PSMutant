@@ -475,6 +475,10 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     fails with "The property 'Reason' cannot be found on this object". Seen with 6.2.0 in use and 6.3.0
     installed: 8 survivors counted as killed. The child compares where `Invoke-Pester` comes from before and
     after.
+  - **And a failure in that same run is no kill** (#412), also when it names a test: `RuntimeError`, out of the
+    score. Shown with 5.7.1 in use beside a newer one: every `Should` after the removal failed, `1 | Should
+    -Be 1` too. A second run gives the same. Loading the right Pester again while the old one is removed
+    was tried, and did not help. A run that passes there stays a survivor.
 
 - **Every mutant starts from the same files and variables** (#408). A test that fails skips its own last lines,
   so an ordinary `Remove-Item` there never runs. One rightly killed mutant then made every later mutant in
@@ -508,6 +512,10 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **A killed run that is the first to load a module still leaves its variables.** Replacing the worker then
     was considered. A new worker has loaded nothing, so in a project whose module sets a variable the next
     killed mutant would replace it again, and the run would take a new process for nearly every mutant.
+    Two other ways were weighed in #418. Loading the module in a clean process shows what it sets, but not
+    what it sets with the arguments the tests give it, or on its first call; taking that away makes wrong
+    kills of its own. Loading it beforehand in every new worker has the same trouble with arguments. It
+    needs a module that the green check did not load yet, so a mutant that loads one or a renewed worker.
   - **What is left** is everything else: files outside the sandbox, ports, global functions, static properties,
     what a test changes INSIDE a global hashtable or list, and what the first run that loads a module leaves
     in variables.

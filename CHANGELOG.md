@@ -2,6 +2,32 @@
 
 ### For consumers
 
+**A run no longer deletes the files of another run after the system clock was set back.** Every run first cleans up
+what runs that were killed left behind. When the clock had been set back by more than two seconds, or summer
+time ended, it could take a run that was still going for one of those, and that run then stopped with
+"Could not find a part of the path". What a killed run left can now stay a little longer. An older PSMutant that
+runs beside this one on the same machine still does it, so use the same version for both.
+
+**Removing the sandbox no longer changes a file of yours that a test linked to.** When a test put a link to one
+of your files in the sandbox, hard or symbolic, that file lost its read-only mark, and on Windows a file
+behind a hard link its hidden and system marks too. The content was never changed.
+
+**A project with read-only source files can be mutated on Windows.** The run stopped with "Access to the path is
+denied". Only the copies in the sandbox are made writable.
+
+**A test that fails under another Pester than yours is no longer a kill.** A mutant that removes all loaded modules
+takes Pester too. With several versions installed, PowerShell then loads the newest, and tests fail there
+whatever they check. Such a mutant now counts under `runtimeErrors`, outside the score.
+
+**Folders that a run could not remove from the temp folder go at the next run in the same session.** On Windows a
+test that was cut off can keep a file open, and the folder stayed until PowerShell was closed.
+
+**A hidden test file named in `tests` gives a message that says what to do.** Pester does not open such a file by
+its own path, and the run stopped with "Could not find item".
+
+**The messages about a damaged survivor baseline fit in more cases.** One without a usable `survivors` object, or
+with an entry without a name, now says so, and an entry named `Keys` no longer hides the others.
+
 **On PowerShell 7.0 and 7.1 a run no longer stops when the console has no width.** That is the case in many
 containers and CI jobs on Linux. Every run stopped there with "Length cannot be less than zero", because
 those versions cannot draw a progress bar on such a console.

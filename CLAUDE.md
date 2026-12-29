@@ -173,6 +173,9 @@ Every temp file goes in the sandbox or deletes itself: the sweep only finds know
   able to predict it. An existing path is refused, never cleared. After creation it must be a plain directory.
   The sweep skips links and sandboxes of a running process, and still accepts the old name form. Nothing is
   removed whose name is not that of a sandbox.
+- Delete a sandbox only through `Remove-PSMutationFolder`: links first and one by one, because `Remove-Item -Force`
+  clears the marks of the user's own file behind one. File times never prove an owner gone within a day: a clock
+  can be set back.
 - Every config path goes through the mapper, which checks that the **result** is inside the sandbox.
 - Convert sandbox paths to repository paths at one point, before they reach a report. Compare paths
   only in the same form.

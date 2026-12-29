@@ -123,6 +123,9 @@ function New-PSMutationSandbox {
         $Subtrees |
             Where-Object { Test-Path -LiteralPath (Join-Path $RepoRoot $_) } |
             ForEach-Object { Copy-Item -LiteralPath (Join-Path $RepoRoot $_) (Join-Path $root $_) -Recurse -Force }
+        # A copy keeps the read-only mark of its original, and a mutant cannot be written to such a file.
+        # Never the hidden mark: Pester does not run a hidden test file by its own path.
+        foreach ($f in Get-ChildItem -LiteralPath $root -Recurse -File -ReadOnly -Force) { $f.IsReadOnly = $false }
     }
     return $root
 }
@@ -387,6 +390,88 @@ function ConvertFrom-PSMutationSandboxPath {
     return $rel.Replace([System.IO.Path]::DirectorySeparatorChar, '/')
 }
 
+function Remove-PSMutationLink {
+    <#
+    .SYNOPSIS
+        Remove what is at -Path when it is a link, hard or symbolic or a junction. Leave anything else.
+    .DESCRIPTION
+        A test can leave one in place of a file or folder of the sandbox. A hard link to the original in
+        the repository has the same length and time, so nothing else sees it, and a write to it puts the
+        mutant in the user's own source.
+
+        What the link leads to keeps its content and its attributes.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Removes only a link in the throwaway sandbox; what it leads to stays.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Path,
+        # Whether this system refuses to delete a read-only file. A parameter, so a test can ask for both.
+        [bool]$KeepsReadOnly = $IsWindows
+    )
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Ignore
+    if (-not $item.LinkType) { return }
+    # A hard link only: a symbolic one would be opened there, and what it leads to deleted.
+    if ($KeepsReadOnly -and $item.IsReadOnly -and $item.LinkType -eq 'HardLink') { Remove-PSMutationReadOnlyHardLink -Path $Path }
+    # The link itself, of a file or a folder; this does not follow it.
+    else { $item.Delete() }
+}
+
+function Remove-PSMutationReadOnlyHardLink {
+    # Remove one name of a read-only file that has more, and leave the file read-only.
+    #
+    # Windows deletes no read-only file, and the mark belongs to the file and so to all of its names. The
+    # other names cannot be asked for, so the mark goes back through this one: the file is opened to be
+    # deleted when it is closed, which is refused while it is read-only, and marked again before that.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Removes only a link in the throwaway sandbox; the file it leads to stays.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    $was = [System.IO.File]::GetAttributes($Path)
+    [System.IO.File]::SetAttributes($Path, [System.IO.FileAttributes]::Normal)
+    try {
+        $open = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]'ReadWrite, Delete', [System.Environment]::SystemPageSize, [System.IO.FileOptions]::DeleteOnClose)
+    }
+    finally { [System.IO.File]::SetAttributes($Path, $was) }
+    $open.Dispose()
+}
+
+function Remove-PSMutationFolder {
+    # Delete a folder or file of this module in temp as far as that goes, and nothing a link in it leads to.
+    #
+    # The links go first and one by one. Remove-Item -Force clears the read-only, hidden and system marks of
+    # what it deletes, and those of a link are the marks of the user's own file, on Linux too. When a link
+    # cannot be removed the folder stays: a leftover is harmless.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Called only inside the ShouldProcess of its callers.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    try {
+        # Itself first, or the listing below is of what it leads to.
+        Remove-PSMutationLink -Path $Path
+        $marked = [System.IO.FileAttributes]'ReparsePoint, ReadOnly, Hidden, System'
+        foreach ($e in @(Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Ignore)) {
+            # Asked of these only, because it takes longer. The marks come from the file itself: a listing on
+            # Windows can show the ones it had before they were changed through another name.
+            if ([System.IO.File]::GetAttributes($e.FullName) -band $marked) { Remove-PSMutationLink -Path $e.FullName }
+        }
+    }
+    catch {
+        Write-Verbose "$Path stays, because a link in it could not be removed: $($_.Exception.Message)"
+        return
+    }
+    Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# The sandboxes this process is done with, for its next run to remove what is still there. On Windows a test
+# that was cut off can hold a file open for longer than its run. The sweep cannot find them: this process is
+# alive, and only this list tells them from the sandbox of a run beside this one.
+$script:PSMutationDoneSandbox = [System.Collections.Generic.HashSet[string]]::new()
+
 function Remove-PSMutationSandbox {
     # Delete a sandbox. Best-effort -- a leftover temp dir is harmless, never tracked.
     #
@@ -398,7 +483,8 @@ function Remove-PSMutationSandbox {
         throw "Refusing to remove $SandboxRoot`: its name is not that of a mutation sandbox."
     }
     if ($PSCmdlet.ShouldProcess($SandboxRoot, 'Remove mutation sandbox')) {
-        if (Test-Path -LiteralPath $SandboxRoot) { Remove-Item -LiteralPath $SandboxRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $SandboxRoot) { Remove-PSMutationFolder -Path $SandboxRoot }
+        [void]$script:PSMutationDoneSandbox.Add($SandboxRoot)
     }
 }
 
@@ -468,18 +554,17 @@ function Test-PSMutationSandboxAbandoned {
     # owner's freshly written file can carry a stamp from before its owner existed. Tunneling
     # leaves the write time alone, and an owner always writes after it starts.
     #
-    # And a slack, because the two clocks are not the same clock. A file stamp is the system time
-    # as of the last timer tick, a process start time is precise, so a file written within the
-    # first tick of its owner's life reads as OLDER than that owner -- and the live run's file is
-    # swept. Real recycling
-    # leaves a gap of far more than the slack, so the only cost is that a leftover written in the
-    # last moments before its id was reused waits for a later sweep.
+    # And a slack of a day, because a live owner can read as started AFTER its own file. The system clock
+    # can be set back while it runs, both times are local and jump back an hour when summer time ends,
+    # and a file stamp is coarser than a start time. Taking such an owner for another process deletes
+    # the files of a run that is still going. The other mistake costs disk space only: a leftover
+    # whose id was in use again within the day stays for as long as that process lives.
     return (Get-PSMutationProcessStart -Process $proc) -gt $Directory.LastWriteTime.Add($script:PSMutationClockSlack)
 }
 
-# How far a process start may follow a file's write time and still be taken for its owner. Two
-# seconds is several orders above a timer tick and several below any real reuse of an id.
-$script:PSMutationClockSlack = [timespan]::FromSeconds(2)
+# How far a process start may follow a file's write time and still be taken for its owner. More than any
+# correction of a clock that is roughly right, a wrong time zone included.
+$script:PSMutationClockSlack = [timespan]::FromDays(1)
 
 function Get-PSMutationProcessStart {
     # StartTime is not readable for every process -- protected/system ones fail. That
@@ -513,7 +598,7 @@ function Remove-PSMutationStaleItem {
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path)
-    try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue }
+    try { Remove-PSMutationFolder -Path $Path }
     catch { if (Test-Path -LiteralPath $Path) { throw } }
 }
 
@@ -523,6 +608,10 @@ function Clear-PSMutationStaleSandbox {
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
     param()
     if ($PSCmdlet.ShouldProcess('temp', 'Clear stale mutation sandboxes')) {
+        # Only those still there, and the list emptied first, because the removal puts each back in it.
+        $left = [string[]]@($script:PSMutationDoneSandbox | Where-Object { Test-Path -LiteralPath $_ })
+        $script:PSMutationDoneSandbox.Clear()
+        foreach ($d in $left) { Remove-PSMutationSandbox -SandboxRoot $d }
         # Directories AND files. The coverage XML older versions left in temp is a file, and a
         # sweep restricted to directories is what let 67 of them pile up on the machine this was
         # found on. Both shapes are named after the process that made them, so one ownership test
