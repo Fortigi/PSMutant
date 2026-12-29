@@ -2174,6 +2174,30 @@ Describe 'Get-PSMutationRealPath' {
     }
 }
 
+Describe 'Get-PSMutationLinkTarget' {
+    It 'gives an empty text for <Name>, without asking for an item' -ForEach @(
+        # Asking for an item that is not there is an error, and a deleted file is ordinary in a diff.
+        @{ Name = 'a path that is not there'; Leaf = 'gone' }
+        # A long diff asks this about every file and folder in it, and an item costs more than its attributes.
+        @{ Name = 'a file that is no link'; Leaf = 'plain' }
+    ) {
+        '1' | Set-Content -LiteralPath (Join-Path $TestDrive 'plain')
+        Mock Get-Item { throw 'asked for an item' }
+        Get-PSMutationLinkTarget -Path (Join-Path $TestDrive $Leaf) | Should-Be ''
+    }
+}
+
+Describe 'Test-PSMutationChangedFile' {
+    It 'is true for a file under any of the directories, and false for a folder or a missing name' {
+        $folder = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'cf/sub') -Force
+        '1' | Set-Content -LiteralPath (Join-Path $folder 'a.ps1')
+        $base = @((Join-Path $TestDrive 'cf'), $folder.FullName)
+        Test-PSMutationChangedFile -Name 'a.ps1' -Base $base | Should-BeTrue
+        Test-PSMutationChangedFile -Name 'sub' -Base $base | Should-BeFalse
+        Test-PSMutationChangedFile -Name 'b.ps1' -Base $base | Should-BeFalse
+    }
+}
+
 Describe 'Resolve-PSMutationChangedName' {
     BeforeAll {
         $script:cnBase = Join-Path $TestDrive 'cn'
