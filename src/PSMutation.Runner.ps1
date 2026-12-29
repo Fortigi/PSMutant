@@ -196,11 +196,22 @@ function Complete-PSMutantEvaluation {
         # whole file anyway, so this write is redundant between two mutants of the SAME file in
         # the SAME worker -- but it is what makes the pair self-contained: a mutant that throws,
         # or a run killed here, leaves the sandbox as it found it.
-        Invoke-PSMutationSandboxWrite -Path $Job.Candidate.File -Content $Job.OriginalContent
+        Undo-PSMutationSandboxWrite -Path $Job.Candidate.File -Content $Job.OriginalContent
         # The covering tests too, when they were marked for this mutant (#270). A foreach STATEMENT,
         # so a job with none -- the ordinary case -- iterates zero times rather than once on $null.
-        foreach ($o in $Job.TestOriginals) { Invoke-PSMutationSandboxWrite -Path $o.Path -Content $o.Bytes }
+        foreach ($o in $Job.TestOriginals) { Undo-PSMutationSandboxWrite -Path $o.Path -Content $o.Bytes }
     }
+}
+
+function Undo-PSMutationSandboxWrite {
+    # Put one file back after its mutant ran. Not through a link that a test left there: that writes to a
+    # file outside the sandbox. The next mutant then gets a new copy, because this one differs.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Writes only inside the throwaway sandbox; tracked source is never touched.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [AllowEmptyString()] [AllowEmptyCollection()] $Content)
+    if (-not (Test-PSMutationBehindLink -Path $Path)) { Invoke-PSMutationSandboxWrite -Path $Path -Content $Content }
 }
 
 # How many times a write of a sandbox file is tried while another process holds the file, and how

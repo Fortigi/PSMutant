@@ -205,6 +205,8 @@ function Get-PSMutationFolderState {
     .DESCRIPTION
         Two listings are compared for every mutant, so this reads no file. A copy keeps the time of the
         original, so a file that nothing touched is equal in every copy.
+
+        A link is listed as one, and what is behind it is not listed at all.
     .OUTPUTS
         [Dictionary[string, string]] with case-sensitive keys.
     #>
@@ -212,12 +214,21 @@ function Get-PSMutationFolderState {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Root)
     $dir = [System.IO.DirectoryInfo]::new([System.IO.Path]::TrimEndingDirectorySeparator($Root))
+    if ($dir.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { throw "$Root is not there, or a link stands in for it." }
     $skip = $dir.FullName.Length + 1
     $state = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
-    foreach ($e in $dir.EnumerateFileSystemInfos('*', [System.IO.SearchOption]::AllDirectories)) {
-        # A link is neither: it never equals the file or folder it stands in for.
-        $state[$e.FullName.Substring($skip)] = $e.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint) ? 'link' :
-            $e -is [System.IO.DirectoryInfo] ? 'folder' : "$($e.Length)|$($e.LastWriteTimeUtc.Ticks)"
+    # One folder at a time, because a listing of everything below goes into a link too, and what is behind
+    # one is somebody else's: it would be taken for a file of the sandbox, and removed.
+    $todo = [System.Collections.Generic.Queue[object]]::new()
+    $todo.Enqueue($dir)
+    while ($todo.Count -gt 0) {
+        foreach ($e in $todo.Dequeue().EnumerateFileSystemInfos()) {
+            # A link is neither: it never equals the file or folder it stands in for.
+            $kind = $e.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint) ? 'link' :
+                $e -is [System.IO.DirectoryInfo] ? 'folder' : "$($e.Length)|$($e.LastWriteTimeUtc.Ticks)"
+            $state[$e.FullName.Substring($skip)] = $kind
+            if ($kind -eq 'folder') { $todo.Enqueue($e) }
+        }
     }
     return $state
 }
@@ -227,10 +238,12 @@ function Get-PSMutationFolderChange {
     .SYNOPSIS
         What to remove from a folder, and what to copy into it, to make it as it was. Pure.
     .DESCRIPTION
-        Remove holds only the TOP of what is new: a file below a new folder, or below a new link to
-        one, goes with it. Naming it would remove, through the link, a file that is somebody else's.
+        Remove holds only the TOP of what is new: a file below a new folder goes with it.
+
+        Whole is $false when a folder is gone or something else stands in for it, such as a link. Nothing
+        may then be removed or copied: a path below that folder can lead out of the sandbox.
     .OUTPUTS
-        [pscustomobject] with Remove and Copy.
+        [pscustomobject] with Remove, Copy and Whole.
     #>
     [OutputType([pscustomobject])]
     [CmdletBinding()]
@@ -242,6 +255,7 @@ function Get-PSMutationFolderChange {
     $differs = @(foreach ($p in $Was.Keys) { if ($Was[$p] -ne $Now[$p]) { $p } })
     return [pscustomobject]@{
         Remove = [string[]]@($remove); Copy = [string[]]$differs
+        Whole = @($differs | Where-Object { $Was[$_] -in 'folder', 'link' }).Count -eq 0
     }
 }
 
@@ -259,13 +273,13 @@ function Restore-PSMutationSandbox {
     param([Parameter(Mandatory)] [string]$SandboxRoot, [Parameter(Mandatory)] $Spare)
     try {
         $change = Get-PSMutationFolderChange -Was $Spare.State -Now (Get-PSMutationFolderState -Root $SandboxRoot)
+        if (-not $change.Whole) { return $false }
         # Removed before it is copied, also when it is there: writing to a link writes through it.
         foreach ($p in $change.Remove + $change.Copy) {
             $full = Join-Path $SandboxRoot $p
             # Neither follows a link, so what a link points at stays.
             if ([System.IO.Directory]::Exists($full)) { [System.IO.Directory]::Delete($full, $true) } else { [System.IO.File]::Delete($full) }
         }
-        # A folder that is gone, or that something took the place of, is no file, so this throws.
         foreach ($p in $change.Copy) { [System.IO.File]::Copy((Join-Path $Spare.Root $p), (Join-Path $SandboxRoot $p)) }
         return $true
     }
@@ -273,6 +287,28 @@ function Restore-PSMutationSandbox {
         Write-Verbose "The sandbox $SandboxRoot could not be put back: $($_.Exception.Message)"
         return $false
     }
+}
+
+function Test-PSMutationBehindLink {
+    <#
+    .SYNOPSIS
+        Whether a path in a sandbox leads through a link, so that a write to it can land elsewhere.
+    .DESCRIPTION
+        A test can put a link where a file or folder of the sandbox was, and fail before it puts that
+        back. A hard link counts too: a write to it changes the other file.
+
+        Asked from the path up to the sandbox itself, because a link above that, such as the temp folder
+        of macOS, is there before any test runs. $false for a path that is in no sandbox.
+    #>
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    $linked = $false
+    for ($p = $Path; $p; $p = Split-Path $p -Parent) {
+        if ((Get-Item -LiteralPath $p -Force -ErrorAction Ignore).LinkType) { $linked = $true }
+        if ($null -ne (Get-PSMutationSandboxOwnerId -Name (Split-Path $p -Leaf))) { return $linked }
+    }
+    return $false
 }
 
 function Get-PSMutationWorkerPath {

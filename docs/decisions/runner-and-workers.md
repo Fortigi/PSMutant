@@ -484,13 +484,17 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **Put back, not replaced.** 49 mutants on 3 workers took 22.9 and 35.8 s without this, 22.1 and 34.7 s with
     it, and 71 s with a new process and copy for every mutant. Running each suite unmutated again after a
     batch of mutants would see more, but costs a project with many suites far more than that.
-  - **Two listings are compared, no file is read**: 0.4 ms for 61 files, 20 ms for 5000. A copy keeps the time of
+  - **Two listings are compared, no file is read**: 1 ms for 61 files, 37 ms for 5000. A copy keeps the time of
     the last change, so length and time are enough to see that a file was touched.
   - **After survivors too.** The mutated code itself can leave something, with every test passing.
   - **The spare copy holds everything in the primary sandbox**, not only the configured subtrees. A test file
     may need what another one made beside them, and removing that would make each of its mutants a kill.
-  - **Never through a link.** Only the top of what is new is removed, and a file is removed before it is
-    copied, so what a link points at stays as it is.
+  - **Never through a link.** A test can rename a folder, put a link to a real one in its place and fail before
+    it puts that back. An ordinary listing of all folders goes INTO links, and what it finds there looks like
+    something new in the sandbox: a first version deleted a user's files that way. So the listing stops at a
+    link, and a folder that is gone or replaced means a new copy, with nothing removed or copied in the old
+    one. A file is removed before it is copied, because writing to a link writes to what it points at. For
+    the same reason the mutated file is not put back through a link after its run.
   - **Variables are put back by the child, in a `finally`**, so also when a run in this process is cut off. The
     child runs in a scope of its own; in the global scope its own variables would be removed with the rest.
   - **Not after a run that loaded a module.** A module sets its variables once, while it loads. Removed, they do

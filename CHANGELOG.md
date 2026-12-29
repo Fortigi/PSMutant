@@ -32,6 +32,10 @@ stayed, and could fail the tests of every later mutant in that worker, which the
 files in the sandbox and these variables are now put back for every mutant, also after a test that was cut
 off in a run with one worker. A score can go down where a wrong kill disappears.
 
+**PSMutant no longer writes through a link that a test leaves in the sandbox.** When a test replaced the folder
+of a mutated file with a link and failed before it put the folder back, the original text was written to
+a file with that name behind the link.
+
 **A mutant that removes the loaded modules no longer damages the ones after it.** With several versions of
 Pester installed and an older one in use, PowerShell then loaded the newest over it, and every later
 mutant in that worker counted as killed. That worker is now replaced.

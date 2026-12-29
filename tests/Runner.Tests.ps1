@@ -1266,6 +1266,18 @@ $h.Dispose()
     }
 }
 
+Describe 'Undo-PSMutationSandboxWrite' {
+    It 'puts a file back, but not through a link that a test left' {
+        $root = Join-Path $TestDrive "psmut-sandbox-1-$([System.Guid]::NewGuid().ToString('N'))"
+        $outside = Join-Path $TestDrive "outside-$([System.Guid]::NewGuid().ToString('N'))"
+        foreach ($d in "$root/src", $outside) { New-Item -ItemType Directory -Path $d | Out-Null; Set-Content -LiteralPath "$d/a.ps1" -Value 'mine' -NoNewline }
+        New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path "$root/linked" -Target $outside | Out-Null
+        foreach ($d in 'src', 'linked') { Undo-PSMutationSandboxWrite -Path "$root/$d/a.ps1" -Content 'original' }
+        Get-Content -LiteralPath "$root/src/a.ps1" | Should-Be 'original'
+        Get-Content -LiteralPath "$outside/a.ps1" | Should-Be 'mine'
+    }
+}
+
 Describe 'Invoke-PSMutationSandboxWrite' {
     # Each write of a sandbox file waits while another process holds the file open: on Windows the
     # write fails at once with a sharing violation, and a mutant's restore that failed stopped the run.

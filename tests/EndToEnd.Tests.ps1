@@ -2521,3 +2521,45 @@ Describe 'last' { It 'runs' { `$null = Get-Last 9 } }
         $r.Killed | Should-Be 0
     }
 }
+
+Describe 'a test that leaves a link in place of a folder of the sandbox' {
+    # Everything behind the link is the user's own. The mutant makes the test fail before it takes the link
+    # away, and what PSMutant then puts back or removes must stay inside the sandbox.
+    It 'leaves every file behind it alone, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        $base = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-link-$([System.Guid]::NewGuid().ToString('N'))"
+        try {
+            $proj = Join-Path $base 'project'; $mine = Join-Path $base 'mine'
+            foreach ($d in "$proj/src", "$proj/tests/data", "$mine/sub") { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+            foreach ($f in 'own.txt', 'keep.txt', 'a.ps1', 'sub/deep.txt') { Set-Content -LiteralPath (Join-Path $mine $f) -Value 'mine' }
+            'fixture' | Set-Content -LiteralPath "$proj/tests/data/own.txt"
+            'function Get-A { return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
+            'function Get-B { return 2 + 2 }' | Set-Content -LiteralPath "$proj/src/b.ps1"
+            $kind = $IsWindows ? 'Junction' : 'SymbolicLink'
+            @"
+BeforeAll { . "`$PSScriptRoot/../src/a.ps1" }
+Describe 'a' { It 'counts' {
+    foreach (`$d in "`$PSScriptRoot/data", "`$PSScriptRoot/../src") {
+        Rename-Item `$d "`$(Split-Path `$d -Leaf)-old"
+        New-Item -ItemType $kind -Path `$d -Target '$mine' | Out-Null
+    }
+    Get-A | Should -Be 2
+    foreach (`$d in "`$PSScriptRoot/data", "`$PSScriptRoot/../src") {
+        (Get-Item `$d).Delete()
+        Rename-Item "`$d-old" (Split-Path `$d -Leaf)
+    }
+} }
+"@ | Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            'Describe ''b'' { BeforeAll { . "$PSScriptRoot/../src/b.ps1" }; It ''reads its fixture'' { $null = Get-B; Get-Content "$PSScriptRoot/data/own.txt" | Should -Be ''fixture'' } }' |
+                Set-Content -LiteralPath "$proj/tests/b.Tests.ps1"
+            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
+                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            # The second one runs in a whole copy again, so nothing but its own tests decides.
+            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '1 killed, 1 survived'
+            @(Get-ChildItem -LiteralPath $mine -Recurse -File | ForEach-Object Name | Sort-Object) | Should-BeCollection @('a.ps1', 'deep.txt', 'keep.txt', 'own.txt')
+            @(Get-ChildItem -LiteralPath $mine -Recurse -File | ForEach-Object { Get-Content -LiteralPath $_.FullName } | Sort-Object -Unique) | Should-BeCollection @('mine')
+        }
+        finally { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction Ignore }
+    }
+}
