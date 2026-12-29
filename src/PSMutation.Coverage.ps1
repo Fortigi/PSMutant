@@ -248,6 +248,7 @@ function Select-PSMutationCandidate {
     # how much of the code no test runs, and only the rows say where it is.
     $uncovered = [System.Collections.Generic.List[object]]::new()
     $unchanged = [System.Collections.Generic.List[object]]::new()
+    $ignoredCall = [System.Collections.Generic.List[object]]::new()
     $perFile = [System.Collections.Generic.List[object]]::new()
     foreach ($file in $MutateFiles) {
         # Ignored calls are taken out AFTER numbering, like the coverage filter and for the same
@@ -256,7 +257,9 @@ function Select-PSMutationCandidate {
         # number taken out, reported beside them.
         $all = @(Get-PSMutationCandidate -Path $file -Operators $Operators)
         $ignored = Get-PSMutationIgnoredCallRange -Path $file -Command $IgnoreCall
-        $called = @($all | Where-Object { -not (Test-PSMutationInIgnoredCall -Candidate $_ -Ranges $ignored) })
+        # Carried, not only counted: an accepted survivor among them was not killed by anybody.
+        $inside, $called = $all.Where({ Test-PSMutationInIgnoredCall -Candidate $_ -Ranges $ignored }, 'Split')
+        $ignoredCall.AddRange([object[]]@($inside))
         # The unchanged lines the same way, and counted beside Ignored as Unchanged.
         $produced = @($called | Where-Object { Test-PSMutationOnChangedLine -Candidate $_ -ChangedLines $ChangedLines })
         # Carried, not only counted: a declared equivalent among them was not examined, and the
@@ -272,7 +275,7 @@ function Select-PSMutationCandidate {
                 ByOperator = (Get-PSMutationCandidateByOperator -Produced $produced -Kept $kept)
             })
     }
-    return [pscustomobject]@{ Candidates = $out.ToArray(); PerFile = $perFile.ToArray(); Uncovered = $uncovered.ToArray(); Unchanged = $unchanged.ToArray() }
+    return [pscustomobject]@{ Candidates = $out.ToArray(); PerFile = $perFile.ToArray(); Uncovered = $uncovered.ToArray(); Unchanged = $unchanged.ToArray(); IgnoredCall = $ignoredCall.ToArray() }
 }
 
 function Split-PSMutationCandidateByCoverage {

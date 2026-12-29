@@ -152,8 +152,8 @@ function Get-PSMutationMergeFault {
 function Get-PSMutationShortcutFault {
     <#
     .SYNOPSIS
-        Why no run may take over the verdicts of a report that the removed killersFirst setting can
-        have decided, or an empty string. Pure.
+        Why no run may take over the verdicts of a report whose kills an older version can have got
+        wrong, or an empty string. Pure.
     #>
     [OutputType([string])]
     [CmdletBinding()]
@@ -161,11 +161,25 @@ function Get-PSMutationShortcutFault {
         [Parameter(Mandatory)] $Report
     )
     # killersFirst could count a surviving mutant as killed, and a carried-over kill is never run again.
-    if ($Report.killersFirst -eq $false) { return '' }
+    if ($Report.killersFirst -eq $false) { return Get-PSMutationSingleTimeoutFault -Report $Report }
     # Only the report's own word counts. killersComplete looks like proof that every mutant ran its
     # whole files, but a merge by an older version left it true on a report it had added such kills to.
     $why = $null -eq $Report.killersFirst ? 'does not record whether killersFirst was on' : 'was made with killersFirst on'
     return "that report $why. That setting could count a surviving mutant as killed, and those kills would be carried over"
+}
+
+function Get-PSMutationSingleTimeoutFault {
+    # Why the timeouts of this report may not be carried over, or an empty string. Pure.
+    #
+    # Before 0.11.0 one timeout was a kill, also when the machine was only busy. A report without any
+    # is as good as a new one, so it is refused for its rows and not for its version.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Report)
+    $count = @($Report.mutants | Where-Object { $_.Status -eq 'TimedOut' }).Count
+    if ($count -eq 0 -or $Report.timeoutsRepeated) { return '' }
+    return ("that report counts $count mutant(s) as killed because they ran out of time once, which a busy machine " +
+        'can cause too, and those kills would be carried over')
 }
 
 function Get-PSMutationMergeTargetFault {
@@ -248,7 +262,9 @@ function Get-PSMutationMergedBaseline {
         [Parameter(Mandatory)] [hashtable]$TestFileLength,
         # When the merge happened. generatedAt stays the time of the run that measured the rest.
         [Parameter(Mandatory)] [string]$MergedAt,
-        $Equivalents
+        $Equivalents,
+        # The mutants inside ignored calls, as result rows. From this run: the report only counts them.
+        [AllowEmptyCollection()] [object[]]$IgnoredRow = @()
     )
     $merged = Get-PSMutationMergedMutant -Baseline @($Baseline.mutants) -Rechecked $Rechecked
     $doc = $Baseline
@@ -265,7 +281,8 @@ function Get-PSMutationMergedBaseline {
     $score = Get-PSMutationScore -Results $merged -Equivalents $Equivalents
     # The declarations are the config's as it is now, and the score above already excuses by them,
     # so the list of wrong ones has to be about the same declarations.
-    $stale = @($score.StaleEquivalents) + @(Get-PSMutationDeclarationCoverageFault -Results $merged -Equivalents $Equivalents)
+    $stale = @($score.StaleEquivalents) + @(Get-PSMutationDeclarationCoverageFault -Results $merged -Equivalents $Equivalents `
+            -Exclusion ([pscustomobject]@{ Uncovered = $Baseline.uncoveredMutants; IgnoredRow = $IgnoredRow }))
     # Add-Member -Force rather than assignment: setting a property a document does not already
     # carry THROWS on a PSCustomObject, so a report missing any one of these -- an older one, or a
     # hand-edited one -- would crash the merge instead of being merged. Every field is set the
@@ -283,6 +300,8 @@ function Get-PSMutationMergedBaseline {
             testFiles = [pscustomobject]$TestFileLength }.GetEnumerator()) {
         $doc | Add-Member -NotePropertyName $f.Key -NotePropertyValue $f.Value -Force
     }
+    # The baseline's timeouts were checked before the merge, and the recheck's ran twice.
+    $doc | Add-Member -NotePropertyName timeoutsRepeated -NotePropertyValue $true -Force
     Update-PSMutationMergedRunRecord -Document $doc -Rechecked $Rechecked
     # THE CAVEAT LIVES IN THE ARTIFACT, not only in the console. Everything downstream reads this
     # file as a measurement, and most of it was measured by an earlier run: a merged report says
@@ -699,6 +718,8 @@ function Invoke-PSMutationRecheckRun {
         [Parameter(Mandatory)] [string]$ReportPath,
         # Needed to skip declared equivalents when choosing what to re-run.
         $Equivalents,
+        # What the selection took out, from Get-PSMutationCoverageExclusion. Read only by the merge.
+        $Exclusion = $null,
         # A scriptblock, not a value: it is evaluated after the loop so the elapsed time it
         # records is the whole run rather than the moment the run started.
         [scriptblock]$Provenance = { @{} },
@@ -770,7 +791,8 @@ function Invoke-PSMutationRecheckRun {
                 'not evaluate. Run the full set to get a report that measured all of them.')
         }
         Save-PSMutationReportDocument -ReportPath $RecheckFrom -Document (
-            Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -TestFileLength $testLength -MergedAt $made.generatedAt -Equivalents $Equivalents)
+            Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -TestFileLength $testLength -MergedAt $made.generatedAt -Equivalents $Equivalents `
+                -IgnoredRow @($Exclusion.IgnoredRow | Where-Object { $_ }))
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Muted' `
                 -Text ("  Merged {0} rechecked verdict(s) into {1}; {2} mutant(s) carried over unverified." -f `
                         @($results).Count, $RecheckFrom, (@($prior.mutants).Count - @($results).Count)))

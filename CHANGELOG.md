@@ -11,6 +11,16 @@ test files, so a config without the setting runs and scores as before.
 `-ResumeFrom` made an exception for a run that had the setting on too. A report from before 0.10.1 does
 not say whether it was on and is refused as well: run the full set once.
 
+**A mutant that runs out of time once no longer counts as killed.** On a busy machine the tests of a
+surviving mutant can take longer than their limit, and it then counted as killed, which makes the score
+too good. Such a mutant now runs once more, with no other mutant beside it, and that run decides. A
+mutant that really hangs costs its limit twice, so a run with many of them takes longer. A score can go
+down where a wrong kill disappears.
+
+**A report with a mutant that ran out of time only once is never merged into or resumed.** That is any
+report from before 0.11.0 that has a timeout. Run the full set once. The report says so in the new field
+`timeoutsRepeated`.
+
 **`-ChangedFile` now finds a changed file that is reached through a link.** With `-SourceRoot` on a
 junction or symbolic link to a package, or on a PowerShell drive, and with a folder in the package that is
 a link, the names git prints matched nothing, and the run passed with no mutant. The same went for a
@@ -37,6 +47,29 @@ does not exist.
 **A merged report says when it was merged, in `mergedAt`.** `generatedAt` stays the time of the run that
 measured the other mutants. After `-MergeIntoBaseline` with a test file added to `tests`, the report also
 leaves out `testsWithoutKills`: the new file ran against a few mutants only, and the list did not say so.
+
+**A declaration in `equivalents` may write its file as `./src/a.ps1` or `src\a.ps1`.** `mutate` already
+took both, but such a key was reported as one whose mutant is gone. Two keys that name the same mutant
+in two spellings are refused, and so is a key with a full path, which matched nothing.
+
+**A declaration no longer matches a mutant that differs only in upper and lower case.** One for
+`'ABC' -> ''` also excused `'abc' -> ''`, and was then refused as ambiguous. The file and the function are
+still read without regard to case. A key whose description has other case than the mutant now fails, and
+the message names the mutant to copy.
+
+**An accepted survivor that the run left out is no longer called fixed.** When no test ran its line any
+more, or `ignoreCalls` named the call around it, the message said that it no longer survives and
+advised `-UpdateBaseline`, which drops the entry. It now says that the mutant was not evaluated, and
+why, and what has to change for that. A declared equivalent that was left out gets the same reason instead of "no such mutant exists".
+
+**A red baseline also names the test files that did not load.** Only failing tests were listed, so a
+file that threw while loading was first heard of after the tests were fixed. The error of a failed
+`BeforeAll` or `AfterAll` is there too.
+
+**A temp folder with a wildcard character in its path is refused with a message that names it.** PowerShell
+reads `[`, `]`, `*` and `?` as wildcards, so Pester's `TestDrive` does not work in such a folder and a run with more than
+one worker stopped on an unclear error. A run that needed neither did work, and now has to be started
+with another temp folder.
 
 ### Internal
 

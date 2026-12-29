@@ -103,6 +103,8 @@
   `C:\repo`, so it cannot be matched, and said only in the output, `-Quiet` would hide it. PSComplexity
   first compares the sizes of the two drives; here every other drive counts, except one that a mutated file
   is really on. A file of another project is then refused too, which is loud and easy to fix.
+  `\\?\C:\repo\a.ps1` is refused as well. A file on a drive that is not connected cannot be told from a
+  deleted one, so it is only listed.
 
 - **`-ChangedFile`, never `-ChangedSince <ref>`.** A diff is not a fact this module can compute:
   it needs a base, and every failure -- shallow clone, detached HEAD, wrong merge base -- happens

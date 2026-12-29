@@ -402,7 +402,9 @@ terms `-MergeIntoBaseline` uses:
 - **its kills must not come from `killersFirst`**, a setting that no longer exists. It could count a
   surviving mutant as killed, and a resume would keep that kill. The report records the setting since
   0.10.1. An older report does not say, and before 0.10.0 the setting was on by default, so run the full
-  set once.
+  set once;
+- **its timeouts must have run twice.** A report from before 0.11.0 counted a mutant as killed after one
+  timeout, which a busy machine can cause too. Such a report is refused only if it has a timeout.
 
 Up to one worker-count's worth of mutants may be re-evaluated, because a mutant can finish without
 being recorded. That is harmless — they simply run again.
@@ -479,6 +481,11 @@ The key is `file:line:description`, exactly as printed in the survivor list. A d
 mutant leaves the denominator, so `thresholds.break: 100` becomes a meaningful gate:
 *every catchable fault is caught*.
 
+The file may be written as `mutate` accepts it, so `./src/Report.ps1` and `src\Report.ps1` are the same
+file. A full path is refused. File and function are read without regard to case. The description is not:
+`'ABC' -> ''` and `'abc' -> ''` are two mutants. A config cannot hold two keys that differ only in case, so
+when both are equivalent, write one with its line number.
+
 The declaration is a **claim that gets checked**, not a mute button:
 
 - A blank reason is ignored — the mutant stays in the score.
@@ -486,6 +493,8 @@ The declaration is a **claim that gets checked**, not a mute button:
   catch it, and one did.
 - If a declared mutant **no longer exists**, the run fails: the code moved and nobody
   revisited the claim.
+- If the run **left the mutant out**, because no test runs its line or `ignoreCalls` names the call
+  around it, the run fails too, and says that instead.
 - Both fail **regardless of `thresholds.break`**, including report-only mode — a stale
   declaration is not a low score, it is a false statement inflating whatever score is printed.
 
@@ -552,7 +561,8 @@ above it.
    no test there, every test skipped or never discovered, is refused too: it can say nothing about
    any mutant it covers.
 4. **Score** — `killed / total`, written to the JSON report. A mutant that hits the
-   per-mutant timeout counts toward `killed`, because a mutant that hangs your suite is a
+   per-mutant timeout runs once more, with no other mutant beside it, and that second run decides. If it
+   runs out of time again it counts toward `killed`, because a mutant that hangs your suite is a
    fault -- but it is also reported on its own as `timedOut`, in the JSON and on the
    summary line. "The suite proved this fault is caught" and "the suite hung and we
    assumed so" are different claims, and a rising `timedOut` means your timeout is too
@@ -672,6 +682,14 @@ gate affordable would watch its score improve with no way to tell that from havi
 tests. The cost of the other direction is that a genuinely non-terminating mutant takes N times
 longer to cut off, bounded by the run deadline, which is patience rather than a wrong answer.
 
+**A mutant that runs out of time gets a second run, alone.** No limit is right for every moment: a
+machine can be busier later than it was when the tests were timed. So one timeout is not counted.
+PSMutant lets the other mutants finish, runs this one again with the same limit and nothing beside it,
+and takes that answer. A mutant that really hangs therefore costs its limit twice, the second time
+with the other workers idle; a run without timeouts takes no longer. PSMutant cannot see other programs
+on the machine: one that keeps it busy through both runs can still cause a wrong kill, and a higher
+`timeoutFactor` prevents that.
+
 **Each mutant's deadline comes from its own covering test file's time, not the whole suite's.** A
 mutant runs only the tests mapped to its file, so a deadline sized from the whole baseline -- which
 also pays for coverage instrumentation -- let a mutant looping forever run for minutes on a repo
@@ -758,7 +776,7 @@ schema cannot give.
 | `ignoreCalls` | Commands whose arguments are never mutated. Default: the logging commands `Write-Verbose`, `Write-Debug`, `Write-Information`, `Write-Host` and `Write-Progress`, whose text rarely says anything about your tests. `[]` mutates inside every call. Every mutant inside such a call is skipped, from any operator, and the number is printed beside the score and written to the report as `skippedAsIgnoredCall`, with the list as `ignoreCalls`. Matched by name, ignoring case and a module qualifier. `Write-Warning`, `Write-Error` and `throw` are not in the default, because tests often assert those messages. |
 | `sandboxSubtrees` | Directories copied into the sandbox (default `["src","tests"]`; set to your layout). |
 | `workers` | How many mutants to evaluate at once, each in its own sandbox copy and its own Pester runspace -- in a `pwsh` process of its own when there is more than one. Default `1`; `0` means this machine (`ProcessorCount - 1`). See [Running mutants in parallel](#running-mutants-in-parallel) — it is opt-in for a reason. |
-| `timeoutFactor` / `timeoutFloorSeconds` | Per-mutant timeout = `max(floor, seconds × factor)`, where `seconds` is how long the mutant's own covering tests took unmutated, in every worker at once (defaults 4 / 15). A file whose tests were not measured gets `max(floor, baseline × factor × workers)`, from the baseline run alone. A non-terminating mutant is cut off and counted Killed, so the run never hangs. |
+| `timeoutFactor` / `timeoutFloorSeconds` | Per-mutant timeout = `max(floor, seconds × factor)`, where `seconds` is how long the mutant's own covering tests took unmutated, in every worker at once (defaults 4 / 15). A file whose tests were not measured gets `max(floor, baseline × factor × workers)`, from the baseline run alone. A non-terminating mutant is cut off, runs once more alone, and is then counted Killed, so the run never hangs. |
 | `equivalents` | `file:function:description` → reason, for mutants that provably cannot change behaviour. Excluded from the denominator. The run fails if a declaration is killed, matches nothing, **or matches more than one mutant** — a declaration argues about one mutant, so matching several is ambiguous rather than a broader claim. `description` is `<original> -> <mutated>`, taken from the source. `file:line:description` is still accepted, and is the only form available for code outside any function; prefer the function form, because a line number moves whenever anything above it is edited. |
 | `thresholds.high` / `thresholds.low` | Colour bands for the console score: green at or above `high`, yellow at or above `low`, red below (defaults 85 / 70). They affect the printed colour only, never the exit code. |
 | `thresholds.break` | `null` = report-only. A number fails the run (`ExitCode 1`) below it. The score is rounded to one decimal, but is 100 only when no mutant survived, so `100` allows no survivor. |

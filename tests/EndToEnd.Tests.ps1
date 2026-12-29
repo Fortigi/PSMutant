@@ -329,7 +329,7 @@ Describe 'b' { It 'runs' { { Get-Flag 2 } | Should -Not -Throw } }
         try {
             foreach ($case in @{ Root = $script:cf; File = "$drive\src\a.ps1" }, @{ Root = "$drive\"; File = (Join-Path $script:cf 'src\a.ps1') }) {
                 { Invoke-PSMutation -ConfigFile $script:cfConfig -SourceRoot $case.Root -ChangedFile $case.File -ListOnly -Quiet } |
-                    Should-Throw -ExceptionMessage "-ChangedFile names '$($case.File)', which is on another drive*"
+                    Should-Throw -ExceptionMessage "-ChangedFile names '$($case.File)', which starts with another drive*"
             }
             # Through the drive of the source root, and by the name git prints, the file is found.
             foreach ($file in "$drive\src\a.ps1", 'src/a.ps1') {
@@ -2509,6 +2509,44 @@ Describe 'V' {
         $partial = Join-Path $script:hd 'reports/partial.json'
         $doc | ConvertTo-Json -Depth 8 | Set-Content $partial -Encoding utf8
         { Invoke-PSMutation @run -ResumeFrom $partial } | Should-Throw -ExceptionMessage 'Cannot resume from*made with killersFirst on*'
+    }
+}
+
+Describe 'a mutant whose tests run out of time only once' {
+    # What a busy machine does, made certain: against the mutant, the test waits far past its limit the
+    # first time and passes at once the second time. It checks nothing, so the mutant survives.
+    It 'survives, with <Workers> worker(s), and one that never ends is still killed' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        $root = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-slow-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $root 'src'), (Join-Path $root 'tests') -Force | Out-Null
+        try {
+            'function Get-Slow { return 1 + 1 }' | Set-Content (Join-Path $root 'src/slow.ps1') -Encoding utf8
+            'function Get-Stuck { return 1 + 1 }' | Set-Content (Join-Path $root 'src/stuck.ps1') -Encoding utf8
+            # Outside the sandbox, so it does not depend on which copy of it the second run is in.
+            $mark = Join-Path $root 'ran-once'
+            @"
+BeforeAll { . "`$PSScriptRoot/../src/slow.ps1" }
+Describe 'slow' {
+    It 'is slow once' {
+        if ((Get-Slow) -ne 2 -and -not (Test-Path '$mark')) { New-Item '$mark' | Out-Null; Start-Sleep -Seconds 60 }
+    }
+}
+"@ | Set-Content (Join-Path $root 'tests/slow.Tests.ps1') -Encoding utf8
+            @'
+BeforeAll { . "$PSScriptRoot/../src/stuck.ps1" }
+Describe 'stuck' { It 'waits for the right answer' { while ((Get-Stuck) -ne 2) { Start-Sleep -Milliseconds 50 } } }
+'@ | Set-Content (Join-Path $root 'tests/stuck.Tests.ps1') -Encoding utf8
+            @{ mutate = @('src/slow.ps1', 'src/stuck.ps1'); operators = @('BinaryOperator'); workers = $Workers
+                timeoutFloorSeconds = 5; timeoutFactor = 1; reportPath = 'r.json'
+                tests = @{ 'src/slow.ps1' = @('tests/slow.Tests.ps1'); 'src/stuck.ps1' = @('tests/stuck.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $root 'c.json') -Encoding utf8
+            $null = Invoke-PSMutation -ConfigFile (Join-Path $root 'c.json') -SourceRoot $root -Quiet
+            $text = Get-Content (Join-Path $root 'r.json') -Raw
+            $doc = $text | ConvertFrom-Json
+            @($doc.mutants | ForEach-Object { "$($_.File) $($_.Status)" }) |
+                Should-BeCollection @('src/slow.ps1 Survived', 'src/stuck.ps1 TimedOut')
+            Test-Json -Json $text -Schema (Get-Content (Join-Path $PSScriptRoot '../schemas/v3/report.schema.json') -Raw) | Should-BeTrue
+        }
+        finally { Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 

@@ -136,6 +136,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   restoring their exact bytes.
 - The child body is a script block with parameters, never a string or lines added to it.
 - A mutant that runs out of time counts as killed, so a limit that is too short makes the score too good.
+  One timeout never decides: the mutant runs again under the same limit, with nothing beside it.
+  Never record the first timeout, not even in a partial report.
   Scale by workers only a time measured **alone**, and never scale the floor. The limit per mutant comes from
   the baseline's `WallSeconds`, not from the sum of the files. The run limit is divided by the workers. A
   limit below the unmutated suite's own time is refused, not raised. The run limit is loose and checked

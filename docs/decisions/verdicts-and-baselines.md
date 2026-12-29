@@ -6,7 +6,7 @@
   but editing or deleting one can, and a resume never re-looks. `Get-PSMutationResumeFault` asks
   four questions in order -- is it a Partial report, was it numbered against this source
   (`Test-PSMutationRecheckCompatible`), can `killersFirst` have decided its kills
-  (`Get-PSMutationShortcutFault`), could the verdicts have gone stale (`Get-PSMutationMergeFault`) --
+  or a single timeout (`Get-PSMutationShortcutFault`), could the verdicts have gone stale (`Get-PSMutationMergeFault`) --
   and only the first is its own.
 
   The issue described "a JSONL sidecar and -ResumeFrom" as one piece of work. It was two, and the
@@ -32,6 +32,11 @@
 
   `killersComplete` is not accepted as proof instead. A merge by 0.9.2 left it true on a report it had
   added a recheck's kills to, and a recheck used `killersFirst` even under `recordAllKillers`.
+
+- **A report's timeouts are carried over only when it says they ran twice** (`timeoutsRepeated`). Before
+  0.11.0 one timeout was a kill. Such a report is refused for having a timeout, not for its age: one
+  without any holds nothing the second run could have changed. A partial report needs no mark per row,
+  because a mutant waiting for its second run is not in it.
 
 - **An incremental run's key is the files a covering suite EXECUTED, measured, not guessed**
   (#255). The two cheaper keys were measured over this repo's history first and both are wrong in
@@ -119,6 +124,16 @@
   the only way to record debt was to overstate it as equivalence -- which corrupts the one list
   whose entries are supposed to be claims somebody actually made. An entry that is BOTH is refused,
   because the declaration already excuses the mutant and the entry then permits nothing.
+
+  An entry or a declaration whose mutant the run LEFT OUT -- uncovered, inside an ignored call, or without
+  a verdict -- still fails the run, with a message of its own. Passing it would let a deleted test
+  hide the survivor it used to reach. Called "no longer survives", it sends the reader to
+  `-UpdateBaseline`, which removes the entry although nobody caught the mutant.
+
+- **Keys are compared in one place, `ConvertTo-PSMutationMatchKey`: file and function without case, the
+  mutant's text exactly.** The function without case because PowerShell calls it that way, and a config
+  that says `get-thing` has always matched. The text exactly, because two string literals that differ
+  only in case are two mutants, and one argument or one accepted survivor covers one of them.
 
   Four rules the baseline needs, three of which the paired module had first: a finding that is
   fixed but still recorded is a fault (otherwise the ratchet has slack and it can come back), one

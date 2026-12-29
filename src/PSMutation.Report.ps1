@@ -105,9 +105,24 @@ function Get-PSMutationDeclaredKey {
         [Parameter(Mandatory)] [hashtable]$Declared
     )
     foreach ($k in Get-PSMutationEquivalentKey -Result $Result) {
-        if ($Declared.ContainsKey($k)) { return $k }
+        if ($Declared.ContainsKey($k) -and (Test-PSMutationDeclaredKey -Key $k -Declared $Declared)) { return $k }
     }
     return $null
+}
+
+function Test-PSMutationDeclaredKey {
+    # Whether a declaration names exactly this key, as ConvertTo-PSMutationMatchKey compares them. Pure.
+    #
+    # The map finds its keys without regard to case, which is right for a file name and wrong for the
+    # text of a mutant: 'ABC' -> '' and 'abc' -> '' are two mutants.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Key,
+        [Parameter(Mandatory)] [hashtable]$Declared
+    )
+    $spelled = [string[]]@(@($Declared.Keys) -eq $Key)
+    return (ConvertTo-PSMutationMatchKey -Key $spelled) -ccontains (ConvertTo-PSMutationMatchKey -Key $Key)
 }
 
 function Get-PSMutationDeclaredEquivalent {
@@ -275,6 +290,8 @@ function Invoke-PSMutationSurvivorBaseline {
         [string[]]$InScopeFile = $null,
         # The mutants a -ChangedLine run took out without evaluating them, as result rows.
         [AllowEmptyCollection()] [object[]]$Unexamined = @(),
+        # What the coverage filter and ignoreCalls took out, from Get-PSMutationCoverageExclusion.
+        $Exclusion = $null,
         [switch]$Update,
         [switch]$Quiet
     )
@@ -303,7 +320,7 @@ function Invoke-PSMutationSurvivorBaseline {
         ((Get-Content -LiteralPath $BaselinePath -Raw -ErrorAction Stop | ConvertFrom-Json).survivors) :
         ([pscustomobject]@{})
     $faults = @(Get-PSMutationSurvivorBaselineFault -Results $Results -Baseline $prior `
-            -MutateFiles $MutateFiles -Equivalents $Equivalents -InScopeFile $InScopeFile -Unexamined $Unexamined)
+            -MutateFiles $MutateFiles -Equivalents $Equivalents -InScopeFile $InScopeFile -Unexamined $Unexamined -Exclusion $Exclusion)
     foreach ($f in $faults) {
         # NOT passed -Quiet: that switch silences the progress log, and a finding is not log. In
         # CI this is the only place the mutants a reader must act on ever appear.
@@ -330,7 +347,9 @@ function Get-PSMutationSurvivorBaselineFault {
         # in `mutate`. An EMPTY list is a scoped run that found no file to mutate.
         [string[]]$InScopeFile = $null,
         # Mutants that exist but were not evaluated, as result rows: the ones -ChangedLine took out.
-        [AllowEmptyCollection()] [object[]]$Unexamined = @()
+        [AllowEmptyCollection()] [object[]]$Unexamined = @(),
+        # What the coverage filter and ignoreCalls took out, from Get-PSMutationCoverageExclusion.
+        $Exclusion = $null
     )
     # A SET, NOT A RATIO, and that is the whole design decision. A per-file SCORE cannot be
     # ratcheted honestly because its denominator moves with the source: measured against a file
@@ -358,7 +377,7 @@ function Get-PSMutationSurvivorBaselineFault {
     # Without case, as Test-PSMutationFileInScope compares: an entry the one check takes for a
     # dropped file and the other for a mutated one gets the wrong message.
     $known = [System.Collections.Generic.HashSet[string]]::new(
-        [string[]]@(ConvertTo-PSMutationBaselineMatchKey -Key @($accepted)))
+        [string[]]@(ConvertTo-PSMutationMatchKey -Key @($accepted)))
     $mutating = [System.Collections.Generic.HashSet[string]]::new([string[]]@($MutateFiles),
         [System.StringComparer]::OrdinalIgnoreCase)
 
@@ -370,7 +389,7 @@ function Get-PSMutationSurvivorBaselineFault {
     foreach ($r in $Results) {
         if ($r.Status -ne 'Survived') { continue }
         $key = @(Get-PSMutationEquivalentKey -Result $r)[0]
-        $match = ConvertTo-PSMutationBaselineMatchKey -Key $key
+        $match = ConvertTo-PSMutationMatchKey -Key $key
         [void]$seen.Add($match)
         if (-not $known.Contains($match)) {
             $faults.Add("NEW survivor not in the baseline: $key. Kill it, or record it as accepted debt with -UpdateBaseline.")
@@ -380,7 +399,9 @@ function Get-PSMutationSurvivorBaselineFault {
     # that somebody killed it. Without this, a run over one changed line reports every accepted
     # survivor in the rest of the file as fixed.
     $unseen = @(Get-PSMutationEquivalentKeyList -Rows $Unexamined)
-    $seen.UnionWith([string[]]@(ConvertTo-PSMutationBaselineMatchKey -Key $unseen))
+    $seen.UnionWith([string[]]@(ConvertTo-PSMutationMatchKey -Key $unseen))
+    $leftOut = Get-PSMutationLeftOutReason -Exclusion $Exclusion -Results $Results
+    $caught = @(Get-PSMutationCaughtKey -Results $Results)
     $declared = Get-PSMutationDeclaredEquivalent -Equivalents $Equivalents
     foreach ($key in $accepted) {
         # No split LIMIT: taking element [0] makes the limit inert, so a literal there is a
@@ -390,7 +411,7 @@ function Get-PSMutationSurvivorBaselineFault {
         # baseline entry beside it records debt that is not owed -- and the two would then disagree
         # the day somebody deletes one. Adopted from the paired module, whose baseline refuses the
         # same overlap for the same reason.
-        if ($declared.Contains($key)) {
+        if (Test-PSMutationDeclaredKey -Key $key -Declared $declared) {
             $faults.Add("$key is both declared equivalent and accepted in the baseline. The declaration already excuses it, so the baseline entry permits nothing -- delete one.")
             continue
         }
@@ -408,24 +429,94 @@ function Get-PSMutationSurvivorBaselineFault {
         #
         # Only for a file this run mutated: no mutant of another file was evaluated, so its entry
         # is missing from the survivors without anybody having killed it.
-        if (-not $seen.Contains((ConvertTo-PSMutationBaselineMatchKey -Key $key)) -and (Test-PSMutationFileInScope -File $file -InScopeFile $InScopeFile)) {
-            $faults.Add("$key is accepted in the baseline but no longer survives. Re-run with -UpdateBaseline so it cannot quietly come back.")
+        $match = ConvertTo-PSMutationMatchKey -Key $key
+        if (-not $seen.Contains($match) -and (Test-PSMutationFileInScope -File $file -InScopeFile $InScopeFile)) {
+            $faults.Add((Get-PSMutationGoneSurvivorFault -Key $key -LeftOut $leftOut[$match] -Caught ($caught -ccontains $match)))
         }
     }
     return $faults.ToArray()
 }
 
-function ConvertTo-PSMutationBaselineMatchKey {
-    # Baseline keys as they are compared: the file without case, the rest exactly. Pure.
+function Get-PSMutationCaughtKey {
+    # The match keys of the mutants the tests caught in this run. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results)
+    $caught = @($Results | Where-Object { $_.Status -in 'Killed', 'TimedOut' })
+    ConvertTo-PSMutationMatchKey -Key @(Get-PSMutationEquivalentKeyList -Rows $caught)
+}
+
+function Get-PSMutationGoneSurvivorFault {
+    # What to say about an accepted survivor that did not survive this run. Pure.
+    #
+    # A mutant the run left out was caught by nobody. Called fixed, it sends the reader to
+    # -UpdateBaseline, which drops the entry while the code is tested less than before.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Key,
+        # Why the run did not evaluate the mutant and what changes that, from
+        # Get-PSMutationLeftOutReason, or $null when it was evaluated or is gone.
+        [hashtable]$LeftOut,
+        # Whether the tests caught a mutant with this key. Two mutants of one function can share one,
+        # and "no test caught it" is then wrong about the other.
+        [bool]$Caught
+    )
+    if ($LeftOut -and $Caught) {
+        return "$Key is accepted in the baseline, but more than one mutant has that key: the tests caught one, and another was not evaluated: $($LeftOut.Why). $($LeftOut.Fix) to see whether it survives, or drop the entry with -UpdateBaseline."
+    }
+    if ($LeftOut) {
+        return "$Key is accepted in the baseline but was not evaluated: $($LeftOut.Why). No test caught it. $($LeftOut.Fix), or drop the entry with -UpdateBaseline."
+    }
+    return "$Key is accepted in the baseline but no longer survives. Re-run with -UpdateBaseline so it cannot quietly come back."
+}
+
+function Get-PSMutationLeftOutReason {
+    <#
+    .SYNOPSIS
+        Why this run has no verdict on a mutant that exists, and what gives it one: match key ->
+        { Why; Fix }. Pure.
+    .DESCRIPTION
+        Under both keys of each mutant, because a declaration may use either. The keys are compared
+        exactly: ConvertTo-PSMutationMatchKey has already taken the case out of the part without one.
+    #>
+    [OutputType([System.Collections.Generic.Dictionary[string, hashtable]])]
+    [CmdletBinding()]
+    param(
+        # From Get-PSMutationCoverageExclusion, or $null when nothing was filtered.
+        $Exclusion,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Results
+    )
+    $sets = @(
+        @{ Why = 'no covering test runs its line'; Fix = 'Make a covering test run that line'; Rows = $Exclusion.Uncovered }
+        @{ Why = 'it is inside a call to a command that ignoreCalls names'; Fix = 'Take that command out of ignoreCalls in the config'; Rows = $Exclusion.IgnoredRow }
+        @{ Why = 'its run ended without a verdict'; Fix = 'Run it again'; Rows = @($Results | Where-Object { $_.Status -in 'CompileError', 'RuntimeError' }) }
+    )
+    $reason = [System.Collections.Generic.Dictionary[string, hashtable]]::new([System.StringComparer]::Ordinal)
+    foreach ($set in $sets) {
+        foreach ($r in $set.Rows) {
+            foreach ($k in ConvertTo-PSMutationMatchKey -Key (Get-PSMutationEquivalentKey -Result $r)) { $reason[$k] = $set }
+        }
+    }
+    return $reason
+}
+
+function ConvertTo-PSMutationMatchKey {
+    # Baseline and declaration keys as they are compared: the file and the function without case, as
+    # PowerShell reads both, and the text of the mutant exactly. Pure.
     #
     # Without case for the WHOLE key, two string literals that differ only in case are one entry,
     # and accepting the survivor of the first accepts a new one of the second.
+    #
+    # The function ends at the second colon, or at the third when it is written with a scope, as in
+    # `function global:Get-Thing`. A second `:` right behind that belongs to the text of the mutant,
+    # as in `[Type]::Member`.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Key)
     foreach ($k in $Key) {
-        $file = Get-PSMutationDeclarationFile -Key $k
-        $file.ToLowerInvariant() + $k.Substring($file.Length)
+        $place = [regex]::Match($k, '(?i)^[^:]*(:((global|script|local|private):(?=[^:\s]+:(?!:)))?[^:]*:)?').Value
+        $place.ToLowerInvariant() + $k.Substring($place.Length)
     }
 }
 
@@ -624,7 +715,9 @@ function Get-PSMutationCoverageExclusion {
         # the report can name them beside the count.
         [AllowEmptyCollection()] [string[]]$IgnoreCall = @(),
         # The rows the coverage filter removed, so the report can say WHERE as well as how many.
-        [AllowEmptyCollection()] [object[]]$Uncovered = @()
+        [AllowEmptyCollection()] [object[]]$Uncovered = @(),
+        # The rows inside ignored calls, so that an entry about one is not taken for a killed mutant.
+        [AllowEmptyCollection()] [object[]]$IgnoredRow = @()
     )
     # `declaredEquivalent` is already reported for exactly this reason -- a reader who cannot
     # see how many mutants were excluded cannot tell a real 100% from an excluded one. The
@@ -651,6 +744,7 @@ function Get-PSMutationCoverageExclusion {
         Unchanged            = $unchanged
         IgnoreCall           = [string[]]@($IgnoreCall)
         Uncovered            = $Uncovered
+        IgnoredRow           = $IgnoredRow
         FilesWithNoMutants   = Get-PSMutationFileEmptiedByCoverage -PerFile $PerFile
         # The OTHER vacuous 100%. This field's sibling is named for what coverage removed; a file
         # no operator matched was removed by nothing, so it is not in that set.
@@ -1090,7 +1184,7 @@ function Write-PSMutationReport {
     # false arm is indistinguishable from its true arm, since appending nothing changes
     # nothing. Both of that guard's mutants survived.
     $coverage = Get-PSMutationDeclarationCoverageFault -Results $Results -Equivalents $Equivalents `
-        -InScopeFile $InScopeFile -Unexamined $Unexamined
+        -InScopeFile $InScopeFile -Unexamined $Unexamined -Exclusion $Exclusion
     $summary.StaleEquivalents = [string[]]@(@($summary.StaleEquivalents) + @($coverage) | Where-Object { $_ })
     $document = [pscustomobject]@{
         generatedFrom = 'PSMutant'
@@ -1129,6 +1223,9 @@ function Write-PSMutationReport {
         # -MergeIntoBaseline and -ResumeFrom refuse a report that does not say it, because a version
         # that had the killersFirst setting could count a survivor as killed.
         killersFirst = $false
+        # Always written, and always true: a TimedOut row ran out of time twice, the second time alone.
+        # Both options refuse a report that has such rows and does not say it.
+        timeoutsRepeated = $true
         # Recorded for -MergeIntoBaseline, which carries over the status of every mutant a recheck
         # did not evaluate. Those statuses are only as good as the tests that produced them, and
         # nothing else in this document says anything about the tests.
@@ -1261,8 +1358,9 @@ function Write-PSMutationPartialReport {
         # a merge does. A second spelling would be a second thing to keep in step.
         testFiles     = [pscustomobject]$TestFileLength
         killersComplete = $KillersComplete
-        # As in the full report. A resume refuses a report that does not say it.
+        # Both as in the full report. A resume refuses a report that does not say them.
         killersFirst  = $false
+        timeoutsRepeated = $true
         mutants       = $Results
     }
     Save-PSMutationReportDocument -Document $document -ReportPath $ReportPath
@@ -1286,8 +1384,7 @@ function Get-PSMutationDeclarationFile {
 }
 
 function Get-PSMutationEquivalentKeyList {
-    # Every key a declaration may use for any of these rows. Read with -contains, which compares
-    # without case, as the declarations and the match counts are compared. Pure.
+    # Every key a declaration may use for any of these rows. Pure.
     [OutputType([string[]])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Rows)
@@ -1313,7 +1410,9 @@ function Get-PSMutationDeclarationCoverageFault {
         # everything in `mutate`.
         [string[]]$InScopeFile = $null,
         # Mutants that exist but were not evaluated, as result rows: the ones -ChangedLine took out.
-        [AllowEmptyCollection()] [object[]]$Unexamined = @()
+        [AllowEmptyCollection()] [object[]]$Unexamined = @(),
+        # What the coverage filter and ignoreCalls took out, from Get-PSMutationCoverageExclusion.
+        $Exclusion = $null
     )
     $declared = Get-PSMutationDeclaredEquivalent -Equivalents $Equivalents
     # A count, not a set: "matched something" and "matched exactly one" are different
@@ -1325,7 +1424,8 @@ function Get-PSMutationDeclarationCoverageFault {
     # mutant exists" about it would send somebody looking for a mutant that is right there.
     $twice = @{}
     foreach ($r in $Results) {
-        $keys = @(Get-PSMutationEquivalentKey -Result $r | Where-Object { $declared.ContainsKey($_) })
+        $keys = @(Get-PSMutationEquivalentKey -Result $r |
+                Where-Object { $declared.ContainsKey($_) -and (Test-PSMutationDeclaredKey -Key $_ -Declared $declared) })
         if ($keys.Count -eq 0) { continue }
         $matched[$keys[0]] = 1 + [int]$matched[$keys[0]]
         foreach ($extra in @($keys | Select-Object -Skip 1)) { $twice[$extra] = $keys[0] }
@@ -1349,10 +1449,14 @@ function Get-PSMutationDeclarationCoverageFault {
     # the lines it was not given, so a declaration about one of them matched nothing because nothing
     # looked. Only a declaration that matched NO evaluated mutant is let off; one that matched
     # several is ambiguous whatever else it would match.
-    $unseen = Get-PSMutationEquivalentKeyList -Rows $Unexamined
+    $unmatched = @{
+        Unseen  = [string[]]@(ConvertTo-PSMutationMatchKey -Key @(Get-PSMutationEquivalentKeyList -Rows $Unexamined))
+        LeftOut = Get-PSMutationLeftOutReason -Exclusion $Exclusion -Results $Results
+        Present = Get-PSMutationEquivalentKeyList -Rows $Results
+    }
     $faults = foreach ($k in $declared.Keys) {
         if ($scope -and -not $scope.Contains((Get-PSMutationDeclarationFile -Key $k))) { continue }
-        Get-PSMutationScopedDeclarationFault -Key $k -Matched $matched -Twice $twice -Unseen $unseen
+        Get-PSMutationScopedDeclarationFault -Key $k -Matched $matched -Twice $twice @unmatched
     }
     # No comma-wrap: the caller concatenates this with another array.
     return [string[]]@($faults | Where-Object { $_ })
@@ -1369,12 +1473,24 @@ function Get-PSMutationScopedDeclarationFault {
         [Parameter(Mandatory)] [hashtable]$Matched,
         # Declared key -> the key that already declares the same mutant.
         [Parameter(Mandatory)] [hashtable]$Twice,
-        # The keys of the mutants the run took out without evaluating them.
-        [AllowEmptyCollection()] [string[]]$Unseen
+        # The match keys of the mutants a -ChangedLine run took out: nothing is wrong with those.
+        [AllowEmptyCollection()] [string[]]$Unseen,
+        # Match key -> why the run has no verdict on that mutant, from Get-PSMutationLeftOutReason.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.Dictionary[string, hashtable]]$LeftOut,
+        # Every key of the mutants the run evaluated, as written there.
+        [AllowEmptyCollection()] [string[]]$Present
     )
     if ($Twice.ContainsKey($Key)) { return "$Key -- declares the same mutant as $($Twice[$Key]); two arguments for one mutant drift apart, so keep one" }
-    if ($Unseen -contains $Key -and -not $Matched.ContainsKey($Key)) { return $null }
-    return Get-PSMutationDeclarationFault -Key $Key -Hits ([int]$Matched[$Key])
+    if ($Matched.ContainsKey($Key)) { return Get-PSMutationDeclarationFault -Key $Key -Hits $Matched[$Key] }
+    $match = ConvertTo-PSMutationMatchKey -Key $Key
+    if ($Unseen -ccontains $match) { return $null }
+    # Neither of these mutants is gone, and "no such mutant exists" would send the reader to look for
+    # a change in the code.
+    if ($LeftOut.ContainsKey($match)) { return "$Key -- declared equivalent but not evaluated: $($LeftOut[$match].Why)" }
+    foreach ($p in $Present) {
+        if ($p -eq $Key) { return "$Key -- declared equivalent but no such mutant exists; $p differs from it only in upper and lower case" }
+    }
+    return Get-PSMutationDeclarationFault -Key $Key -Hits 0
 }
 
 function Get-PSMutationScoreRole {

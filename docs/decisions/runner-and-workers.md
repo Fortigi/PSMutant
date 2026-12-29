@@ -421,6 +421,30 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   A PARALLEL baseline follows the same rule: the sum of its files' times is loaded, so the run-wide
   timeout multiplies its wall clock and not that sum.
 
+- **One timeout is not a kill: the mutant runs once more, alone** (redesign, step 5). A limit is sized on
+  a time measured before the first mutant, and nothing makes the machine as quiet later. With 8 processes
+  on 4 cores the clock time of one test file grew up to 4.9 times, past the default factor of 4. In a
+  small project whose only test checks nothing, a burst of other work during the run made a surviving
+  mutant count as killed.
+
+  - **Processor time as the limit was dropped.** It does not count the programs a test starts, with one
+    worker it cannot be told from PSMutant's own, and a deadlock uses none, so the clock would stay anyway.
+  - **Alone, at once, under the same limit.** Nothing new starts until every worker is idle. Doing all
+    second runs at the end costs about as much, because the workers are idle then too, but the rows after
+    the first timeout would have to wait: finished mutants are recorded in order, and an interrupted run
+    would lose them all. The same limit, because a shorter one needs its own argument and its own
+    measurement.
+  - **On the same worker.** Its tests are cut off before they clean up, and a file they leave in that
+    sandbox copy can fail the second run and every later mutant there. That was so before the second run
+    existed. On another worker the second run would be safe from it, but a mutant that really hangs would
+    then spoil two copies instead of one, and those are far more common than slow survivors.
+  - **With one worker too.** Another program can make the machine busy just as well, and one rule is
+    easier to trust than two.
+  - **The run limit gives every mutant one more budget that is not divided by the workers**, because a
+    second run is alone. Left out, a run on 32 workers at the 15-second floor would be stopped as hung when
+    about 6 in 100 mutants ran out of time.
+  - **What it cannot see** is another program that keeps the machine busy through both runs.
+
 - **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
   `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`
   is given exactly that -- so a mutant is cut off on its own clock rather than whenever the next

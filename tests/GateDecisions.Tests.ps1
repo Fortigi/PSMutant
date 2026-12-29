@@ -1232,6 +1232,37 @@ Describe 'Get-PSMutantMissingCheckFault' {
         $f[0] | Should-BeLikeString $Say.Replace('*extra', '`*extra')
     }
 
+    It 'reads a step whose dash stands alone on its line, so an empty step cannot take the name of a real one' {
+        $f = @(MissingFault -Find '      - &checkout' -Replace '      -', '        name: Unit tests', '        run: echo ok', '      - &checkout')
+        # The name is there twice now, which hides that the real one is gone.
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The job 'gates' has the step 'Unit tests' 2 times*"
+        $f = @(MissingFault -Find '      - &checkout' -Replace '      -', '        run: echo ok', '      - &checkout')
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The job 'gates' has a step without a name*"
+    }
+
+    It 'sees the condition of a step whose dash stands alone, and does not lend it the name before it' {
+        $line = 'jobs:', '  gates:', '    steps:', '      - name: a', '      -', '        if: false'
+        @(Get-PSMutantStepConditionFault -Line $line -Allowed @{ a = 'false' }).Count | Should-Be 1
+        @(Get-PSMutantStepConditionFault -Line $line.Where({ $_ -cne '      -' }) -Allowed @{ a = 'false' }).Count | Should-Be 0
+    }
+
+    It 'catches a check that runs and proves nothing: <Line>' -ForEach @(
+        @{ Line = '        shell: pwsh -Command "try { . {0} } finally { exit 0 }"'; Say = "ci.yml has the shell 'pwsh -Command*" }
+        @{ Line = "    defaults: { run: { shell: 'bash' } }"; Say = "ci.yml has the shell '*" }
+        @{ Line = '          ref: main'; Say = "ci.yml has 'ref: main'*" }
+        @{ Line = '        with: { repository: a/b }'; Say = "ci.yml has 'repository: a/b*" }
+        @{ Line = '          PART: runner'; Say = "ci.yml sets PART to 'runner'*" }
+        @{ Line = '          PARTS: 5'; Say = "ci.yml sets PARTS to '5'*" }
+    ) {
+        $f = @(Get-PSMutantStepInputFault -Line (@('        shell: pwsh', '          PART: ${{ matrix.part }}', '          PARTS: ${{ strategy.job-total }}') + $Line))
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString $Say
+        # The gate asks this too.
+        @(MissingFault -Find '      - &checkout' -Replace '      - &checkout', $Line) -join ' ' | Should-BeLikeString "*$($f[0].Substring(0, 12))*"
+    }
+
     It 'asks once for a new job to be listed, also when its steps are indented in a way nothing here reads' {
         $f = @(MissingFault -Find '  test:' -Replace '  extra:', '    steps:', '    - name: x', '      if: false', '  test:')
         $f.Count | Should-Be 1

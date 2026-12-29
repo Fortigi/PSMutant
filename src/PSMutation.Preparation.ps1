@@ -211,7 +211,26 @@ function Invoke-PSMutationBaselineFile {
     $failed = @(foreach ($t in $result.Failed) {
             [pscustomobject]@{ Name = [string]$t.ExpandedPath; Why = (Get-PSMutationFailedTestReason -Test $t) }
         })
-    return [pscustomobject]@{ Result = [string]$result.Result; Covered = $covered; Failed = $failed; Seconds = $sw.Elapsed.TotalSeconds }
+    # What failed outside the tests: a file that does not load has no failed test to name it.
+    $errors = @(Get-PSMutationOutsideTestError -Errors @(Get-PSMutationBaselineError -Result $result))
+    return [pscustomobject]@{ Result = [string]$result.Result; Covered = $covered; Failed = $failed; Errors = $errors; Seconds = $sw.Elapsed.TotalSeconds }
+}
+
+function Get-PSMutationBaselineError {
+    # The errors Pester kept on a block or on a test file rather than on a test, each with where it
+    # was: a file that does not load, a BeforeAll or an AfterAll that failed. Pure.
+    #
+    # Invoke-PSMutationChild reads the same two lists for a mutant's run. It cannot call this
+    # function, because only its own text reaches a worker.
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Result)
+    foreach ($b in $Result.FailedBlocks) {
+        foreach ($e in $b.ErrorRecord) { [pscustomobject]@{ Where = [string]$b.ExpandedPath; Message = [string]$e.Exception.Message } }
+    }
+    foreach ($k in $Result.Containers) {
+        foreach ($e in $k.ErrorRecord) { [pscustomobject]@{ Where = [string]$k.Item.Name; Message = [string]$e.Exception.Message } }
+    }
 }
 
 function Join-PSMutationBaselineRun {
@@ -273,6 +292,8 @@ function Join-PSMutationBaselineRun {
         # that was lost rather than one that never existed. What counts as a reason is decided in
         # Get-PSMutationFailedTestReason.
         FailedTest      = @(foreach ($f in $failures) { $f.Why ? "$($f.Name) -- $($f.Why)" : $f.Name })
+        # What failed outside the tests, as one line each: "d.Tests.ps1: <why it did not load>".
+        Errors          = @($Run.Errors | Where-Object { $_ })
     }
 }
 
@@ -507,7 +528,7 @@ function Receive-PSMutationBaselineJob {
     foreach ($f in $run.Covered.Keys) {
         $covered[(Get-PSMutationWorkerPath -Path $f -SandboxRoot $Job.Root -WorkerRoot $SandboxRoot)] = $run.Covered[$f]
     }
-    return [pscustomobject]@{ Result = [string]$run.Result; Seconds = [double]$run.Seconds; Covered = $covered; Failed = @($run.Failed) }
+    return [pscustomobject]@{ Result = [string]$run.Result; Seconds = [double]$run.Seconds; Covered = $covered; Failed = @($run.Failed); Errors = @($run.Errors) }
 }
 
 function Get-PSMutationFailedTestReason {
@@ -527,10 +548,9 @@ function Get-PSMutationFailedTestReason {
         newline: a CRLF message otherwise keeps a trailing carriage return, which prints as a stray
         line break in the middle of the gate's one line of output.
 
-        A test can carry no record at all: when a BeforeAll dies under ErrorActionPreference = Stop,
-        Pester marks every test in the block Failed and attaches the error to the CONTAINER. The
-        container's record is deliberately NOT reached for -- it holds Pester's own break/continue
-        guard text, which says nothing about the consumer's failure. '' is the honest answer.
+        A test can carry no record at all: when a BeforeAll fails, Pester marks every test in the
+        block Failed and keeps the error on the block or the file. '' is the honest answer for the
+        test; Get-PSMutationBaselineError reports the other one where it is.
 
         Walked with foreach rather than indexed: the empty case is precisely the one this has to
         answer, and indexing an empty collection is an error wherever StrictMode is on.
@@ -553,19 +573,21 @@ function Assert-PSMutationBaselineGreen {
     if ($Baseline.Passed) { return }
     # Named, and capped at ten. A wholly broken suite would otherwise paste hundreds of names
     # into one exception and bury the first, which is the one most likely to explain the rest.
-    $named = @($Baseline.FailedTest)
+    $named = @($Baseline.FailedTest | Where-Object { $_ })
     $detail = ''
-    if ($named.Count -gt 0) {
-        $shown = @($named | Select-Object -First 10)
-        $more = ''
-        if ($named.Count -gt $shown.Count) { $more = " (and $($named.Count - $shown.Count) more)" }
-        $detail = " Failed: $($shown -join '; ')$more."
-    }
+    if ($named.Count -gt 0) { $detail = " Failed: $((Join-PSMutationCappedList -Item $named).TrimEnd('.'))." }
+    # Beside the failed tests, not instead of them: a file that did not load names no test at all, and
+    # left out it is only heard of after the tests are fixed.
+    $reported = @(Select-PSMutationReportedError -Errors $Baseline.Errors)
+    if ($reported.Count -gt 0) { $detail += " Outside the tests, Pester reported: $((Join-PSMutationCappedList -Item $reported).TrimEnd('.'))." }
     # Every failure without a reason is a different situation from a failing assertion, and the
     # names alone send the reader to the tests. Two causes produce it, and neither is in the tests'
     # own lines: a BeforeAll that died, whose error Pester attaches to the FILE, and a damaged
     # Pester install, which fails even a test with no assertion in it. Both have been seen.
-    if ($named.Count -gt 0 -and $Baseline.Unexplained -eq $named.Count) {
+    #
+    # Only when Pester reported nothing outside the tests either: with a cause named, "run the file
+    # alone" is advice to look for what is already on the screen.
+    if ($named.Count -gt 0 -and $Baseline.Unexplained -eq $named.Count -and $reported.Count -eq 0) {
         $detail += ' None of them carried an error. A BeforeAll that failed attaches its error to the test file rather than to the tests, so run that file alone to see it. If even a test with no assertions fails this way, the Pester installation itself may be damaged: reinstall it with Install-Module Pester -RequiredVersion <the version in use> -Force.'
     }
     # Green in the consumer's own CI and red here is what a file that needs another one looks like,
@@ -819,17 +841,25 @@ function Get-PSMutationSetupReason {
         file and leaves the tests without one. Named alone, the tests say nothing about the cause.
 
         Only when NO failed test has a reason: beside one that has, the error of a block may be a
-        teardown that failed because of it. And without the text of Pester's guard for break and
-        continue, which Pester 6.1.0 puts in place of the real error of a failed BeforeAll: it would
-        send the reader to look for a loop label.
+        teardown that failed because of it.
     #>
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Run)
     if ($Run.Unexplained -ne @($Run.KillerReason).Count) { return }
-    $reported = @(foreach ($e in $Run.Errors) { if ($e -notlike "*A 'break' or 'continue' statement*") { $e } })
+    $reported = @(Select-PSMutationReportedError -Errors $Run.Errors)
     if ($reported.Count -eq 0) { return }
     return " None of them carried an error, but Pester reported: $((Join-PSMutationCappedList -Item $reported).TrimEnd('.'))."
+}
+
+function Select-PSMutationReportedError {
+    # The errors that say something, without the text of Pester's guard for break and continue. Pester
+    # 6.1.0 puts that text in place of the real error of a failed BeforeAll, and it would send the
+    # reader to look for a loop label. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([AllowNull()] [AllowEmptyCollection()] [string[]]$Errors)
+    foreach ($e in $Errors) { if ($e -notlike "*A 'break' or 'continue' statement*") { $e } }
 }
 
 function Join-PSMutationCappedList {

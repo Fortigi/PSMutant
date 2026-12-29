@@ -1277,7 +1277,7 @@ function Get-PSMutantSwallowedFailureFault {
     foreach ($l in $Line) {
         if ($l -match '^  ([\w-]+):') { $job = $Matches[1]; $step = '' }
         # A new step forgets the last one's name, so an unnamed step cannot borrow an allowed one.
-        if ($l -match '^      - ') { $step = '' }
+        if ($l -match '^      -(\s|$)') { $step = '' }
         if ($l -match '^      (?:- |  )name:(.+)$') { $step = Get-PSMutantYamlText -Text $Matches[1] }
         if ($job -eq $Aggregate -and $l -match '^    if:\s*(always\(\)|\$\{\{\s*always\(\)\s*\}\})\s*(#.*)?$') { $always = $true }
         if ($l -match '^    continue-on-error:') {
@@ -1327,7 +1327,7 @@ function Get-PSMutantStepConditionFault {
     $step = ''
     return [string[]]@(foreach ($l in $Line) {
             # A new step forgets the last one's name, so an unnamed step cannot borrow its condition.
-            if ($l -match '^      - ') { $step = '' }
+            if ($l -match '^      -(\s|$)') { $step = '' }
             if ($l -match '^      (?:- |  )name:(.+)$') { $step = Get-PSMutantYamlText -Text $Matches[1] }
             # Any spelling of the key at a step's own depth, or inside `- { ... }`.
             if ($l -notmatch '^      (?:- |  )\s*(?:\{.*)?["'']?\bif\b["'']?\s*:(.*)$') { continue }
@@ -1378,6 +1378,7 @@ function Get-PSMutantMissingCheckFault {
           reports nothing.
         - A matrix over `os` whose job does not run on `matrix.os`: every leg is then the same system.
         - A job that must run on both systems and lists only one.
+        - A step that runs, but not on this change, or in a way that hides its failure.
 
         A step whose `run` is emptied is NOT seen. That takes reading what each command does.
     #>
@@ -1399,6 +1400,7 @@ function Get-PSMutantMissingCheckFault {
     return [string[]]@(
         Get-PSMutantStepListFault -Step @(Get-PSMutantWorkflowStep -Line $Line) -Required $Required
         Get-PSMutantStepIdFault -Line $Line
+        Get-PSMutantStepInputFault -Line $Line
         foreach ($j in $OnBothSystems) {
             if ($overOs[$j] -cnotmatch '^\s*\[ubuntu-latest, windows-latest\]\s*(#.*)?$') { "The job '$j' must run on both systems, and its matrix says '$($overOs[$j])'. Write os: [ubuntu-latest, windows-latest]." }
         }
@@ -1421,12 +1423,36 @@ function Get-PSMutantWorkflowStep {
         if ($l -match '^[\w-]+:') { $inJobs = $l -match '^jobs:' }
         if (-not $inJobs) { continue }
         if ($l -match '^  ([\w-]+):') { $job = $Matches[1]; $steps.Add([pscustomobject]@{ Job = $job; Name = $null }) }
-        if ($l -match '^      - (.*)$') {
-            $steps.Add([pscustomobject]@{ Job = $job; Name = $Matches[1] -match '^([&*][\w-]+)\s*(#.*)?$' ? $Matches[1] : '' })
+        # The dash may stand alone, with the step on the next lines. A name written deeper than the usual two
+        # columns is then not read, and a step without a name is a fault.
+        if ($l -match '^      -(?:\s+(.*))?$') {
+            $steps.Add([pscustomobject]@{ Job = $job; Name = "$($Matches[1])" -match '^([&*][\w-]+)\s*(#.*)?$' ? $Matches[1] : '' })
         }
         if ($l -match '^      (?:- |  )name:(.+)$') { $steps[-1].Name = Get-PSMutantYamlText -Text $Matches[1] }
     }
     return $steps.ToArray()
+}
+
+function Get-PSMutantStepInputFault {
+    # The lines that leave every check in place and still make one of them prove nothing.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line)
+    $part = @{ PART = '${{ matrix.part }}'; PARTS = '${{ strategy.job-total }}' }
+    foreach ($l in $Line) {
+        if ($l -match '^\s*#' -or $l -cnotmatch '(?:^|[\s{,])["'']?(shell|ref|repository|PARTS?)["'']?\s*:(.*)$') { continue }
+        $key = $Matches[1]
+        $value = Get-PSMutantYamlText -Text $Matches[2]
+        if ($key -ceq 'shell') {
+            # One with a command line of its own can end with exit code 0 after a failure.
+            if ($value -cne 'pwsh') { "ci.yml has the shell '$value', which can end well after a command failed. Write shell: pwsh." }
+        }
+        elseif ($part.ContainsKey($key)) {
+            # Every machine then does the same part, and the other parts are done by none.
+            if ($value -cne $part[$key]) { "ci.yml sets $key to '$value', so the machines no longer divide the mutation run. Write ${key}: $($part[$key])." }
+        }
+        else { "ci.yml has '${key}: $value', so its jobs can check out something other than this change. Take it out." }
+    }
 }
 
 function Get-PSMutantStepListFault {
@@ -1443,6 +1469,9 @@ function Get-PSMutantStepListFault {
         $has = @($Step | Where-Object Job -CEQ $j | ForEach-Object Name)
         foreach ($n in $Required[$j]) {
             if ($has -cnotcontains $n) { "The job '$j' has no step '$n'. If it was renamed or removed on purpose, change $where too." }
+            # Two of one name hide it when the real one goes.
+            $times = @($has -ceq $n).Count
+            if ($times -gt 1) { "The job '$j' has the step '$n' $times times, so one of them can be taken out without anyone noticing. Give each its own name." }
         }
     }
     foreach ($s in $Step) {
@@ -1475,7 +1504,7 @@ function Get-PSMutantStepIdFault {
     foreach ($l in $Line) {
         if ($l -match '^\s*#') { continue }
         if ($l -match '^  ([\w-]+):') { $job = $Matches[1]; $before[$job] = @(); $every[$job] = @(); $inStep = $false }
-        if ($l -match '^      - (?:([&*])([\w-]+))?') {
+        if ($l -match '^      -(?:\s+(?:([&*])([\w-]+))?|$)') {
             # The id counts from the next step on: a step cannot read its own outputs.
             $before[$job] = $every[$job]
             $inStep = $true

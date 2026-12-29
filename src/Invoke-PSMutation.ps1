@@ -216,7 +216,8 @@ function Get-PSMutationRunContext {
         # Derived here in the wiring and carried, because the pre-filter counts exist only
         # inside the selection; recomputing them later means parsing every file again.
         Exclusion        = Get-PSMutationCoverageExclusion -PerFile $perFile -IgnoreCall $ignoreCalls `
-            -Uncovered (ConvertTo-PSMutationUncoveredRow -Candidates @($selection.Uncovered | Where-Object { $_ }) -SandboxRoot $SandboxRoot)
+            -Uncovered (ConvertTo-PSMutationUncoveredRow -Candidates @($selection.Uncovered | Where-Object { $_ }) -SandboxRoot $SandboxRoot) `
+            -IgnoredRow (ConvertTo-PSMutationUnexaminedRow -Candidates @($selection.IgnoredCall | Where-Object { $_ }) -SandboxRoot $SandboxRoot)
         SourceHashes     = $hashes
         ReportPath       = $reportPath
         # $null when the config asks for no SARIF. Scoped beside the report, for the reason
@@ -315,6 +316,7 @@ function Invoke-PSMutationRun {
     # once, so every later reader -- the score, the stale check, a recheck -- sees one set.
     $cfg | Add-Member -NotePropertyName equivalents -NotePropertyValue (Get-PSMutationAllEquivalent -Cfg $cfg -SourceRoot $root) -Force
     Assert-PSMutationPester
+    Assert-PSMutationTempFolder -Path ([System.IO.Path]::GetTempPath())
     Clear-PSMutationStaleSandbox
 
     $subtrees = Get-PSMutationSubtree -Cfg $cfg -SourceRoot $root
@@ -388,7 +390,7 @@ function Invoke-PSMutationRun {
         $provArgs = $ctx.ProvenanceArgs
         $provenance = { New-PSMutationProvenance @provArgs -TotalSeconds $runClock.Elapsed.TotalSeconds }
         if ($RecheckFrom) {
-            return Invoke-PSMutationRecheckRun @exec @doc -RecheckFrom $RecheckFrom -Plan $t -Provenance $provenance -Cfg $cfg -ProvenanceArgs $provArgs -MergeIntoBaseline:$MergeIntoBaseline -WorkerSandbox $workerSandbox
+            return Invoke-PSMutationRecheckRun @exec @doc -Exclusion $ctx.Exclusion -RecheckFrom $RecheckFrom -Plan $t -Provenance $provenance -Cfg $cfg -ProvenanceArgs $provArgs -MergeIntoBaseline:$MergeIntoBaseline -WorkerSandbox $workerSandbox
         }
 
         # Said before the loop, because that is when it can still be acted on -- the cost it
@@ -509,7 +511,7 @@ function Invoke-PSMutationRun {
         $baselineFault = $baselinePath ?
             @(Invoke-PSMutationSurvivorBaseline -BaselinePath $baselinePath -Results $results `
                 -MutateFiles @($cfg.mutate) -Equivalents $cfg.equivalents -InScopeFile $ctx.InScopeFile -Unexamined $ctx.Unexamined `
-                -Update:$UpdateBaseline -Quiet:$Quiet) : @()
+                -Exclusion $ctx.Exclusion -Update:$UpdateBaseline -Quiet:$Quiet) : @()
 
         # The reason first, and the exit code derived from it, so the two cannot disagree about
         # the same run.
@@ -598,7 +600,8 @@ function Invoke-PSMutation {
         test cannot revive a mutant the earlier run killed; editing or deleting one can, and a
         resume never looks at it again. A report made with killersFirst on is refused too: that
         setting, which 0.11.0 removed, could count a surviving mutant as killed. Reports written
-        before 0.10.1 do not record it, so they are refused as well.
+        before 0.10.1 do not record it, so they are refused as well. So is a report from before 0.11.0
+        with a mutant that ran out of time: it ran only once, and a busy machine can cause that.
 
         Up to one worker-count's worth of mutants may be re-evaluated, because a mutant can finish
         without being recorded -- the run is retired in candidate order, so anything past the last

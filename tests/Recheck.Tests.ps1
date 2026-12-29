@@ -446,11 +446,15 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Get-PSMutationMergeFault { , @() }
         Mock Save-PSMutationReportDocument { }
 
+        $exclusion = [pscustomobject]@{ IgnoredRow = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'F'; Line = 3; Description = 'g' }) }
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
             -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -Equivalents ([pscustomobject]@{ 'src/a.ps1:F:g' = 'a reason' }) -Exclusion $exclusion `
             -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline `
             -Provenance { @{ generatedAt = '2026-12-29T10:00:00Z' } } | Out-Null
 
+        # The mutants inside ignored calls reach the merge: the report itself does not hold them.
+        Should-Invoke Save-PSMutationReportDocument -Times 1 -ParameterFilter { "$($Document.staleEquivalents)" -like '*F:g*not evaluated: it is inside a call*' }
         # Written back to the BASELINE path, not the recheck path -- that is the whole difference.
         Should-Invoke Save-PSMutationReportDocument -Times 1 -ParameterFilter {
             $ReportPath -eq $script:reportFile -and $Document.mergedAt -eq '2026-12-29T10:00:00Z'
@@ -908,6 +912,32 @@ Describe 'Get-PSMutationShortcutFault' {
     }
 }
 
+Describe 'Get-PSMutationSingleTimeoutFault' {
+    It 'accepts <Name>' -ForEach @(
+        @{ Name = 'a report whose timeouts ran twice'; Report = '{ "timeoutsRepeated": true, "mutants": [ { "Status": "TimedOut" } ] }' }
+        # What 0.10.1 wrote, which is as good as a new one when nothing ran out of time.
+        @{ Name = 'an older report with no timeout'; Report = '{ "mutants": [ { "Status": "Killed" }, { "Status": "Survived" } ] }' }
+    ) {
+        Get-PSMutationSingleTimeoutFault -Report ($Report | ConvertFrom-Json) | Should-Be ''
+    }
+
+    It 'refuses a report whose timeouts may have run only once, and counts them' {
+        $report = '{ "mutants": [ { "Status": "TimedOut" }, { "Status": "Killed" }, { "Status": "TimedOut" } ] }' | ConvertFrom-Json
+        Get-PSMutationSingleTimeoutFault -Report $report | Should-Be ('that report counts 2 mutant(s) as killed because they ran ' +
+            'out of time once, which a busy machine can cause too, and those kills would be carried over')
+    }
+
+    It 'is asked by a merge and by a resume' {
+        $report = [pscustomobject]@{ mode = 'Changed'; killersFirst = $false; mutants = @([pscustomobject]@{ Status = 'TimedOut' }) }
+        Get-PSMutationMergeTargetFault -Report $report |
+            Should-BeLikeString 'that report counts 1 mutant*carried over. Run the full set once, then merge into its report.'
+        Mock Test-PSMutationRecheckCompatible { , @() }
+        $report.mode = 'Partial'
+        Get-PSMutationResumeFault -Report $report -SourceHashes @{} -Operators @() -CurrentTests @{} |
+            Should-BeLikeString 'that report counts 1 mutant*carried over. Run the full set to start over.'
+    }
+}
+
 Describe 'Get-PSMutationMergedMutant' {
     BeforeAll {
         function script:Mu([string]$Desc, [string]$Status, [int]$Id = [int]$Desc.Substring(1), [string]$File = 'a.ps1') {
@@ -999,6 +1029,8 @@ Describe 'Get-PSMutationMergedBaseline' {
         # Writing new verdicts under the old number leaves the document self-contradictory, which
         # is worse than not merging: the score is what everything downstream reads.
         $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
+        # The next merge asks for it, also when the baseline is an older report with no timeout.
+        $doc.timeoutsRepeated | Should-BeTrue
         $doc.mutationScore | Should-Be 66.7
         $doc.killed | Should-Be 2
         $doc.survived | Should-Be 1
@@ -1071,6 +1103,19 @@ Describe 'Get-PSMutationMergedBaseline' {
         $doc.staleEquivalents.Count | Should-Be 2
         $doc.staleEquivalents[0] | Should-BeLikeString 'a.ps1:F:d3 -- *killed it'
         $doc.staleEquivalents[1] | Should-BeLikeString 'a.ps1:F:d9 -- *no such mutant exists'
+    }
+
+    It 'says that the mutant of a declaration was not evaluated when the report lists it as uncovered' {
+        $base = script:Doc
+        $base | Add-Member -NotePropertyName uncoveredMutants -NotePropertyValue @([pscustomobject]@{ File = 'a.ps1'; Function = 'F'; Line = 9; Description = 'd9' })
+        $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z' -Equivalents ([pscustomobject]@{ 'a.ps1:F:d9' = 'a reason' })
+        $doc.staleEquivalents | Should-BeCollection @('a.ps1:F:d9 -- declared equivalent but not evaluated: no covering test runs its line')
+    }
+
+    It 'says the same of a mutant inside an ignored call, which the report only counts' {
+        $row = [pscustomobject]@{ File = 'a.ps1'; Function = 'F'; Line = 9; Description = 'd9' }
+        $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z' -IgnoredRow @($row) -Equivalents ([pscustomobject]@{ 'a.ps1:F:d9' = 'a reason' })
+        $doc.staleEquivalents | Should-BeCollection @('a.ps1:F:d9 -- declared equivalent but not evaluated: it is inside a call to a command that ignoreCalls names')
     }
 
     It 'leaves no wrong declaration as an empty list, not as null' {
