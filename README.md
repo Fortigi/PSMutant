@@ -614,7 +614,16 @@ tests that reach their line first.
 `selectedTests`. `-ResumeFrom` and `-MergeIntoBaseline` refuse a report that was made with it on, unless
 the run has it on itself. The report can name **another test in `KilledBy`** than a run without it.
 
-@@MEASURE@@
+Measured with three workers on a four-core machine, the total time of a run, from start to report:
+
+| run | mutants | try tests first | off | on |
+|---|---|---|---|---|
+| PSMutant 0.9, on itself | 2843 | 1793 | 57 min | 34 min |
+| PSComplexity, on itself | 1709 | 1089 | 8:12 | 7:09 |
+
+Every mutant that was killed with it off was killed with it on, and the other way round. The gain is
+largest where test files are slow and hold many tests. Where a whole file takes a second or two, as in
+PSComplexity, there is little to win.
 
 **It replaces `killersFirst`**, which first tried the tests that had killed a mutant nearby. That could
 count more kinds of wrong kills. A config that still has it stops with an error that names

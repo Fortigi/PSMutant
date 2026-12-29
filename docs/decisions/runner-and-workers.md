@@ -287,7 +287,11 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **The limits on when to measure are about cost, not about safety.** Under ten mutants a file is not
     recorded. Tests run alone only when that costs at most half of what the mutants can take on whole
     files. The first pass is dropped when it would take more than half of the files' time,
-    more than half of the tests in it are not trusted, because its failures would then mostly be repeated.
+    multiplied by the part of its tests that is trusted. Two separate limits were tried first, one on time
+    and one on trust. They dropped quick passes with one trusted test in seven, which are worth trying.
+  - **What the body of a mock reads counts only for the tests in the block that made it.** Counted for every
+    test, one mock that read `$script:paths` made 181 of 296 tests of a file untrusted, because each found
+    another value there alone. Pester removes a mock where its block ends, so no other test can run it.
 
 - **MORE WORKERS IS NOT MONOTONICALLY BETTER, and the `x workers` budget is well calibrated. Both
   were measured, and the second retired an issue rather than closing one** (#217). Interleaved in
