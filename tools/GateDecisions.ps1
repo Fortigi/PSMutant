@@ -650,9 +650,12 @@ function Get-PSMutantHostSuiteFault {
         # that keeps it from an older PowerShell as a third part when it has one.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Found,
         # The same for the tests that passed there. $null when the child did not come to its end.
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [string[]]$Passed
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [string[]]$Passed,
+        # The child ran out of its time and was stopped. Its exit code is then that of the stop.
+        [switch]$TimedOut
     )
     $where = "PowerShell $Version, ${File}:"
+    if ($TimedOut) { return "$where still running at its time limit, so it was stopped. A test hangs there, or the machine was very slow." }
     $started = @(@($Output) -match '^STARTED ')
     if (-not $started) { return "$where that PowerShell never started (exit code $ExitCode), so nothing was proven about this module." }
     # The folder a runtime is in says which version it should be, not which one it is.

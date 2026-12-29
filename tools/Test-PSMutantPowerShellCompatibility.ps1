@@ -59,6 +59,9 @@
 .PARAMETER Lanes
     How many test files run at the same time, each in a process of its own.
 
+.PARAMETER FileMinutes
+    How long one test file may take before it is stopped and reported.
+
 .EXAMPLE
     ./tools/Test-PSMutantPowerShellCompatibility.ps1
 #>
@@ -71,6 +74,7 @@ param(
     [string]$PesterVersion,
     [string]$Expected,
     [int]$Lanes = 4,
+    [double]$FileMinutes = 10,
     # The Pester manifest for this project's own tests. With -Child it means: run those, not the fixture.
     [string]$SuitePester,
     [string[]]$TestFile,
@@ -423,21 +427,31 @@ try {
             $passedFile = Join-Path $using:root "passed-$($_.Version)-$($_.File).txt"
             $pester = [version]$_.Version -lt [version]'7.4' ? $using:olderPester : $using:suitePester
             $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            $ended = $true
             try {
-                $out = & ($using:exeOf)[$_.Version] -NoProfile -File $using:script -Child -SuitePester $pester `
-                    -TestFile (Join-Path $using:repoRoot "tests/$($_.File)") -ResultFile $passedFile 2>&1
-                $code = $LASTEXITCODE
+                $start = [System.Diagnostics.ProcessStartInfo]::new(($using:exeOf)[$_.Version])
+                $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+                foreach ($argument in '-NoProfile', '-File', $using:script, '-Child', '-SuitePester', $pester,
+                    '-TestFile', (Join-Path $using:repoRoot "tests/$($_.File)"), '-ResultFile', $passedFile) { $start.ArgumentList.Add($argument) }
+                $process = [System.Diagnostics.Process]::Start($start)
+                # Both read while it runs: a process whose output nobody reads stops when the pipe is full.
+                $text = $process.StandardOutput.ReadToEndAsync(), $process.StandardError.ReadToEndAsync()
+                $ended = $process.WaitForExit([int]($using:FileMinutes * 60000))
+                # With the workers it started, which would hold the output open.
+                if (-not $ended) { $process.Kill($true); $process.WaitForExit() }
+                $code = $process.ExitCode
+                $out = @($text | ForEach-Object { if ($_.Wait(10000)) { $_.Result -split '\r?\n' } else { 'The rest of the output did not come: a process the tests started still holds it open.' } })
             }
             catch {
                 $out = @("could not launch: $($_.Exception.Message)")
                 $code = 1
             }
             [pscustomobject]@{
-                Version = $_.Version; File = $_.File; ExitCode = $code; Output = $out; Seconds = [int]$clock.Elapsed.TotalSeconds
+                Version = $_.Version; File = $_.File; ExitCode = $code; Output = $out; Seconds = [int]$clock.Elapsed.TotalSeconds; TimedOut = -not $ended
                 Passed  = (Test-Path -LiteralPath $passedFile) ? [string[]]@(Get-Content -LiteralPath $passedFile) : $null
             }
         } | ForEach-Object {
-            $fault = Get-PSMutantHostSuiteFault -Version $_.Version -File $_.File -ExitCode $_.ExitCode -Output $_.Output -Found $found -Passed $_.Passed
+            $fault = Get-PSMutantHostSuiteFault -Version $_.Version -File $_.File -ExitCode $_.ExitCode -Output $_.Output -Found $found -Passed $_.Passed -TimedOut:$_.TimedOut
             Write-Output "  PowerShell $($_.Version) $($_.File): $($fault ? 'FAILED' : "$(@($_.Passed).Count) passed"), $($_.Seconds) s"
             # The warnings the tests cause on purpose only matter beside a failure.
             if ($fault) {

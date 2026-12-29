@@ -323,8 +323,8 @@ Describe 'Get-PSMutantHostSuitePlan' {
 Describe 'Get-PSMutantHostSuiteFault' {
     BeforeAll {
         function LegFault {
-            param([int]$Code = 0, $Output = @('STARTED 7.0.13'), $Found = @("a.ps1`tone", "a.ps1`ttwo", "b.ps1`tthree"), $Passed = @("a.ps1`tone", "a.ps1`ttwo"))
-            Get-PSMutantHostSuiteFault -Version '7.0.13' -File 'a.ps1' -ExitCode $Code -Output $Output -Found $Found -Passed $Passed
+            param([int]$Code = 0, [switch]$TimedOut, $Output = @('STARTED 7.0.13'), $Found = @("a.ps1`tone", "a.ps1`ttwo", "b.ps1`tthree"), $Passed = @("a.ps1`tone", "a.ps1`ttwo"))
+            Get-PSMutantHostSuiteFault -Version '7.0.13' -File 'a.ps1' -ExitCode $Code -Output $Output -Found $Found -Passed $Passed -TimedOut:$TimedOut
         }
     }
 
@@ -337,6 +337,7 @@ Describe 'Get-PSMutantHostSuiteFault' {
         @{ Case = @{ Output = $null }; Say = '*never started (exit code 0)*' }
         @{ Case = @{ Output = @('STARTED 7.0.1') }; Say = '*another version ran (STARTED 7.0.1)*' }
         @{ Case = @{ Code = 2 }; Say = '*Pester did not load there*' }
+        @{ Case = @{ Code = -1; TimedOut = $true }; Say = '*still running at its time limit*' }
         @{ Case = @{ Found = @("b.ps1`tthree") }; Say = '*this host found no test in it*' }
         @{ Case = @{ Passed = $null }; Say = '*stopped before their end*' }
     ) {

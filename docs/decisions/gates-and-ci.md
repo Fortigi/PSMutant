@@ -295,8 +295,8 @@ be withdrawn — and runs, in order:
     Dividing the run changes no verdict, and the two can be combined later.
 
 - **The tests of the module run on every supported PowerShell, on one machine.** A small mutation run was
-  the only thing that ran on 7.0 to 7.5, and it passed while four faults stopped real runs on 7.0 and 7.1.
-  The unit tests found all four at once.
+  the only thing that ran on 7.0 to 7.5, and it passed while five faults stopped real runs on 7.0 and 7.1.
+  The unit tests found four at once, and the fifth, a hang now and then, after some more runs.
 
   - **`EndToEnd.Tests.ps1` runs on the oldest and the newest version only.** It takes twice the time of all
     other files together. On every version the job would need two machines, and then two runs of this
@@ -308,6 +308,8 @@ be withdrawn — and runs, in order:
     in which another version ran than the one meant, fails too. The tag `NeedsPowerShell7.4` keeps a test
     from an older version, and is only for a test whose tool cannot do it there: before 7.4 `Test-Json`
     ignores `if` and `const` in a schema.
+  - **A test file that runs longer than ten minutes is stopped and named.** A hang would otherwise hold the
+    job until its own limit, and then nothing says which test or version it was.
   - **PowerShell 7.0 to 7.3 get a temporary copy of Pester with another build inside.** Pester 6 picks its
     .NET 8 build there, which does not load; its Windows PowerShell build does. When a later Pester drops
     that build, the script says so.
