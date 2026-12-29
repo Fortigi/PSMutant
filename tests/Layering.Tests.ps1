@@ -78,9 +78,6 @@ BeforeAll {
 
         'PSMutation.Runner.ps1 -> PSMutation.Operators.ps1'
         'PSMutation.Runner.ps1 -> PSMutation.Pester.ps1'
-        # Which tests a mutant tries first (#254): what the runner learns from finished mutants,
-        # kept pure and apart so its mutants pay for a cheap suite rather than the runner's.
-        'PSMutation.Runner.ps1 -> PSMutation.Killers.ps1'
         'PSMutation.Runner.ps1 -> PSMutation.Sandbox.ps1'
         # The loop asks which tests cover a mutant and what a finished job says about it. Neither
         # answer knows that there are workers, so nothing points back at the runner.

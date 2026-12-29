@@ -116,12 +116,10 @@ function Get-PSMutationVerdict {
     # own guard for break and continue.
     $killers = @($Run.Killers)
     $errors = @(if ($killers.Count -eq 0) { foreach ($e in $Run.Errors) { $e } })
-    # And the killers by the name a filter matches, which the runner tries first on the mutants
-    # after it (#254). Not published: the row carries Killers, KillerFile and Errors, not KillerPath.
     # KillerFile by a foreach, not @( ): a crashed worker's run has no FailedFile, and @($null) is one
     # empty name, which the report's schema refuses.
     return [pscustomobject]@{
-        Status = 'Killed'; Killers = $killers; KillerPath = @($Run.FailedPath)
+        Status = 'Killed'; Killers = $killers
         KillerFile = @(foreach ($f in $Run.FailedFile) { $f }); Errors = $errors
     }
 }

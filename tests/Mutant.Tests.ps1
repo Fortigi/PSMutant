@@ -5,7 +5,7 @@
 BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     foreach ($f in 'PSMutation.Operators.ps1', 'PSMutation.Sandbox.ps1', 'PSMutation.Pester.ps1',
-        'PSMutation.Output.ps1', 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Killers.ps1',
+        'PSMutation.Output.ps1', 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1',
         'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1') { . (Join-Path $src $f) }
 
     # A tiny fixture "project": a module function + a covering test that dot-sources it.
@@ -105,7 +105,7 @@ Describe 'd' {
             [pscustomobject]@{ Id = 2; Function = 'Get-Unused'; File = $code; Line = 2; Operator = 'BinaryOperator'; Description = '+ -> -'
                 StartOffset = $original.IndexOf('1 + 1') + 2; EndOffset = $original.IndexOf('1 + 1') + 3; Mutated = '-' }
         )
-        $r = Invoke-PSMutationLoop -KillersFirst $true -TimeoutRule ([pscustomobject]@{ Factor = 4; Floor = 15 }) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $cands `
+        $r = Invoke-PSMutationLoop -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $cands `
             -TestsByFile @{ $code = @($test) } -AllTests @($test) -TimeoutSeconds 30 -SandboxRoot $script:proj -Quiet
         @($r | ForEach-Object Status) | Should-BeCollection @('Killed', 'Survived')
         @($r[0].KilledBy) | Should-BeCollection @('needs')

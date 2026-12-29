@@ -1,16 +1,24 @@
-## [0.10.2] - 2026-12-28
+## [0.11.0] - 2026-12-29
 
 ### For consumers
 
-**Nothing changes in how PSMutant runs or scores.** Its largest source file is divided into four, which
-makes the next changes smaller and easier to check. Every mutant keeps the verdict it had, and existing
-configurations and baselines keep working.
+**`killersFirst` is gone, and a config that still has it stops with an error.** Remove the line, also when it
+says `false`. The setting first tried the tests that had killed a mutant nearby, and could count a
+surviving mutant as killed. It was off by default since 0.10.0. Every mutant now runs against its whole
+test files, so a config without the setting runs and scores as before.
+
+**A report made with `killersFirst` on is never merged into or resumed.** `-MergeIntoBaseline` and
+`-ResumeFrom` made an exception for a run that had the setting on too. A report from before 0.10.1 does
+not say whether it was on and is refused as well: run the full set once.
 
 ### Internal
 
+- `PSMutation.Killers.ps1` is gone. `docs/decisions/runner-and-workers.md` records why no mutant starts
+  with a selection of its tests, with the measurements.
 - `PSMutation.Runner.ps1` keeps the workers and the mutant loop. What comes before the first mutant is in
   `PSMutation.Preparation.ps1`, the covered lines and the choice of mutants in `PSMutation.Coverage.ps1`,
-  and what an outcome means in `PSMutation.Verdict.ps1`. Each has its own covering suite.
+  and what an outcome means in `PSMutation.Verdict.ps1`. Each has its own covering suite, and every
+  mutant kept its verdict.
 - The self-mutation run on GitHub is divided by whole files and no longer cuts a file by line number.
 
 ## [0.10.1] - 2026-12-28

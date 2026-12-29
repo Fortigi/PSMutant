@@ -68,7 +68,6 @@ Describe 'Get-PSMutationVerdict' {
         $v = Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Crashed'; Killers = @() })
         $v.Status | Should-Be 'Killed'
         @($v.Killers).Count | Should-Be 0
-        @($v.KillerPath | Where-Object { $_ }).Count | Should-Be 0
     }
 
     It 'carries what Pester reported on a kill that no test made (#329)' {

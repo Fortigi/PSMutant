@@ -242,16 +242,37 @@ because nothing ever reads it back and a gate script has no sandbox to put it in
 The lesson is the general one: a cleanup that matches by NAME is a cleanup that a new name silently
 escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
 
-- **`killersFirst` is off by default and stays off in the self config, because only the whole
-  covering files give the exact verdict.** A test that passed alone on unmutated source can still fail
-  alone on a mutant the whole file lets survive: an earlier test filled a cache, so the mutated line
-  never ran there. `EndToEnd.Tests.ps1` pins that example both ways.
+- **Every mutant runs its whole covering files, because only they give the exact verdict.** Two ways to
+  start with fewer tests were built, and both counted surviving mutants as killed.
 
-  Three ways to keep it on were weighed. Confirming each kill with the whole file costs more than not
-  trying first at all. Calling a test that fails alone a kill makes the score depend on which mutant
-  finished first. Finding the tests that share state, by comparing each test alone and in its file, was
-  built and tried: it runs unmutated source, so it misses state that only the mutant leaves behind and
-  state in a .NET static. A way back needs to run, in file order, every test that reaches the line.
+  *`killersFirst`* first tried the tests that had killed a mutant nearby. A test that passed alone on
+  unmutated source can still fail alone on a mutant the whole file lets survive: an earlier test filled a
+  cache, so the mutated line never ran there. `EndToEnd.Tests.ps1` keeps that example. The setting was on
+  by default from 0.8.0, off from 0.10.0, and is removed in 0.11.0. A config that still has it stops, also
+  with `false`, so that nobody believes it still does something.
+
+  *`selectedTests`* started with the tests that reach the mutated line, plus every test that sets state
+  one of them reads. It was finished but never released (pull request 388). It has to know every way in
+  which one test can depend on another, and PowerShell has too many. A review found about ten kinds of
+  wrong kills. Seen again on a second machine: a value read through `Get-Variable`, a function replaced
+  with `function script:X`, a call through `& ${function:X}`, a script block made by a setup function, and
+  state that the mutant leaves behind and that a skipped test or setup would have reset. The review also
+  named environment variables read in other spellings, preference variables, and mocks of the commands the
+  measurement itself uses. A static of a .NET class cannot be seen at all. Checking one quick kill in
+  twenty with the whole files does not find a rare one.
+
+  The gain was small. Single runs with three workers:
+
+  | what | whole files | `selectedTests` |
+  |---|---|---|
+  | PSMutant, 3408 mutants | 45:27 | 36:04 |
+  | PSComplexity | 8:12 | 7:09 |
+  | one small file, Linux | 0:23 | 0:38 |
+  | one small file, Windows | 0:18 | 1:37 |
+
+  Stricter rules made the repeated examples right again, and would have left an estimated 6 to 7 of the 45
+  minutes. A reader would still have needed a full run for the score to gate on. A new attempt has to
+  explain first how it knows about state nobody named, not how much time it saves.
 
 - **MORE WORKERS IS NOT MONOTONICALLY BETTER, and the `x workers` budget is well calibrated. Both
   were measured, and the second retired an issue rather than closing one** (#217). Interleaved in

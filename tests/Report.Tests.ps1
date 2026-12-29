@@ -1319,7 +1319,7 @@ Describe 'Write-PSMutationPartialReport' {
             $path = Join-Path $script:pRoot "p-$([System.Guid]::NewGuid().ToString('N')).json"
             $null = Write-PSMutationPartialReport -Results $Results -Planned $Planned -ReportPath $path `
                 -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -KillersFirst $true -Provenance $script:pProv
+                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
             return (Get-Content $path -Raw | ConvertFrom-Json)
         }
     }
@@ -1387,8 +1387,8 @@ Describe 'Write-PSMutationPartialReport' {
         @($doc.operators)         | Should-ContainCollection 'BinaryOperator'
         # And whether its rows name every killing test, which a resume cannot work out.
         $doc.killersComplete      | Should-BeTrue
-        # And whether killersFirst decided them, without which a resume is refused.
-        $doc.killersFirst         | Should-BeTrue
+        # And that no shortcut decided them, without which a resume is refused.
+        $doc.killersFirst         | Should-BeFalse
     }
 
     It 'returns the path it wrote, so the caller can name it' {
@@ -1398,7 +1398,7 @@ Describe 'Write-PSMutationPartialReport' {
         $path = Join-Path $script:pRoot "ret-$([System.Guid]::NewGuid().ToString('N')).json"
         $returned = Write-PSMutationPartialReport -Results @() -Planned 3 -ReportPath $path `
             -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -KillersFirst $true -Provenance $script:pProv
+            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
         $returned | Should-Be $path
     }
 
@@ -1444,6 +1444,11 @@ Describe 'the report discloses whether its killer lists are complete' {
         # the presence of another field would be guessing at exactly the point where guessing
         # turns a truncated list into a claim about test quality.
         (script:WriteKb -Complete $Complete -Rows $script:kbRows).killersComplete | Should-Be $Complete
+    }
+
+    It 'says of a whole run that no shortcut decided its kills' {
+        # Merge and resume refuse a report that says otherwise, so with true no report could be used again.
+        (script:WriteKb -Complete $true -Rows $script:kbRows).killersFirst | Should-BeFalse
     }
 
     It 'names the tests that killed nothing ONLY when the lists are complete' {
