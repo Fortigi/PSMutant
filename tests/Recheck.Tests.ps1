@@ -909,6 +909,32 @@ Describe 'Get-PSMutationShortcutFault' {
     }
 }
 
+Describe 'Get-PSMutationSingleTimeoutFault' {
+    It 'accepts <Name>' -ForEach @(
+        @{ Name = 'a report whose timeouts ran twice'; Report = '{ "timeoutsRepeated": true, "mutants": [ { "Status": "TimedOut" } ] }' }
+        # What 0.10.1 wrote, which is as good as a new one when nothing ran out of time.
+        @{ Name = 'an older report with no timeout'; Report = '{ "mutants": [ { "Status": "Killed" }, { "Status": "Survived" } ] }' }
+    ) {
+        Get-PSMutationSingleTimeoutFault -Report ($Report | ConvertFrom-Json) | Should-Be ''
+    }
+
+    It 'refuses a report whose timeouts may have run only once, and counts them' {
+        $report = '{ "mutants": [ { "Status": "TimedOut" }, { "Status": "Killed" }, { "Status": "TimedOut" } ] }' | ConvertFrom-Json
+        Get-PSMutationSingleTimeoutFault -Report $report | Should-Be ('that report counts 2 mutant(s) as killed because they ran ' +
+            'out of time once, which a busy machine can cause too, and those kills would be carried over')
+    }
+
+    It 'is asked by a merge and by a resume' {
+        $report = [pscustomobject]@{ mode = 'Changed'; killersFirst = $false; mutants = @([pscustomobject]@{ Status = 'TimedOut' }) }
+        Get-PSMutationMergeTargetFault -Report $report |
+            Should-BeLikeString 'that report counts 1 mutant*carried over. Run the full set once, then merge into its report.'
+        Mock Test-PSMutationRecheckCompatible { , @() }
+        $report.mode = 'Partial'
+        Get-PSMutationResumeFault -Report $report -SourceHashes @{} -Operators @() -CurrentTests @{} |
+            Should-BeLikeString 'that report counts 1 mutant*carried over. Run the full set to start over.'
+    }
+}
+
 Describe 'Get-PSMutationMergedMutant' {
     BeforeAll {
         function script:Mu([string]$Desc, [string]$Status, [int]$Id = [int]$Desc.Substring(1), [string]$File = 'a.ps1') {
@@ -1000,6 +1026,8 @@ Describe 'Get-PSMutationMergedBaseline' {
         # Writing new verdicts under the old number leaves the document self-contradictory, which
         # is worse than not merging: the score is what everything downstream reads.
         $doc = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{}
+        # The next merge asks for it, also when the baseline is an older report with no timeout.
+        $doc.timeoutsRepeated | Should-BeTrue
         $doc.mutationScore | Should-Be 66.7
         $doc.killed | Should-Be 2
         $doc.survived | Should-Be 1

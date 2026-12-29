@@ -996,6 +996,9 @@ Describe 'a worker in a process of its own (#256)' {
 
         It 'stops after its attempts, says so, and leaves no process behind' {
             Mock New-PSMutationWorkerRunspace { New-FailedStart -WorkerId $WorkerId -Failure 'Debugger' }
+            # Ends the test when nothing else stops the attempts, instead of waiting for a time limit.
+            $script:warnings = 0
+            Mock Write-Warning { if (++$script:warnings -gt 5) { throw 'It never stops starting workers.' } }
             { Get-PSMutationWarmShell -WorkerId 32 -Process -WarningAction SilentlyContinue } |
                 Should-Throw -ExceptionMessage "Worker 32 could not start 3 times in a row: The worker process opened its runspace without a debugger. Its process had ended with exit code 0 and wrote: nothing"
             Should-Invoke New-PSMutationWorkerRunspace -Exactly $script:PSMutationWorkerStartAttempts
