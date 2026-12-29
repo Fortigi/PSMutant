@@ -14,9 +14,9 @@ BeforeAll {
     . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'tools' -AdditionalChildPath 'GateDecisions.ps1')
 }
 
-Describe 'Get-PSMutantLintFault' {
+Describe 'Get-GateLintFault' {
     It 'passes a run that found nothing' {
-        Should-BeNull -Actual (Get-PSMutantLintFault -FindingCount 0)
+        Should-BeNull -Actual (Get-GateLintFault -FindingCount 0)
     }
 
     It 'fails on a single finding' {
@@ -24,13 +24,13 @@ Describe 'Get-PSMutantLintFault' {
         # anything reported at all is a rule somebody decided to keep. A gate that needed two
         # would let every lone Information-severity finding through -- which is the band that
         # was invisible to this gate before the two workflows were made to share one script.
-        Get-PSMutantLintFault -FindingCount 1 | Should-BeLikeString '*lint gate failed*'
+        Get-GateLintFault -FindingCount 1 | Should-BeLikeString '*lint gate failed*'
     }
 
     It 'says how many it found' {
         # The count reaches the message. A gate that reports a failure without a number sends
         # the reader back to run it again to find out how much work it is.
-        Get-PSMutantLintFault -FindingCount 7 | Should-BeLikeString '*7 PSScriptAnalyzer finding*'
+        Get-GateLintFault -FindingCount 7 | Should-BeLikeString '*7 PSScriptAnalyzer finding*'
     }
 }
 
@@ -125,7 +125,7 @@ Describe 'Get-PSMutantUnloadedFile' {
     }
 }
 
-Describe 'Get-PSMutantPinValue' {
+Describe 'Get-GatePinValue' {
     BeforeAll {
         # Shaped like the real .github/pins.env: comments, blank lines, a value containing
         # spaces, and keys that are prefixes of one another.
@@ -141,54 +141,54 @@ Describe 'Get-PSMutantPinValue' {
     }
 
     It 'reads a simple value' {
-        Get-PSMutantPinValue -Line $script:pins -Name 'PESTER_VERSION' | Should-Be '6.1.0'
+        Get-GatePinValue -Line $script:pins -Name 'PESTER_VERSION' | Should-Be '6.1.0'
     }
 
     It 'keeps the spaces in a space-separated value' {
         # PSSA_PATHS is a list. A parser that split on whitespace, or trimmed too eagerly,
         # would hand the analyzer one path or none -- and a gate that scans nothing passes.
-        Get-PSMutantPinValue -Line $script:pins -Name 'PSSA_PATHS' |
+        Get-GatePinValue -Line $script:pins -Name 'PSSA_PATHS' |
             Should-Be './src ./tests ./tools ./PSMutant.psm1 ./PSMutant.psd1'
     }
 
     It 'matches the key in full, not as a prefix' {
         # PSSA_VERSION and PSSA_VERSION_EXTRA both start the same way. A prefix match would
         # silently pin the analyzer to whichever line came first.
-        Get-PSMutantPinValue -Line $script:pins -Name 'PSSA_VERSION' | Should-Be '1.25.0'
+        Get-GatePinValue -Line $script:pins -Name 'PSSA_VERSION' | Should-Be '1.25.0'
     }
 
     It 'splits on the first = only, so a value may contain one' {
-        Get-PSMutantPinValue -Line @('K=a=b') -Name 'K' | Should-Be 'a=b'
+        Get-GatePinValue -Line @('K=a=b') -Name 'K' | Should-Be 'a=b'
     }
 
     It 'ignores comment lines even when they mention the key' {
-        Should-BeNull -Actual (Get-PSMutantPinValue -Line @('# PESTER_VERSION=9.9.9') -Name 'PESTER_VERSION')
+        Should-BeNull -Actual (Get-GatePinValue -Line @('# PESTER_VERSION=9.9.9') -Name 'PESTER_VERSION')
     }
 
     It 'returns nothing for a key that is not there' {
         # The caller turns this into an error naming the key. It has to be distinguishable
         # from an empty value, or a missing pin reads as a deliberate blank.
-        Should-BeNull -Actual (Get-PSMutantPinValue -Line $script:pins -Name 'NO_SUCH_PIN')
+        Should-BeNull -Actual (Get-GatePinValue -Line $script:pins -Name 'NO_SUCH_PIN')
     }
 
     It 'returns nothing for an empty file' {
-        Should-BeNull -Actual (Get-PSMutantPinValue -Line @() -Name 'PESTER_VERSION')
+        Should-BeNull -Actual (Get-GatePinValue -Line @() -Name 'PESTER_VERSION')
     }
 
     It 'ignores a line with no = at all' {
-        Should-BeNull -Actual (Get-PSMutantPinValue -Line @('PESTER_VERSION') -Name 'PESTER_VERSION')
+        Should-BeNull -Actual (Get-GatePinValue -Line @('PESTER_VERSION') -Name 'PESTER_VERSION')
     }
 
     It 'trims surrounding whitespace from the value' {
-        Get-PSMutantPinValue -Line @('K=  v  ') -Name 'K' | Should-Be 'v'
+        Get-GatePinValue -Line @('K=  v  ') -Name 'K' | Should-Be 'v'
     }
 
     It 'reads the real pins.env this repo ships' {
         # The end-to-end check: the parser and the actual file agree. A format change to
         # pins.env that this parser cannot read would otherwise only show up in CI.
         $real = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github' -AdditionalChildPath 'pins.env'
-        Get-PSMutantPinValue -Line (Get-Content $real) -Name 'PSSA_PATHS' | Should-BeLikeString '*./src*'
-        Should-NotBeNull -Actual (Get-PSMutantPinValue -Line (Get-Content $real) -Name 'PSSA_VERSION')
+        Get-GatePinValue -Line (Get-Content $real) -Name 'PSSA_PATHS' | Should-BeLikeString '*./src*'
+        Should-NotBeNull -Actual (Get-GatePinValue -Line (Get-Content $real) -Name 'PSSA_VERSION')
     }
 }
 
@@ -307,32 +307,32 @@ Describe 'Get-PSMutantYamlText' {
     }
 }
 
-Describe 'Get-PSMutantProcessStateFault' {
+Describe 'Get-GateProcessStateFault' {
     It 'says nothing about a run that put everything back' {
-        Get-PSMutantProcessStateFault -Before @{ 'env:PATH' = '/usr/bin'; 'env:HOME' = '/home/x' } `
+        Get-GateProcessStateFault -Before @{ 'env:PATH' = '/usr/bin'; 'env:HOME' = '/home/x' } `
             -After @{ 'env:PATH' = '/usr/bin'; 'env:HOME' = '/home/x' } | Should-BeNull
     }
 
     It 'says nothing when there was nothing to compare' {
         # Paired with the case above rather than left out: an empty environment must read as
         # clean, not as every variable having been removed.
-        Get-PSMutantProcessStateFault -Before @{} -After @{} | Should-BeNull
+        Get-GateProcessStateFault -Before @{} -After @{} | Should-BeNull
     }
 
     It 'names a variable the run added' {
-        Get-PSMutantProcessStateFault -Before @{} -After @{ 'env:PSMUT_LEAK' = '1' } |
+        Get-GateProcessStateFault -Before @{} -After @{ 'env:PSMUT_LEAK' = '1' } |
             Should-BeLikeString '*added: env:PSMUT_LEAK*'
     }
 
     It 'names a variable the run removed' {
         # This repo's actual failure: Output.Tests.ps1 cleared GITHUB_ACTIONS in an AfterEach and
         # never put it back, so every file after it ran in a different environment.
-        Get-PSMutantProcessStateFault -Before @{ 'env:GITHUB_ACTIONS' = 'true' } -After @{} |
+        Get-GateProcessStateFault -Before @{ 'env:GITHUB_ACTIONS' = 'true' } -After @{} |
             Should-BeLikeString '*removed: env:GITHUB_ACTIONS*'
     }
 
     It 'names a variable the run changed' {
-        Get-PSMutantProcessStateFault -Before @{ 'env:TERM' = 'xterm' } -After @{ 'env:TERM' = 'dumb' } |
+        Get-GateProcessStateFault -Before @{ 'env:TERM' = 'xterm' } -After @{ 'env:TERM' = 'dumb' } |
             Should-BeLikeString '*changed: env:TERM*'
     }
 
@@ -340,7 +340,7 @@ Describe 'Get-PSMutantProcessStateFault' {
         # The comparison is -cne, not -ne. A case-insensitive compare calls 'true' and 'True'
         # equal, and a variable read case-sensitively downstream is then reported as untouched.
         # The one input that tells the two operators apart.
-        Get-PSMutantProcessStateFault -Before @{ 'env:CI' = 'true' } -After @{ 'env:CI' = 'TRUE' } |
+        Get-GateProcessStateFault -Before @{ 'env:CI' = 'true' } -After @{ 'env:CI' = 'TRUE' } |
             Should-BeLikeString '*changed: env:CI*'
     }
 
@@ -348,7 +348,7 @@ Describe 'Get-PSMutantProcessStateFault' {
         # Not tidiness. An environment variable holds tokens as often as it holds flags, and this
         # message is printed into a build log anyone can read. The key says which variable; the
         # value would say what it was.
-        $fault = Get-PSMutantProcessStateFault -Before @{ 'env:TOKEN' = 'ghp_secret' } `
+        $fault = Get-GateProcessStateFault -Before @{ 'env:TOKEN' = 'ghp_secret' } `
             -After @{ 'env:TOKEN' = 'ghp_other' }
         $fault | Should-BeLikeString '*env:TOKEN*'
         $fault | Should-NotBeLikeString '*ghp_secret*'
@@ -358,7 +358,7 @@ Describe 'Get-PSMutantProcessStateFault' {
     It 'reports all three kinds at once, and every key in each' {
         # One fault per run, so a message that stopped at the first kind would send the reader
         # back for another round per variable.
-        $fault = Get-PSMutantProcessStateFault `
+        $fault = Get-GateProcessStateFault `
             -Before @{ 'env:GONE_A' = '1'; 'env:GONE_B' = '1'; 'env:SAME' = 'x'; 'env:MOVED' = 'x' } `
             -After @{ 'env:SAME' = 'x'; 'env:MOVED' = 'y'; 'env:NEW' = '1' }
         $fault | Should-BeLikeString '*added: env:NEW*'
@@ -488,7 +488,7 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         foreach ($k in 'PESTER_VERSION', 'PESTER_COMPAT_VERSIONS', 'PESTER_COMPAT_EXEMPT_MINORS',
             'PS_COMPAT_VERSIONS', 'PS_COMPAT_EXEMPT_MINORS', 'PS_COMPAT_PESTER', 'PSSA_VERSION',
             'PSCOMPLEXITY_VERSION', 'CONVERTTOSARIF_VERSION', 'PSSA_PATHS') {
-            Get-PSMutantPinValue -Line $script:pinLines -Name $k |
+            Get-GatePinValue -Line $script:pinLines -Name $k |
                 Should-NotBeNull -Because "pins.env must define $k"
         }
     }
@@ -498,7 +498,7 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         # minor disappearing means a range nobody tests any more. No exact-version assertion
         # here for the same reason -- every leg is the newest patch of its minor, including the
         # floor's, so pinning one exactly would freeze the single leg the rule says should move.
-        $versions = @((Get-PSMutantPinValue -Line $script:pinLines -Name 'PESTER_COMPAT_VERSIONS') -split ' ' |
+        $versions = @((Get-GatePinValue -Line $script:pinLines -Name 'PESTER_COMPAT_VERSIONS') -split ' ' |
                 Where-Object { $_ })
         $minors = @($versions | ForEach-Object { $v = [version]$_; "$($v.Major).$($v.Minor)" })
         foreach ($m in '5.2', '5.3', '5.4', '5.5', '5.6', '5.7', '5.8', '5.9', '6.0', '6.1', '6.2', '6.3') {
@@ -516,7 +516,7 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         # So the claim is one anchored sentence the file carries deliberately, and it is compared
         # for EQUALITY. Rewording that sentence fails here rather than leaving it unchecked.
         $claude = Get-Content -LiteralPath (Join-Path $script:repoRoot 'CLAUDE.md') -Raw
-        $estate = Get-PSMutantPinValue -Line $script:pinLines -Name 'PESTER_VERSION'
+        $estate = Get-GatePinValue -Line $script:pinLines -Name 'PESTER_VERSION'
         $pattern = '\*\*The test estate\*\* is pinned to exactly \*\*(?<v>\d+\.\d+\.\d+)\*\*'
         $found = [regex]::Match($claude, $pattern)
         $found.Success | Should-BeTrue -Because "CLAUDE.md no longer matches /$pattern/, so nothing checks the estate pin it states"
@@ -534,7 +534,7 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         # still a compatibility leg, so a rule that only asked "is this version pinned somewhere"
         # would have passed on exactly the wording that was wrong.
         $readme = Get-Content -LiteralPath (Join-Path $script:repoRoot 'README.md') -Raw
-        $estate = Get-PSMutantPinValue -Line $script:pinLines -Name 'PESTER_VERSION'
+        $estate = Get-GatePinValue -Line $script:pinLines -Name 'PESTER_VERSION'
 
         foreach ($pattern in 'written against \*\*Pester (?<v>\d+\.\d+\.\d+)\*\*',
             'Import-Module Pester -RequiredVersion (?<v>\d+\.\d+\.\d+)') {
@@ -561,8 +561,8 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         # which is the vacuous shape every other list check here is written to avoid.
         $named.Count | Should-BeGreaterThan 0 -Because 'a README naming no Pester would pass this vacuously'
 
-        $allowed = @(Get-PSMutantPinValue -Line $script:pinLines -Name 'PESTER_VERSION') +
-            @((Get-PSMutantPinValue -Line $script:pinLines -Name 'PESTER_COMPAT_VERSIONS') -split ' ' |
+        $allowed = @(Get-GatePinValue -Line $script:pinLines -Name 'PESTER_VERSION') +
+            @((Get-GatePinValue -Line $script:pinLines -Name 'PESTER_COMPAT_VERSIONS') -split ' ' |
                 Where-Object { $_ }) +
             @(Get-PSMutantPesterFloor -Line (Get-Content -LiteralPath (Join-Path $script:repoRoot 'src/PSMutation.Pester.ps1')))
         foreach ($v in $named) {
@@ -579,7 +579,7 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         # The ceiling is open on purpose: the runners' own PowerShell is newer than anything
         # listed, the ordinary suite covers it, and that exemption is declared in pins.env
         # rather than left as a silence.
-        $versions = @((Get-PSMutantPinValue -Line $script:pinLines -Name 'PS_COMPAT_VERSIONS') -split ' ' |
+        $versions = @((Get-GatePinValue -Line $script:pinLines -Name 'PS_COMPAT_VERSIONS') -split ' ' |
                 Where-Object { $_ })
         $minors = @($versions | ForEach-Object { $v = [version]$_; "$($v.Major).$($v.Minor)" })
 
@@ -600,9 +600,9 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         # anything. Asserting the shape here means a typo fails in the suite rather than as a
         # weekly issue nobody reads. Both lists, because the watcher reads both: a rule asserted
         # for one of them is how the two came to differ without anybody deciding they should.
-        $exempt = @((Get-PSMutantPinValue -Line $script:pinLines -Name $ExemptKey) -split ' ' |
+        $exempt = @((Get-GatePinValue -Line $script:pinLines -Name $ExemptKey) -split ' ' |
                 Where-Object { $_ })
-        $minors = @((Get-PSMutantPinValue -Line $script:pinLines -Name $ListKey) -split ' ' |
+        $minors = @((Get-GatePinValue -Line $script:pinLines -Name $ListKey) -split ' ' |
                 Where-Object { $_ } | ForEach-Object { $v = [version]$_; "$($v.Major).$($v.Minor)" })
         $minors.Count | Should-BeGreaterThan 0 -Because "$ListKey must hold legs, or there is nothing to compare an exemption with"
         foreach ($e in $exempt) {
@@ -617,9 +617,9 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         # after the runner image moves fails here, naming the cause, instead of the old minor
         # losing all coverage while the weekly watcher stays quiet. Reading the variable is safe
         # beside parallel workers; only WRITING process state races.
-        $exempt = @((Get-PSMutantPinValue -Line $script:pinLines -Name 'PS_COMPAT_EXEMPT_MINORS') -split ' ' |
+        $exempt = @((Get-GatePinValue -Line $script:pinLines -Name 'PS_COMPAT_EXEMPT_MINORS') -split ' ' |
                 Where-Object { $_ })
-        $faults = @(Get-PSMutantExemptHostFault -ExemptMinor $exempt -HostVersion $PSVersionTable.PSVersion)
+        $faults = @(Get-GateExemptHostFault -ExemptMinor $exempt -HostVersion $PSVersionTable.PSVersion)
         $faults -join [Environment]::NewLine | Should-Be '' -Because "this host runs PowerShell $($PSVersionTable.PSVersion)"
     }
 
@@ -629,7 +629,7 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         # repeated, so this fails when either side moves alone.
         $floor = [version](Get-PSMutantPesterFloor -Line (
                 Get-Content -LiteralPath (Join-Path $script:repoRoot 'src/PSMutation.Pester.ps1')))
-        $versions = @((Get-PSMutantPinValue -Line $script:pinLines -Name 'PESTER_COMPAT_VERSIONS') -split ' ' |
+        $versions = @((Get-GatePinValue -Line $script:pinLines -Name 'PESTER_COMPAT_VERSIONS') -split ' ' |
                 Where-Object { $_ })
         $lowest = @($versions | ForEach-Object { [version]$_ } | Sort-Object)[0]
         "$($lowest.Major).$($lowest.Minor)" | Should-Be "$($floor.Major).$($floor.Minor)"
@@ -641,8 +641,8 @@ Describe 'the shipped pins.env is itself a claim, so it is asserted here' {
         $floor = Get-PSMutantPesterFloor -Line (
             Get-Content -LiteralPath (Join-Path $script:repoRoot 'src/PSMutation.Pester.ps1'))
         Should-BeNull -Actual (Get-PSMutantCompatPinFault `
-                -EstateVersion (Get-PSMutantPinValue -Line $script:pinLines -Name 'PESTER_VERSION') `
-                -CompatVersion @((Get-PSMutantPinValue -Line $script:pinLines -Name 'PESTER_COMPAT_VERSIONS') -split ' ' |
+                -EstateVersion (Get-GatePinValue -Line $script:pinLines -Name 'PESTER_VERSION') `
+                -CompatVersion @((Get-GatePinValue -Line $script:pinLines -Name 'PESTER_COMPAT_VERSIONS') -split ' ' |
                     Where-Object { $_ }) `
                 -FloorVersion $floor)
     }
@@ -689,7 +689,7 @@ Describe 'the declared PowerShell floor and the legs that execute it' {
         # the part a fixture cannot certify.
         $root = Split-Path -Parent $PSScriptRoot
         $declared = (Import-PowerShellDataFile (Join-Path $root 'PSMutant.psd1')).PowerShellVersion
-        $legs = @((Get-PSMutantPinValue -Line (Get-Content (Join-Path $root '.github/pins.env')) `
+        $legs = @((Get-GatePinValue -Line (Get-Content (Join-Path $root '.github/pins.env')) `
                     -Name 'PS_COMPAT_VERSIONS') -split ' ' | Where-Object { $_ })
         Should-BeNull -Actual (Get-PSMutantHostFloorFault -Declared $declared -Leg $legs)
     }
@@ -702,23 +702,23 @@ Describe 'the declared PowerShell floor and the legs that execute it' {
         # not about this module. A gate over a module that does NOT drive Pester needs no such
         # pin; this one does, because driving Pester is what it is for.
         $root = Split-Path -Parent $PSScriptRoot
-        $pinned = Get-PSMutantPinValue -Line (Get-Content (Join-Path $root '.github/pins.env')) -Name 'PS_COMPAT_PESTER'
+        $pinned = Get-GatePinValue -Line (Get-Content (Join-Path $root '.github/pins.env')) -Name 'PS_COMPAT_PESTER'
         $pinned | Should-NotBeNull -Because 'PS_COMPAT_PESTER must name the Pester the PowerShell legs run under'
         [version]$pinned | Should-BeLessThan ([version]'6.0.0')
     }
 }
 
-Describe 'Get-PSMutantExemptHostFault' {
+Describe 'Get-GateExemptHostFault' {
     It 'accepts an exemption that names the host minor, whatever its patch' {
         # Patch is deliberately ignored: the runner image takes 7.6.1 without anyone deciding it,
         # and a check that failed on that would be muted within a week.
-        @(Get-PSMutantExemptHostFault -ExemptMinor @('7.6') -HostVersion '7.6.1').Count | Should-Be 0
+        @(Get-GateExemptHostFault -ExemptMinor @('7.6') -HostVersion '7.6.1').Count | Should-Be 0
     }
 
     It 'reports an exemption the host has moved past, naming both minors and the fix' {
         # The failure #230 is about: the runner moves to 7.7, and 7.6 keeps its exemption while
         # nothing runs it any more.
-        $f = @(Get-PSMutantExemptHostFault -ExemptMinor @('7.6') -HostVersion '7.7.0')
+        $f = @(Get-GateExemptHostFault -ExemptMinor @('7.6') -HostVersion '7.7.0')
         $f.Count | Should-Be 1
         $f[0] | Should-BeLikeString 'EXEMPTION: PowerShell 7.6 is exempted*this host runs 7.7.0.*'
         $f[0] | Should-BeLikeString '*Move 7.6 into PS_COMPAT_VERSIONS as a downloaded leg, and exempt 7.7 instead.'
@@ -726,20 +726,20 @@ Describe 'Get-PSMutantExemptHostFault' {
 
     It 'compares the minor, not the major alone' {
         # 7.6 against a 7.60 host would pass a major-only or a prefix comparison.
-        @(Get-PSMutantExemptHostFault -ExemptMinor @('7.6') -HostVersion '7.60.0').Count | Should-Be 1
+        @(Get-GateExemptHostFault -ExemptMinor @('7.6') -HostVersion '7.60.0').Count | Should-Be 1
     }
 
     It 'judges each exemption on its own' {
-        $f = @(Get-PSMutantExemptHostFault -ExemptMinor @('7.5', '7.6', '7.4') -HostVersion '7.6.0')
+        $f = @(Get-GateExemptHostFault -ExemptMinor @('7.5', '7.6', '7.4') -HostVersion '7.6.0')
         ($f | ForEach-Object { $_.Split(' ')[2] }) -join ',' | Should-Be '7.5,7.4'
     }
 
     It 'has nothing to say about an empty exemption list' {
-        @(Get-PSMutantExemptHostFault -ExemptMinor @() -HostVersion '7.6.0').Count | Should-Be 0
+        @(Get-GateExemptHostFault -ExemptMinor @() -HostVersion '7.6.0').Count | Should-Be 0
     }
 }
 
-Describe 'Get-PSMutantVersionListFault' {
+Describe 'Get-GateVersionListFault' {
     BeforeAll {
         # One shape reused: three legs at 5.0/5.1/6.0, and a feed that has more.
         $script:ours = @('5.0.4', '5.1.1', '6.0.1')
@@ -749,21 +749,21 @@ Describe 'Get-PSMutantVersionListFault' {
     It 'says nothing when every leg is the newest patch of its minor' {
         # The kept case. Without it every assertion below would pass against a function that
         # returned a fault for everything.
-        @(Get-PSMutantVersionListFault -Name 'X' -Ours $script:ours -Available $script:feed).Count | Should-Be 0
+        @(Get-GateVersionListFault -Name 'X' -Ours $script:ours -Available $script:feed).Count | Should-Be 0
     }
 
     It 'reports a leg that is no longer the newest patch of its minor' {
-        (Get-PSMutantVersionListFault -Name 'X' -Ours @('5.0.1', '5.1.1', '6.0.1') -Available $script:feed) -join ' ' |
+        (Get-GateVersionListFault -Name 'X' -Ours @('5.0.1', '5.1.1', '6.0.1') -Available $script:feed) -join ' ' |
             Should-BeLikeString '*PATCH: X leg 5.0.1 is superseded by 5.0.4*'
     }
 
     It 'reports a released minor that no leg covers' {
-        (Get-PSMutantVersionListFault -Name 'X' -Ours @('5.0.4', '6.0.1') -Available $script:feed) -join ' ' |
+        (Get-GateVersionListFault -Name 'X' -Ours @('5.0.4', '6.0.1') -Available $script:feed) -join ' ' |
             Should-BeLikeString '*MINOR: X 5.1 has been released*'
     }
 
     It 'reports a whole major that nothing tests' {
-        (Get-PSMutantVersionListFault -Name 'X' -Ours @('5.0.4', '5.1.1') -Available $script:feed) -join ' ' |
+        (Get-GateVersionListFault -Name 'X' -Ours @('5.0.4', '5.1.1') -Available $script:feed) -join ' ' |
             Should-BeLikeString '*MAJOR: X 6.x exists*'
     }
 
@@ -771,17 +771,17 @@ Describe 'Get-PSMutantVersionListFault' {
         # The floor. The feed holds 4.9.0 and the promise starts at 5.0 -- reporting it would be a
         # gap in a range the module never claimed, and the first run of this check did exactly that
         # for two whole Pester majors.
-        (Get-PSMutantVersionListFault -Name 'X' -Ours $script:ours -Available $script:feed) -join ' ' |
+        (Get-GateVersionListFault -Name 'X' -Ours $script:ours -Available $script:feed) -join ' ' |
             Should-NotBeLikeString '*4.9*'
     }
 
     It 'honours an exemption for a minor nobody covers' {
-        @(Get-PSMutantVersionListFault -Name 'X' -Ours @('5.0.4', '6.0.1') -Available $script:feed -ExemptMinor @('5.1')).Count |
+        @(Get-GateVersionListFault -Name 'X' -Ours @('5.0.4', '6.0.1') -Available $script:feed -ExemptMinor @('5.1')).Count |
             Should-Be 0
     }
 
     It 'refuses an exemption for a version that was never released' {
-        (Get-PSMutantVersionListFault -Name 'X' -Ours $script:ours -Available $script:feed -ExemptMinor @('9.9')) -join ' ' |
+        (Get-GateVersionListFault -Name 'X' -Ours $script:ours -Available $script:feed -ExemptMinor @('9.9')) -join ' ' |
             Should-BeLikeString '*EXEMPTION: X 9.9 is exempted but has never been released*'
     }
 
@@ -789,24 +789,24 @@ Describe 'Get-PSMutantVersionListFault' {
         # Both halves of a contradiction are faults, because either one alone is a lie about the
         # list: an exemption that is also tested has stopped describing anything, exactly like a
         # stale equivalence declaration.
-        (Get-PSMutantVersionListFault -Name 'X' -Ours $script:ours -Available $script:feed -ExemptMinor @('5.1')) -join ' ' |
+        (Get-GateVersionListFault -Name 'X' -Ours $script:ours -Available $script:feed -ExemptMinor @('5.1')) -join ' ' |
             Should-BeLikeString '*exempted and also covered by a leg*'
     }
 
     It 'reports an unreachable feed rather than reading silence as good news' {
-        (Get-PSMutantVersionListFault -Name 'X' -Ours $script:ours -Available @()) -join ' ' |
+        (Get-GateVersionListFault -Name 'X' -Ours $script:ours -Available @()) -join ' ' |
             Should-BeLikeString '*could not be checked*'
     }
 
     It 'reports an empty list rather than passing over nothing' {
-        (Get-PSMutantVersionListFault -Name 'X' -Ours @() -Available $script:feed) -join ' ' |
+        (Get-GateVersionListFault -Name 'X' -Ours @() -Available $script:feed) -join ' ' |
             Should-BeLikeString '*no compatibility versions pinned*'
     }
 
     It 'survives a prerelease string in the feed' {
         # A gallery feed answers with things like 6.2.0-beta1, which [version] refuses outright. One
         # such entry must not fail the whole check -- and its MINOR still counts as released.
-        (Get-PSMutantVersionListFault -Name 'X' -Ours $script:ours -Available ($script:feed + '6.2.0-beta1')) -join ' ' |
+        (Get-GateVersionListFault -Name 'X' -Ours $script:ours -Available ($script:feed + '6.2.0-beta1')) -join ' ' |
             Should-BeLikeString '*MINOR: X 6.2*'
     }
 }
@@ -866,10 +866,12 @@ Describe 'Get-PSMutantGatePlan' {
 
     It 'runs self-mutation for the scripts that divide it and judge it' {
         # A mistake in one of them can leave mutants out, and only the run itself would show it.
-        foreach ($f in 'tools/MutationParts.ps1', 'tools/Invoke-PSMutantMutationPart.ps1', 'tools/GateDecisions.ps1') {
+        foreach ($f in 'tools/MutationParts.ps1', 'tools/Invoke-PSMutantMutationPart.ps1', 'tools/GateDecisions.ps1', 'tools/shared/CiJobs.ps1') {
             Should-BeTrue -Actual (Plan @($f)).SelfMutation -Because $f
         }
-        Should-BeTrue -Actual (Plan @('tools/GateDecisions.ps1')).Compatibility
+        foreach ($f in 'tools/GateDecisions.ps1', 'tools/shared/CiJobs.ps1') {
+            Should-BeTrue -Actual (Plan @($f)).Compatibility -Because $f
+        }
     }
 
     It 'runs both for the script that decides whether they run' {
@@ -1276,15 +1278,15 @@ Describe 'Get-PSMutantMissingCheckFault' {
     }
 }
 
-Describe 'Get-PSMutantJobResultFault' {
+Describe 'Get-GateJobResultFault' {
     It 'names a job that was <_>, and only that one' -ForEach 'failure', 'cancelled', 'skipped', '' {
-        $f = @(Get-PSMutantJobResultFault -Result @{ gates = 'success'; mutation = $_ })
+        $f = @(Get-GateJobResultFault -Result @{ gates = 'success'; mutation = $_ })
         $f.Count | Should-Be 1
         $f[0] | Should-Be "The job 'mutation' did not succeed: its result is '$_'."
     }
 
     It 'refuses an empty list, which has no failure in it either' {
-        @(Get-PSMutantJobResultFault -Result @{}) -join ' ' | Should-BeLikeString 'No job results*'
+        @(Get-GateJobResultFault -Result @{}) -join ' ' | Should-BeLikeString 'No job results*'
     }
 }
 

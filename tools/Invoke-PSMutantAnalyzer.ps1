@@ -69,7 +69,7 @@ function Get-PSMutantPin {
     # The workflows load pins.env into $env: after checkout, so in CI this reads the
     # environment. Run by hand there is no such step, and falling back to the file is what
     # stops a local run from using a different analyzer or a different path list than the
-    # gate does. The parsing itself is Get-PSMutantPinValue, which is tested.
+    # gate does. The parsing itself is Get-GatePinValue, which is tested.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Name)
@@ -78,7 +78,7 @@ function Get-PSMutantPin {
     if ($fromEnv) { return $fromEnv }
 
     $pins = Join-Path -Path $repoRoot -ChildPath '.github' -AdditionalChildPath 'pins.env'
-    $value = Get-PSMutantPinValue -Line (Get-Content $pins) -Name $Name
+    $value = Get-GatePinValue -Line (Get-Content $pins) -Name $Name
     if (-not $value) { throw "$Name is set neither in the environment nor in $pins." }
     return $value
 }
@@ -121,7 +121,7 @@ if ($PassThru) { return $findings }
 #
 # Printed before the throw, because a gate that says how many findings there are without saying
 # what they were sends the reader back to run it again.
-$fault = Get-PSMutantLintFault -FindingCount $findings.Count
+$fault = Get-GateLintFault -FindingCount $findings.Count
 if ($fault) {
     Write-Host ($findings | Format-Table Severity, RuleName, ScriptName, Line, Message -AutoSize | Out-String)
     throw $fault

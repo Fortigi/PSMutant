@@ -5,18 +5,19 @@
 # is watching the workflows every other gate runs inside.
 #
 # What this gate is FOR is drift between two repositories, not the correctness of one. This module
-# and the one it is paired with gate each other, so it is easy to assume their CI is comparable --
-# and for a long time it was not, in thirteen ways, with nothing comparing them. The rules below are stated as
-# SHAPE rather than by file name (an action pinned to a SHA, a lint gate that is not spelled
-# inline) so that this file is byte-identical in both repos apart from the command prefix. Diffing
-# the two copies is then the comparison, and a rule one repo declines is a deletion somebody has to
-# argue for in a diff rather than a silence.
+# and the one it is paired with gate each other, so it is easy to assume their CI is comparable, and
+# a gap is only visible from outside either repo. The rules below are stated as SHAPE rather than by
+# file name (an action pinned to a SHA, a lint gate that is not spelled inline), so that both repos
+# can run the same file, and a rule one repo declines is a deletion somebody has to argue for.
+#
+# This file is the same, byte for byte, in Fortigi/PSComplexity and Fortigi/PSMutant. Change it in
+# both; PSComplexity compares the two folders every week. Its names carry neither module's prefix.
 #
 # Text, not a parsed document, and that is a deliberate limitation: PowerShell has no YAML parser
 # in the box, pinning one would add a dependency to the gate that watches the dependencies, and
 # every rule here is about a line that either appears or does not.
 
-function Get-PSMutantWorkflowCode {
+function Get-GateWorkflowCode {
     # Workflow text with comments removed, for the rules that ask what a workflow DOES.
     #
     # A capability named only in a comment is not a capability, and the two are indistinguishable
@@ -35,7 +36,7 @@ function Get-PSMutantWorkflowCode {
     return $out.ToArray()
 }
 
-function Get-PSMutantWorkflowFact {
+function Get-GateWorkflowFact {
     # Everything the rules ask about one workflow, read once.
     #
     # Separated from the judging below because the parsing is where a regex is wrong and the judging
@@ -46,7 +47,7 @@ function Get-PSMutantWorkflowFact {
         [Parameter(Mandatory)] [string]$Name,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line
     )
-    $code = @(Get-PSMutantWorkflowCode -Line $Line)
+    $code = @(Get-GateWorkflowCode -Line $Line)
 
     $cancel = $null
     $failFast = $null
@@ -91,7 +92,7 @@ function Get-PSMutantWorkflowFact {
     }
 }
 
-function Get-PSMutantWorkflowGuardFault {
+function Get-GateWorkflowGuardFault {
     # The four guards every workflow owes regardless of what it does.
     #
     # Split from the tooling rules below to stay inside the complexity ceiling this repo gates
@@ -120,7 +121,7 @@ function Get-PSMutantWorkflowGuardFault {
     return $faults.ToArray()
 }
 
-function Get-PSMutantWorkflowToolingFault {
+function Get-GateWorkflowToolingFault {
     # How a workflow gets its tools, and whether it does its own gating inline.
     #
     # Every rule here is a way the two repositories drifted apart before anything compared them: a
@@ -150,7 +151,7 @@ function Get-PSMutantWorkflowToolingFault {
     return $faults.ToArray()
 }
 
-function Get-PSMutantParityFault {
+function Get-GateParityFault {
     # Every parity fault across a repository's workflows. Empty means the two repos agree, to the
     # extent anything here can tell.
     #
@@ -171,8 +172,8 @@ function Get-PSMutantParityFault {
         return $faults.ToArray()
     }
     foreach ($f in $Fact) {
-        $faults.AddRange([string[]]@(Get-PSMutantWorkflowGuardFault -Fact $f))
-        $faults.AddRange([string[]]@(Get-PSMutantWorkflowToolingFault -Fact $f))
+        $faults.AddRange([string[]]@(Get-GateWorkflowGuardFault -Fact $f))
+        $faults.AddRange([string[]]@(Get-GateWorkflowToolingFault -Fact $f))
     }
 
     $publish = @($Fact | Where-Object { $_.Name -eq $PublishName })
