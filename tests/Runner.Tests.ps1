@@ -1121,6 +1121,8 @@ Describe 'Invoke-PSMutationSandboxWrite' {
     It 'stops after its attempts, naming the file and why the run cannot go on' {
         $script:PSMutationSandboxWriteAttempts = 3
         Mock Write-PSMutationFile { $script:calls++; throw [System.IO.IOException]::new('The file is in use.', -2147024864) }
+        # Ends the test when nothing else stops the attempts, instead of waiting for a time limit.
+        Mock Start-Sleep { if ($script:calls -gt 5) { throw 'It never stops writing.' } }
         { Invoke-PSMutationSandboxWrite -Path 'C:\box\a.ps1' -Content 'x' } |
             Should-Throw -ExceptionMessage 'Another process held the sandbox file C:\box\a.ps1 through 3 attempts to write it, so the sandbox cannot be put back, and the mutants after it would run against the wrong code: The file is in use.'
         $script:calls | Should-Be 3
