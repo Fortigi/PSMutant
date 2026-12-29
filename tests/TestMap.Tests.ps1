@@ -59,14 +59,16 @@ Describe 'd' {
 '@
         $script:label = 'tests [x]/v.Tests.ps1'
         [System.IO.File]::WriteAllText((Join-Path $script:root $script:label), (Get-PSMutationRecordHook -Text $text -Label $script:label))
-        # Short names a test can use as well. The fixture sets none of them.
-        $script:ordinary = 'x', 'm', 'v', 'i', 'key', 'state', 'found', 'before', 'variables', 'modules', 'setup', 'start', 'hit', 'times', 'value'
+        # Short names a test can use as well. The fixture sets none of them, and one that whoever
+        # started this run has set is left out, because the recorder runs in this process here.
+        $script:ordinary = 'x', 'm', 'v', 'i', 'key', 'state', 'found', 'before', 'variables', 'modules', 'setup', 'start', 'hit', 'times', 'value' |
+            Where-Object { -not (Get-Variable -Name $_ -ErrorAction Ignore) }
         $script:argument = @{ psmRoot = $script:root; psmTests = @($script:label); psmSource = @('src/v.psm1')
             psmWatch = @('cache', 'drive', 'own', 'table', 'bad', 'n', 'late', 'env:PSMUT_RECORDER_FIXTURE', 'nowhere', 'own_module', 'module_path', 'deep', 'deeper', 'process', 'number', 'type', 'same_process') + $script:ordinary
             psmGlobal = @('psmutrecorderfixture', 'lastexitcode'); psmFunction = @('Get-Never', 'Get-Double') }
         function script:Clear-Left {
             Remove-Item (Join-Path $script:root 'left.txt') -ErrorAction Ignore
-            foreach ($e in 'PSMUT_RECORDER_FIXTURE', 'PSMUT_RECORDER_CASE') { [System.Environment]::SetEnvironmentVariable($e, $null) }
+            foreach ($e in 'PSMUT_RECORDER_FIXTURE', 'PSMUT_RECORDER_CASE') { Remove-Item "env:$e" -ErrorAction Ignore }
             Remove-Variable -Name PSMutRecorderFixture -Scope Global -ErrorAction Ignore
         }
         function script:Record { param([hashtable]$Extra = @{})
