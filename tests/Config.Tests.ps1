@@ -2046,7 +2046,7 @@ Describe 'ConvertTo-PSMutationChangedLineRecord' {
             $script:recA = [System.Collections.Generic.HashSet[int]]@(30, 4, 17)
         }
         $out = ConvertTo-PSMutationChangedLineRecord -ChangedLines $lines -Mutate @($script:recA, $script:recB, $script:recC) -ConfigByPath $script:recMap
-        # The joined text, because Should-BeCollection does not check the order.
+        # The joined text, because the order is part of the claim.
         (@($out.Keys) -join ',') | Should-Be 'src/a.ps1,src/c.ps1'
         ($out['src/a.ps1'] -join ',') | Should-Be '4,17,30'
         ($out['src/c.ps1'] -join ',') | Should-Be '2,9'

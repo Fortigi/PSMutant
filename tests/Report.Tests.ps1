@@ -2753,7 +2753,7 @@ Describe 'one mutant declared twice (#262)' {
         $eq = [pscustomobject]@{ 'a.ps1:F:0 -> 1' = 'in config'; 'a.ps1:3:0 -> 1' = 'in code' }
         Get-PSMutationDeclarationCoverageFault -Results @($r5, $r3) -Equivalents $eq | Should-BeCollection @(
             'a.ps1:3:0 -> 1 -- declares the same mutant as a.ps1:F:0 -> 1; two arguments for one mutant drift apart, so keep one'
-            'a.ps1:F:0 -> 1 -- matches 2 mutants, so the declaration is ambiguous: it argues about one and would exclude all of them')
+            'a.ps1:F:0 -> 1 -- matches 2 mutants, so the declaration is ambiguous: it argues about one and would exclude all of them') -IgnoreOrder
     }
 
     It 'still judges a single declaration by its hits' {

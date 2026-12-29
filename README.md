@@ -917,7 +917,7 @@ own file, and a signed test file under an `AllSigned` execution policy.
 
 ## Development
 
-The test estate is written against **Pester 6.2.0** and CI pins that exact version. That
+The test estate is written against **Pester 6.3.0** and CI pins that exact version. That
 is a contributor requirement only -- the module itself still supports Pester 5.2+, and
 `tools/Test-PSMutantPesterCompatibility.ps1` proves it on every CI run.
 
@@ -925,7 +925,7 @@ Every gate is a committed script, and running it is passing it: each one throws 
 what you run by hand is what CI runs. In the order CI runs them:
 
 ```powershell
-Import-Module Pester -RequiredVersion 6.2.0 -Force                 # PESTER_VERSION in pins.env
+Import-Module Pester -RequiredVersion 6.3.0 -Force                 # PESTER_VERSION in pins.env
 ./tools/Test-PSMutantCiParity.ps1                                  # workflow rules shared with PSComplexity
 ./tools/Test-PSMutantRelease.ps1                                   # manifest, CHANGELOG and release notes agree
 ./tools/Invoke-PSMutantAnalyzer.ps1                                # lint: PSSA_PATHS, every severity
