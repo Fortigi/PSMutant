@@ -1446,6 +1446,11 @@ Describe 'the report discloses whether its killer lists are complete' {
         (script:WriteKb -Complete $Complete -Rows $script:kbRows).killersComplete | Should-Be $Complete
     }
 
+    It 'says of a whole run that no shortcut decided its kills' {
+        # Merge and resume refuse a report that says otherwise, so with true no report could be used again.
+        (script:WriteKb -Complete $true -Rows $script:kbRows).killersFirst | Should-BeFalse
+    }
+
     It 'names the tests that killed nothing ONLY when the lists are complete' {
         # The whole reason the disclosure exists. Under the default early stop a test that would
         # have killed but was skipped is indistinguishable from one that cannot kill at all, and
