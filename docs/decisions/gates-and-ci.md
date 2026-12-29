@@ -296,8 +296,8 @@ be withdrawn — and runs, in order:
     fails: a slow machine says nothing about the change, and a release waits for this check. Waiting for
     a machine counts, and is named apart, because no edit of a job makes it shorter.
   - **At most 20 jobs ran at once in both Fortigi repositories together,** and the next ones waited. One run
-    here now takes 10, so a third at the same moment waits. It still ends no later than before: the work
-    is the same, only setting up two more machines is added.
+    here now takes 10, so a third at the same moment waits, and takes about as long as every run did before.
+    Calculated from measured job times, not observed.
   - **Three jobs instead of two was left out:** the longest mutation parts take 14 minutes, so the run would
     not end sooner, and it would reach those 20 jobs earlier.
 
