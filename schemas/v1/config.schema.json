@@ -113,7 +113,7 @@
         "null"
       ],
       "exclusiveMinimum": 0,
-      "description": "Per-mutant deadline as a multiple of the baseline duration. A mutant that hits the deadline is scored KILLED, so this is a number to raise rather than shave."
+      "description": "Per-mutant deadline as a multiple of the baseline duration. A mutant that hits the deadline runs once more, alone, and is scored KILLED if it hits it again, so this is a number to raise rather than shave."
     },
     "timeoutFloorSeconds": {
       "type": [
@@ -197,7 +197,7 @@
     "runTimeoutSeconds": {
       "type": "integer",
       "minimum": 0,
-      "description": "Wall-clock budget for the whole run, checked between mutants. Defaults to the baseline plus twice one per-mutant budget for every mutant, which no correct run can exceed. Zero disables it, for a harness that already kills wedged jobs."
+      "description": "Wall-clock budget for the whole run, checked between mutants. Defaults to the baseline plus, for every mutant, twice one per-mutant budget divided by the workers and one more for a second run after a timeout, which no correct run can exceed. Zero disables it, for a harness that already kills wedged jobs."
     }
   },
   "patternProperties": {

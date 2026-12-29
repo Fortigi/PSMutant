@@ -6,7 +6,7 @@
   but editing or deleting one can, and a resume never re-looks. `Get-PSMutationResumeFault` asks
   four questions in order -- is it a Partial report, was it numbered against this source
   (`Test-PSMutationRecheckCompatible`), can `killersFirst` have decided its kills
-  (`Get-PSMutationShortcutFault`), could the verdicts have gone stale (`Get-PSMutationMergeFault`) --
+  or a single timeout (`Get-PSMutationShortcutFault`), could the verdicts have gone stale (`Get-PSMutationMergeFault`) --
   and only the first is its own.
 
   The issue described "a JSONL sidecar and -ResumeFrom" as one piece of work. It was two, and the
@@ -32,6 +32,11 @@
 
   `killersComplete` is not accepted as proof instead. A merge by 0.9.2 left it true on a report it had
   added a recheck's kills to, and a recheck used `killersFirst` even under `recordAllKillers`.
+
+- **A report's timeouts are carried over only when it says they ran twice** (`timeoutsRepeated`). Before
+  0.11.0 one timeout was a kill. Such a report is refused for having a timeout, not for its age: one
+  without any holds nothing the second run could have changed. A partial report needs no mark per row,
+  because a mutant waiting for its second run is not in it.
 
 - **An incremental run's key is the files a covering suite EXECUTED, measured, not guessed**
   (#255). The two cheaper keys were measured over this repo's history first and both are wrong in

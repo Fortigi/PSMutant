@@ -11,6 +11,16 @@ test files, so a config without the setting runs and scores as before.
 `-ResumeFrom` made an exception for a run that had the setting on too. A report from before 0.10.1 does
 not say whether it was on and is refused as well: run the full set once.
 
+**A mutant that runs out of time once no longer counts as killed.** On a busy machine the tests of a
+surviving mutant can take longer than their limit, and it then counted as killed, which makes the score
+too good. Such a mutant now runs once more, with no other mutant beside it, and that run decides. A
+mutant that really hangs costs its limit twice, so a run with many of them takes longer. A score can go
+down where a wrong kill disappears.
+
+**A report with a mutant that ran out of time only once is never merged into or resumed.** That is any
+report from before 0.11.0 that has a timeout. Run the full set once. The report says so in the new field
+`timeoutsRepeated`.
+
 **`-ChangedFile` now finds a changed file that is reached through a link.** With `-SourceRoot` on a
 junction or symbolic link to a package, or on a PowerShell drive, and with a folder in the package that is
 a link, the names git prints matched nothing, and the run passed with no mutant. The same went for a
