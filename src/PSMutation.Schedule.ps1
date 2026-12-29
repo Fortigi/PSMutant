@@ -42,6 +42,7 @@ function New-PSMutationSchedule {
         Again = [System.Collections.Generic.List[object]]::new()
         Worker = [object[]]@(for ($id = 0; $id -lt $Workers; $id++) {
                 [pscustomobject]@{
+                    Id = $id
                     # The finished mutants whose verdict waits for a check: { Index; Done }. The first
                     # is always a kill.
                     Open = [System.Collections.Generic.List[object]]::new()

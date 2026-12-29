@@ -868,10 +868,12 @@ Describe 'the mutate file is read once per FILE, not twice per mutant' {
                 Description = "m$_"; StartOffset = 0; EndOffset = 1; Mutated = ' '
             }
         }
-        $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cands) -TestsByFile @{} -AllTests @('t.Tests.ps1') `
+        $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cands) -TestsByFile @{} -AllTests @('t.Tests.ps1', 'u.Tests.ps1') `
             -TimeoutSeconds 5 -SandboxRoot $script:box -Quiet
 
         @($r).Count | Should-Be 5
+        # They have the same tests, both files together, so one check at the end is enough.
+        Should-Invoke Start-PSMutationCheckJob -Exactly 1
         # Five mutants, five identical originals -- and each is the file's real text, so the loop
         # read it rather than passing something it happened to have.
         @($script:seenOriginals).Count | Should-Be 5
@@ -1744,8 +1746,25 @@ Describe 'the check of the unmutated tests' {
         @{ Result = 'TimedOut'; Why = 'They ran out of time.' }
         @{ Result = 'Crashed'; Why = 'They ended the worker process.' }
     ) {
-        Get-PSMutationCheckText -Result 'Failed' -Run ([pscustomobject]@{ Result = $Result }) -Suite 'a', 'b' -Waiting 0 -Last '' |
-            Should-Be "  A mutant left something behind that fails the unmutated tests a, b, so its worker is replaced. $Why"
+        $text = "  A mutant left something behind that fails the unmutated tests a, b, so its worker is replaced"
+        $run = [pscustomobject]@{ Result = $Result }
+        Get-PSMutationCheckText -Result 'Failed' -Run $run -Suite 'a', 'b' -Waiting 0 -Last '' | Should-Be "$text. $Why"
+        Get-PSMutationCheckText -Result 'Failed' -Run $run -Suite 'a', 'b' -Waiting 1 -Last 'm' |
+            Should-Be "$text and 1 mutant(s) run again, one by one. $Why The last mutant there was m."
+    }
+
+    It 'names the last mutant only when one ran since the check before: <Ran>' -ForEach @(
+        @{ Ran = $true; Expected = '*The last mutant there was ck.ps1:1 m1.' }
+        @{ Ran = $false; Expected = '*its worker is replaced. Failed: T.a.' }
+    ) {
+        $script:ckExpected = $Expected
+        Mock Receive-PSMutationCheckJob { [pscustomobject]@{ Result = 'Failed'; Ran = 1; KillerReason = @('T.a') } }
+        Mock Write-PSMutationOutput { }
+        $s = NewSchedule -InFlight @($null)
+        # The first mutant, whose number 0 is easily taken for none.
+        if ($Ran) { $null = Register-PSMutationStart -Schedule $s -WorkerId 0 -Index 0 }
+        Complete-PSMutationCheck -Schedule $s -Context (CheckContext) -Job (CheckJob) -State 'Complete'
+        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Lines.Text -like $script:ckExpected }
     }
 }
 

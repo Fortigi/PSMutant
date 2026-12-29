@@ -754,15 +754,10 @@ function Start-PSMutationDispatch {
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] $Context)
-    # Twice at most. A worker can wait for the check of a later one that turns out to need replacing
+    # Everyone twice. A worker can wait for the check of a later one that turns out to need replacing
     # instead, and then nothing is in flight after one round.
-    foreach ($round in 1, 2) {
-        $id = 0
-        foreach ($job in @($Schedule.InFlight)) {
-            if ($null -eq $job) { Start-PSMutationStep -Schedule $Schedule -Context $Context -WorkerId $id }
-            $id++
-        }
-        if (-not (Test-PSMutationIdle -Schedule $Schedule)) { return }
+    foreach ($w in $Schedule.Worker + $Schedule.Worker) {
+        if ($null -eq $Schedule.InFlight[$w.Id]) { Start-PSMutationStep -Schedule $Schedule -Context $Context -WorkerId $w.Id }
     }
 }
 
