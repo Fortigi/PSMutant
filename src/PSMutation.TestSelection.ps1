@@ -17,6 +17,20 @@
 # files stop at their first failure too, and a failure of a test that is not trusted saves nothing.
 $script:PSMutationFirstPassShare = 0.5
 
+function Get-PSMutationRecordByKey {
+    # The records of one run by 'file:line', each with its place in the run. Pure.
+    [OutputType([hashtable])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Run)
+    $byKey = @{}
+    for ($i = 0; $i -lt $Run.Record.Count; $i++) {
+        $r = $Run.Record[$i]
+        if (-not $byKey.ContainsKey($r.Key)) { $byKey[$r.Key] = [System.Collections.Generic.List[object]]::new() }
+        $byKey[$r.Key].Add([pscustomobject]@{ Place = $i; Key = $r.Key; Setup = $r.Setup; Start = $r.Start; Hit = $r.Hit; End = $r.End })
+    }
+    return $byKey
+}
+
 function Get-PSMutationRecordedTest {
     <#
     .SYNOPSIS
@@ -30,12 +44,7 @@ function Get-PSMutationRecordedTest {
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Run)
-    $recordsByKey = @{}
-    for ($i = 0; $i -lt $Run.Record.Count; $i++) {
-        $r = $Run.Record[$i]
-        if (-not $recordsByKey.ContainsKey($r.Key)) { $recordsByKey[$r.Key] = [System.Collections.Generic.List[object]]::new() }
-        $recordsByKey[$r.Key].Add([pscustomobject]@{ Place = $i; Key = $r.Key; Setup = $r.Setup; Start = $r.Start; Hit = $r.Hit; End = $r.End })
-    }
+    $recordsByKey = Get-PSMutationRecordByKey -Run $Run
     $executed = @{}
     foreach ($t in $Run.Test) { $executed[$t.Key] = 1 + $executed[$t.Key] }
     foreach ($g in @($Run.Test | Group-Object -Property Path -CaseSensitive)) {
@@ -70,6 +79,22 @@ function Test-PSMutationInBlock {
     return $file -ceq $blockFile -and [int]$line -ge [int]$first -and [int]$line -le [int]$last
 }
 
+function Get-PSMutationRecordRead {
+    # The state one record of a test can have read, by the test itself, the mocks around it and the
+    # functions it ran. A name can come more than once. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Record,
+        [Parameter(Mandatory)] [hashtable]$Use,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Function,
+        [Parameter(Mandatory)] [int]$FirstFunction
+    )
+    $Use.Test[$Record.Key]
+    foreach ($b in $Use.Block.Keys) { if (Test-PSMutationInBlock -Key $Record.Key -Block $b) { $Use.Block[$b] } }
+    foreach ($i in $Record.Hit.Keys) { if ($i -ge $FirstFunction) { $Use.Function[$Function[$i - $FirstFunction]] } }
+}
+
 function Get-PSMutationUsedState {
     # The names of the state these records of one test can have read. Pure.
     [OutputType([string], [System.Collections.Generic.HashSet[string]])]
@@ -85,11 +110,8 @@ function Get-PSMutationUsedState {
     $used = [System.Collections.Generic.HashSet[string]]::new([string[]]@('<files>', '<location>'))
     foreach ($n in $Use.Always) { [void]$used.Add($n) }
     foreach ($r in $Record) {
-        foreach ($n in $Use.Test[$r.Key]) { [void]$used.Add($n) }
-        foreach ($b in $Use.Block.Keys) { if (Test-PSMutationInBlock -Key $r.Key -Block $b) { foreach ($n in $Use.Block[$b]) { [void]$used.Add($n) } } }
-        foreach ($i in $r.Hit.Keys) {
-            if ($i -lt $FirstFunction) { continue }
-            foreach ($n in $Use.Function[$Function[$i - $FirstFunction]]) { [void]$used.Add($n) }
+        foreach ($n in Get-PSMutationRecordRead -Record $r -Use $Use -Function $Function -FirstFunction $FirstFunction) {
+            foreach ($one in $n) { [void]$used.Add($one) }
         }
     }
     return $used
@@ -143,6 +165,26 @@ function Test-PSMutationSetupDifference {
     return $false
 }
 
+function Get-PSMutationStateReason {
+    # Why the state one record of a test found says that its run alone proves nothing, or nothing. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        # The record in the whole run, and the one alone.
+        [Parameter(Mandatory)] $There,
+        [Parameter(Mandatory)] $Here,
+        [Parameter(Mandatory)] [string[]]$Used,
+        # From Get-PSMutationStateChange.
+        [Parameter(Mandatory)] [hashtable]$Change
+    )
+    foreach ($name in $Used) {
+        if ($There.Start[$name] -cne $Here.Start[$name]) { return "finds another $name alone" }
+        foreach ($c in $Change[$name]) {
+            if ($c.Place -lt $There.Place -and $c.End -cne $There.Start[$name]) { return "an earlier test changes $name" }
+        }
+    }
+}
+
 function Get-PSMutationDistrustReason {
     <#
     .SYNOPSIS
@@ -177,12 +219,8 @@ function Get-PSMutationDistrustReason {
         $here = $Alone.Record[$i++]
         if ((Get-PSMutationHitText -Hit $there.Hit) -ne (Get-PSMutationHitText -Hit $here.Hit)) { return 'runs other code alone' }
         if (Test-PSMutationSetupDifference -There $there -Here $here -SetupPlace $SetupPlace) { return 'its setup runs other code alone' }
-        foreach ($name in $used) {
-            if ($there.Start[$name] -cne $here.Start[$name]) { return "finds another $name alone" }
-            foreach ($c in $Change[$name]) {
-                if ($c.Place -lt $there.Place -and $c.End -cne $there.Start[$name]) { return "an earlier test changes $name" }
-            }
-        }
+        $reason = Get-PSMutationStateReason -There $there -Here $here -Used $used -Change $Change
+        if ($reason) { return $reason }
     }
 }
 

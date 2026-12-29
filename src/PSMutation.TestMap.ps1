@@ -81,6 +81,17 @@ function Invoke-PSMutationRecorder {
     function Get-PSMutantRecorderFile {
         foreach ($f in [System.IO.DirectoryInfo]::new($global:PSMutantRecorder.Root).EnumerateFiles('*', 'AllDirectories')) { $f }
     }
+    function Get-PSMutantRecorderModule {
+        # The loaded modules of this sandbox.
+        foreach ($psmutantM in Get-Module) { if ($psmutantM.Path -and $psmutantM.Path.StartsWith($global:PSMutantRecorder.Own, [System.StringComparison]::OrdinalIgnoreCase)) { $psmutantM } }
+    }
+    function Get-PSMutantRecorderVariable([string]$psmutantName, [object[]]$psmutantModules, [hashtable]$psmutantBefore) {
+        # Every variable of this name: the one a test sees from here, then each module's own.
+        @(
+            $psmutantBefore.Count ? ($psmutantBefore[$psmutantName] ?? $ExecutionContext.SessionState.PSVariable.Get("script:$psmutantName")) : $ExecutionContext.SessionState.PSVariable.Get($psmutantName)
+            foreach ($psmutantM in $psmutantModules) { $psmutantM.SessionState.PSVariable.Get($psmutantName) }
+        ).Where({ $_ })
+    }
     function Get-PSMutantRecorderState {
         # What a test finds: every watched name with a value, the files of the sandbox, and the location.
         # Every name in here starts with psmutant: a watched name is looked up from here, and a test's own $m
@@ -89,15 +100,12 @@ function Invoke-PSMutationRecorder {
         param([hashtable]$psmutantBefore = @{})
         $psmutantX = $global:PSMutantRecorder
         $psmutantX.Written = @($psmutantX.Root, $ExecutionContext.SessionState.PSVariable.GetValue('TestDrive', $psmutantX.Root) | ForEach-Object { Get-PSMutantRecorderWritten $_ })
-        $psmutantModules = @(foreach ($psmutantM in Get-Module) { if ($psmutantM.Path -and $psmutantM.Path.StartsWith($psmutantX.Own, [System.StringComparison]::OrdinalIgnoreCase)) { $psmutantM } })
+        $psmutantModules = @(Get-PSMutantRecorderModule)
         $psmutantState = @{}
         $psmutantFound = @{}
         foreach ($psmutantName in $psmutantX.Watch) {
             if ($psmutantName.StartsWith('env:')) { $psmutantState[$psmutantName] = [string][System.Environment]::GetEnvironmentVariable($psmutantName.Substring(4)); continue }
-            $psmutantVariables = @(
-                $psmutantBefore.Count ? ($psmutantBefore[$psmutantName] ?? $ExecutionContext.SessionState.PSVariable.Get("script:$psmutantName")) : $ExecutionContext.SessionState.PSVariable.Get($psmutantName)
-                foreach ($psmutantM in $psmutantModules) { $psmutantM.SessionState.PSVariable.Get($psmutantName) }
-            ).Where({ $_ })
+            $psmutantVariables = @(Get-PSMutantRecorderVariable -psmutantName $psmutantName -psmutantModules $psmutantModules -psmutantBefore $psmutantBefore)
             if ($psmutantVariables.Count -eq 0) { continue }
             $psmutantFound[$psmutantName] = $psmutantVariables[0]
             $psmutantState[$psmutantName] = Get-PSMutantRecorderPrint -Value @(foreach ($psmutantV in $psmutantVariables) { , $psmutantV.Value })
@@ -128,6 +136,29 @@ function Invoke-PSMutationRecorder {
             $left[[System.IO.Path]::GetRelativePath($global:PSMutantRecorder.Root, $f.FullName)] = "$($f.Length) $($f.LastWriteTimeUtc.Ticks)"
         }
         return $left
+    }
+    function Invoke-PSMutantRecorderRun([string]$psmutantName) {
+        # One run and what it left: the files whole, or the one test of this name.
+        # As before each mutant: the next import has to read the file, not a module still loaded.
+        Get-PSMutantRecorderModule | Remove-Module -Force
+        $global:PSMutantRecorder.Record = [System.Collections.Generic.List[object]]::new()
+        $null = Get-PSMutantRecorderHit
+        $psmutantBefore = Get-PSMutantRecorderLeftover
+        $psmutantResult = Invoke-Pester -Configuration (Get-PSMutantRecorderConfig -Filter @($psmutantName).Where({ $_ }))
+        # The calls in the tests do nothing without it, and say nothing either.
+        if (-not [object]::ReferenceEquals($global:PSMutantRecorder, $psmutantMine)) { throw 'the tests took the recorder away' }
+        $psmutantAfter = Get-PSMutantRecorderLeftover
+        [pscustomobject]@{
+            Name = $psmutantName; Result = [string]$psmutantResult.Result; Seconds = $psmutantResult.Duration.TotalSeconds
+            Record = $global:PSMutantRecorder.Record.ToArray(); Tail = Get-PSMutantRecorderHit
+            Test = @(foreach ($t in $psmutantResult.Tests) {
+                    if ($t.Executed -and -not $t.Skip) {
+                        [pscustomobject]@{ Path = $t.Path -join '.'; Seconds = $t.Duration.TotalSeconds
+                            Key = "$([System.IO.Path]::GetRelativePath($psmutantRoot, $t.ScriptBlock.File).Replace('\', '/')):$($t.StartLine)" }
+                    }
+                })
+            Left = @(foreach ($k in @(@($psmutantBefore.Keys) + @($psmutantAfter.Keys) | Select-Object -Unique)) { if ($psmutantBefore[$k] -cne $psmutantAfter[$k]) { $k } })
+        }
     }
     if ($psmutantCommand.Count -eq 0) { $psmutantCommand = @(Get-PSMutantRecorderCommand) }
     $psmutantOwn = $psmutantRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
@@ -161,26 +192,7 @@ function Invoke-PSMutationRecorder {
     $psmutantMine = $global:PSMutantRecorder
     try {
         $psmutantRun = foreach ($psmutantName in ($psmutantAlone.Count ? $psmutantAlone : @(''))) {
-            # As before each mutant: the next import has to read the file, not a module still loaded.
-            Get-Module | Where-Object { $_.Path -and $_.Path.StartsWith($psmutantOwn, [System.StringComparison]::OrdinalIgnoreCase) } | Remove-Module -Force
-            $global:PSMutantRecorder.Record = [System.Collections.Generic.List[object]]::new()
-            $null = Get-PSMutantRecorderHit
-            $psmutantBefore = Get-PSMutantRecorderLeftover
-            $psmutantResult = Invoke-Pester -Configuration (Get-PSMutantRecorderConfig -Filter @($psmutantName).Where({ $_ }))
-            # The calls in the tests do nothing without it, and say nothing either.
-            if (-not [object]::ReferenceEquals($global:PSMutantRecorder, $psmutantMine)) { throw 'the tests took the recorder away' }
-            $psmutantAfter = Get-PSMutantRecorderLeftover
-            [pscustomobject]@{
-                Name = $psmutantName; Result = [string]$psmutantResult.Result; Seconds = $psmutantResult.Duration.TotalSeconds
-                Record = $global:PSMutantRecorder.Record.ToArray(); Tail = Get-PSMutantRecorderHit
-                Test = @(foreach ($t in $psmutantResult.Tests) {
-                        if ($t.Executed -and -not $t.Skip) {
-                            [pscustomobject]@{ Path = $t.Path -join '.'; Seconds = $t.Duration.TotalSeconds
-                                Key = "$([System.IO.Path]::GetRelativePath($psmutantRoot, $t.ScriptBlock.File).Replace('\', '/')):$($t.StartLine)" }
-                        }
-                    })
-                Left = @(foreach ($k in @(@($psmutantBefore.Keys) + @($psmutantAfter.Keys) | Select-Object -Unique)) { if ($psmutantBefore[$k] -cne $psmutantAfter[$k]) { $k } })
-            }
+            Invoke-PSMutantRecorderRun -psmutantName $psmutantName
         }
     }
     finally {
@@ -452,6 +464,34 @@ function Complete-PSMutationRecorderJob {
     foreach ($w in Get-PSMutationAloneWork -Suite $suite -Test $tests -Command $got.Data.Command) { $Schedule.Queue.Enqueue($w) }
 }
 
+function Start-PSMutationQueuedRecording {
+    # Give every free process its next job, as long as there are any.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Starts unmutated test runs in worker processes this module owns.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] [string[]]$Root, [Parameter(Mandatory)] [int]$TimeoutSeconds)
+    while ($Schedule.Queue.Count -gt 0 -and ($w = Get-PSMutationFreeWorker -InFlight $Schedule.InFlight) -ge 0) {
+        $Schedule.InFlight[$w] = Start-PSMutationRecorderJob -WorkerId ($w + $script:PSMutationRecorderWorker) -Root $Root[$w] `
+            -Work $Schedule.Queue.Dequeue() -TimeoutSeconds $TimeoutSeconds
+    }
+}
+
+function Complete-PSMutationFinishedRecording {
+    # Take in every job that has ended, and free its process.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Schedule)
+    foreach ($job in @($Schedule.InFlight | Where-Object { $_ })) {
+        Resume-PSMutationWorkerBreakpoint -WorkerId $job.WorkerId
+        $state = Get-PSMutationJobState -Completed $job.Async.IsCompleted -Exited (Test-PSMutationWorkerExited -WorkerId $job.WorkerId) `
+            -ElapsedSeconds $job.Clock.Elapsed.TotalSeconds -TimeoutSeconds $job.TimeoutSeconds
+        if ($state -eq 'Running') { continue }
+        $Schedule.InFlight[$job.WorkerId - $script:PSMutationRecorderWorker] = $null
+        Complete-PSMutationRecorderJob -Schedule $Schedule -Job $job -State $state
+    }
+}
+
 function Invoke-PSMutationRecording {
     <#
     .SYNOPSIS
@@ -475,20 +515,10 @@ function Invoke-PSMutationRecording {
     foreach ($s in $Suite) { $schedule.Queue.Enqueue([pscustomobject]@{ Suite = $s; Argument = $s.Argument }) }
     try {
         while ($true) {
-            while ($schedule.Queue.Count -gt 0 -and ($w = Get-PSMutationFreeWorker -InFlight $schedule.InFlight) -ge 0) {
-                $schedule.InFlight[$w] = Start-PSMutationRecorderJob -WorkerId ($w + $script:PSMutationRecorderWorker) -Root $Root[$w] `
-                    -Work $schedule.Queue.Dequeue() -TimeoutSeconds $TimeoutSeconds
-            }
+            Start-PSMutationQueuedRecording -Schedule $schedule -Root $Root -TimeoutSeconds $TimeoutSeconds
             if (@($schedule.InFlight | Where-Object { $_ }).Count -eq 0) { return }
             Wait-PSMutationWorker -Schedule $schedule -Context $context
-            foreach ($job in @($schedule.InFlight | Where-Object { $_ })) {
-                Resume-PSMutationWorkerBreakpoint -WorkerId $job.WorkerId
-                $state = Get-PSMutationJobState -Completed $job.Async.IsCompleted -Exited (Test-PSMutationWorkerExited -WorkerId $job.WorkerId) `
-                    -ElapsedSeconds $job.Clock.Elapsed.TotalSeconds -TimeoutSeconds $job.TimeoutSeconds
-                if ($state -eq 'Running') { continue }
-                $schedule.InFlight[$job.WorkerId - $script:PSMutationRecorderWorker] = $null
-                Complete-PSMutationRecorderJob -Schedule $schedule -Job $job -State $state
-            }
+            Complete-PSMutationFinishedRecording -Schedule $schedule
         }
     }
     finally {

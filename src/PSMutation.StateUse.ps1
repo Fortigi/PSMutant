@@ -99,17 +99,69 @@ function Test-PSMutationOutsideRead {
     return $true
 }
 
-function Test-PSMutationItCommand {
-    # True for a call of Pester's It. Pure.
+function Test-PSMutationCommandNamed {
+    # True for a call of a command with one of these names. Pure.
     [OutputType([bool])]
     [CmdletBinding()]
-    param($Ast)
-    return $Ast -is [System.Management.Automation.Language.CommandAst] -and $Ast.GetCommandName() -eq 'It'
+    param([Parameter(Mandatory)] $Ast, [Parameter(Mandatory)] [string[]]$Name)
+    return $Ast -is [System.Management.Automation.Language.CommandAst] -and $Ast.GetCommandName() -in $Name
 }
 
 # The Pester blocks whose script block runs as setup, before a test starts. What setup reads shows in
 # what the test finds when it starts, so it is compared there.
 $script:PSMutationSetupCommand = @('Describe', 'Context', 'InModuleScope', 'BeforeDiscovery', 'BeforeAll', 'BeforeEach', 'AfterAll', 'AfterEach')
+
+# What Get-PSMutationReadOwner looks at on the way up.
+$script:PSMutationOwnerType = @([System.Management.Automation.Language.TypeDefinitionAst], [System.Management.Automation.Language.FunctionDefinitionAst],
+    [System.Management.Automation.Language.ScriptBlockExpressionAst], [System.Management.Automation.Language.CommandAst])
+
+function Get-PSMutationDefinitionOwner {
+    # The owner that this definition is, or nothing: a class, or a function that is no method. Pure.
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Ast)
+    if ($Ast -is [System.Management.Automation.Language.TypeDefinitionAst]) { return [pscustomobject]@{ Kind = 'Always'; Name = ''; Body = $Ast } }
+    if ($Ast -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Ast.Parent -isnot [System.Management.Automation.Language.FunctionMemberAst]) {
+        return [pscustomobject]@{ Kind = 'Function'; Name = $Ast.Name; Body = $Ast }
+    }
+}
+
+function Get-PSMutationHandedKind {
+    # What a script block makes of the setup code in it: 'Block' for a mock's, 'Always' when it goes to
+    # any other command or value, and nothing when it runs as setup or is no script block. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Ast)
+    if ($Ast -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { return }
+    $command = $Ast.Parent -is [System.Management.Automation.Language.CommandAst] ? $Ast.Parent.GetCommandName() : ''
+    if ($command -in $script:PSMutationSetupCommand) { return }
+    return $command -eq 'Mock' ? 'Block' : 'Always'
+}
+
+function Get-PSMutationDecidingAst {
+    # This piece of code and what stands around it, from the inside out, but only the kinds that decide.
+    [OutputType([System.Management.Automation.Language.Ast])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Ast)
+    for ($a = $Ast; $a; $a = $a.Parent) { if ($a.GetType() -in $script:PSMutationOwnerType) { $a } }
+}
+
+function Get-PSMutationLooseOwner {
+    # The owner of code outside every function, class and test: its whole file is the body. Pure.
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Kind,
+        # For 'Block': the Describe or Context, or $null for a mock outside all, which is there for every test.
+        [Parameter(Mandatory)] [AllowNull()] $Block,
+        [Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Ast
+    )
+    $root = $Ast
+    while ($root.Parent) { $root = $root.Parent }
+    if ($Kind -ne 'Block') { return [pscustomobject]@{ Kind = $Kind; Name = ''; Body = $root } }
+    if (-not $Block) { return [pscustomobject]@{ Kind = 'Always'; Name = ''; Body = $root } }
+    return [pscustomobject]@{ Kind = 'Block'; Name = "$($Block.Extent.StartLineNumber)-$($Block.Extent.EndLineNumber)"; Body = $root }
+}
 
 function Get-PSMutationReadOwner {
     <#
@@ -130,29 +182,17 @@ function Get-PSMutationReadOwner {
     $kind = $IsTest ? 'Setup' : 'Always'
     $it = $null
     $block = $null
-    for ($a = $Ast; $a.Parent; $a = $a.Parent) {
-        if ($a -is [System.Management.Automation.Language.TypeDefinitionAst]) { return [pscustomobject]@{ Kind = 'Always'; Name = ''; Body = $a } }
-        if ($a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-            $a.Parent -isnot [System.Management.Automation.Language.FunctionMemberAst]) {
-            return [pscustomobject]@{ Kind = 'Function'; Name = $a.Name; Body = $a }
-        }
-        if ($IsTest -and (Test-PSMutationItCommand -Ast $a)) { $it = $a }
-        if ($a -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and
-            ($a.Parent -isnot [System.Management.Automation.Language.CommandAst] -or
-            $a.Parent.GetCommandName() -notin $script:PSMutationSetupCommand)) {
-            $kind = $a.Parent -is [System.Management.Automation.Language.CommandAst] -and $a.Parent.GetCommandName() -eq 'Mock' ? 'Block' : 'Always'
-            $block = $null
-        }
+    foreach ($a in Get-PSMutationDecidingAst -Ast $Ast) {
+        $definition = Get-PSMutationDefinitionOwner -Ast $a
+        if ($definition) { return $definition }
+        if ($IsTest -and (Test-PSMutationCommandNamed -Ast $a -Name 'It')) { $it = $a }
+        $handed = Get-PSMutationHandedKind -Ast $a
+        if ($handed) { $kind = $handed; $block = $null }
         # The innermost block around the mock.
-        if ($a -is [System.Management.Automation.Language.CommandAst] -and $a.GetCommandName() -in 'Describe', 'Context') { $block ??= $a }
+        if (Test-PSMutationCommandNamed -Ast $a -Name 'Describe', 'Context') { $block ??= $a }
     }
     if ($it) { return [pscustomobject]@{ Kind = 'Test'; Name = "$($it.Extent.StartLineNumber)"; Body = $it } }
-    # $a is the file's own script block. A mock outside every block is there for every test.
-    if ($kind -eq 'Block') {
-        if ($block) { return [pscustomobject]@{ Kind = 'Block'; Name = "$($block.Extent.StartLineNumber)-$($block.Extent.EndLineNumber)"; Body = $a } }
-        $kind = 'Always'
-    }
-    return [pscustomobject]@{ Kind = $kind; Name = ''; Body = $a }
+    return Get-PSMutationLooseOwner -Kind $kind -Block $block -Ast $Ast
 }
 
 function Get-PSMutationFileRead {
@@ -210,7 +250,7 @@ function Get-PSMutationStateUse {
             [void]$watch.Add($r.State)
             if ($r.Kind -eq 'Always') { [void]$always.Add($r.State); continue }
             $key = $r.Kind -eq 'Function' ? $r.Name : "$($f.Label):$($r.Name)"
-            $use[$r.Kind][$key] = [string[]]@($use[$r.Kind][$key] | Where-Object { $_ }) + $r.State
+            $use[$r.Kind][$key] += [string[]]@($r.State)
         }
     }
     $use.Always = [string[]]@($always)
@@ -236,7 +276,7 @@ function Get-PSMutationRecordHook {
         [Parameter(Mandatory)] [string]$Label
     )
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$null, [ref]$null)
-    $edits = foreach ($it in $ast.FindAll({ param($n) Test-PSMutationItCommand -Ast $n }, $true)) {
+    $edits = foreach ($it in $ast.FindAll({ param($n) Test-PSMutationCommandNamed -Ast $n -Name 'It' }, $true)) {
         # An It inside another test has that test as its owner.
         if ((Get-PSMutationReadOwner -Ast $it -IsTest $true).Body -ne $it) { continue }
         foreach ($block in @($it.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.ScriptBlockExpressionAst] } | Select-Object -Last 1)) {
