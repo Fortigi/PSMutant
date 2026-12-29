@@ -23,6 +23,80 @@ Describe 'Get-PSMutationFirstLine' {
     }
 }
 
+Describe 'Get-PSMutationRunFailure' {
+    It 'caps the names at ten and counts the rest' {
+        $eleven = @(1..11 | ForEach-Object { "T.$_" })
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = $eleven })
+        $f | Should-Be ' Failed: T.1; T.2; T.3; T.4; T.5; T.6; T.7; T.8; T.9; T.10 (and 1 more).'
+    }
+
+    It 'names exactly ten without counting a remainder' {
+        # The boundary: ten names is the cap, not past it.
+        $ten = @(1..10 | ForEach-Object { "T.$_" })
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = $ten })
+        $f | Should-Be ' Failed: T.1; T.2; T.3; T.4; T.5; T.6; T.7; T.8; T.9; T.10.'
+    }
+
+    It 'sends the reader to the file alone when no test failed and Pester reported no error' {
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @() })
+        $f | Should-Be ' No test failed, and Pester reported no error of a block or a test file: run the file alone in a new session to see it.'
+    }
+
+    It 'gives what Pester reported when no test failed (#329)' {
+        # A failed AfterAll, or a TestDrive Pester could not remove, fails no test, and the file run
+        # alone passes when the failure is the worker's own. The error is the one clue.
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = @('Add-One: locked') })
+        $f | Should-Be ' No test failed, but Pester reported: Add-One: locked.'
+    }
+
+    It 'ends an error that ends its own sentence with one full stop' {
+        # Measured: the error of a TestDrive that Pester could not remove ends with a full stop.
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = @('Add-One: in use by another process.') })
+        $f | Should-Be ' No test failed, but Pester reported: Add-One: in use by another process.'
+    }
+
+    It 'caps the errors at ten and counts the rest' {
+        $eleven = @(1..11 | ForEach-Object { "E.$_" })
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = $eleven })
+        $f | Should-Be ' No test failed, but Pester reported: E.1; E.2; E.3; E.4; E.5; E.6; E.7; E.8; E.9; E.10 (and 1 more).'
+    }
+
+    It 'names a failed test, and not the error of its block' {
+        # Pester 6.1.0 replaces the error of a failed BeforeAll, which fails its tests, with the text
+        # of its own guard for break and continue.
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one'); Errors = @('A: guard text') })
+        $f | Should-Be ' Failed: A.one.'
+    }
+
+    It 'gives the error of the block when no failed test carries one' {
+        # A failed BeforeAll: Pester keeps its error on the block, so the names alone say nothing.
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one', 'A.two'); Unexplained = 2; Errors = @('A: setup failed.') })
+        $f | Should-Be ' Failed: A.one; A.two. None of them carried an error, but Pester reported: A: setup failed.'
+    }
+
+    It 'leaves the error of the block out when one failed test carries its own' {
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one -- locked', 'A.two'); Unexplained = 1; Errors = @('A: teardown') })
+        $f | Should-Be ' Failed: A.one -- locked; A.two.'
+    }
+
+    It 'leaves out the guard text that Pester 6.1.0 puts in place of the error, and keeps the rest' {
+        $guard = "A: A 'break' or 'continue' statement with a label that does not match any enclosing loop escaped from your code."
+        $run = [pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one'); Unexplained = 1; Errors = @($guard) }
+        Get-PSMutationRunFailure -Run $run |
+            Should-Be ' Failed: A.one.'
+        $run.Errors = @($guard, 'B: setup failed')
+        Get-PSMutationRunFailure -Run $run |
+            Should-Be ' Failed: A.one. None of them carried an error, but Pester reported: B: setup failed.'
+    }
+
+    It 'gives the error of each failed test, with one full stop after the last (#329)' {
+        # The file run alone in a new session passes when the failure is the worker's own, so the
+        # error is the one clue. Measured on Pester 6: an assertion message ends with a full stop.
+        $f = Get-PSMutationRunFailure -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one -- locked', 'A.two -- Expected 1, but got 2.') })
+        $f | Should-Be ' Failed: A.one -- locked; A.two -- Expected 1, but got 2.'
+    }
+}
+
 Describe 'Get-PSMutationVerdict' {
     It 'reports Survived only when the suite still fully passes' {
         (Get-PSMutationVerdict -Run ([pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() })).Status |
@@ -46,10 +120,18 @@ Describe 'Get-PSMutationVerdict' {
         $v = Get-PSMutationVerdict -Run $run
         $v.Status | Should-Be 'RuntimeError'
         @($v.Killers).Count | Should-Be 0
+        $v.WorkerClosed | Should-BeTrue
         $run.Result = 'Passed'
-        (Get-PSMutationVerdict -Run $run).Status | Should-Be 'Survived'
-        $run.Result = 'Failed'
+        $v = Get-PSMutationVerdict -Run $run
+        $v.Status | Should-Be 'Survived'
+        $v.WorkerClosed | Should-BeTrue
+        $run.Ran = 0
+        (Get-PSMutationVerdict -Run $run).WorkerClosed | Should-BeTrue
         $run.PesterReplaced = $false
+        (Get-PSMutationVerdict -Run $run).WorkerClosed | Should-BeFalse
+        $run.Ran = 1
+        (Get-PSMutationVerdict -Run $run).WorkerClosed | Should-BeFalse
+        $run.Result = 'Failed'
         (Get-PSMutationVerdict -Run $run).Status | Should-Be 'Killed'
     }
 

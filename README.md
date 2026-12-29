@@ -407,8 +407,8 @@ terms `-MergeIntoBaseline` uses:
   as killed after one timeout, or after one run that ended its worker. A busy machine, or an earlier
   mutant, can cause that too. Such a report is refused only if it has a kill like that.
 
-Up to one worker-count's worth of mutants may be re-evaluated, because a mutant can finish without
-being recorded. That is harmless — they simply run again.
+Up to 25 mutants for each worker may be evaluated again, because a kill is recorded only once the
+unmutated tests have passed after it. That is harmless — they simply run again.
 
 ### Reusing verdicts for files nothing touched
 
@@ -717,15 +717,28 @@ something behind, such as a file, a lock or a static property of a .NET class. T
 many mutants, so every mutant of that suite would otherwise be scored as killed.
 
 This check is one extra run, so it does not see everything. It misses what builds up over many runs, such
-as a counter that fails a test at the tenth run, and a test that fails now and then by chance.
+as a counter that fails a test at the tenth run, and a test that fails now and then by chance. The first
+is mostly found by the check during the run, below.
 
 **What a mutant makes the tests leave behind is put back.** A test that fails skips its own last lines, so
 what it would have cleaned up there is still present. Before each mutant the files in the sandbox are made
 as they were, and after each run the environment variables and global variables. When a run loads a module
-for the first time, the variables stay as that run left them, because the module may need them. Other
-things are not put back: a file outside the sandbox, a port, a database, a global function, a static
-property of a .NET class. Clean those up in `AfterEach` or `AfterAll`, which run after a failure too, and
-not in the last lines of the test.
+for the first time, the variables stay as that run left them, because the module may need them.
+
+**A kill counts only when the unmutated tests pass in the same worker**, right before the mutant or after it.
+Other things a test leaves cannot be put back: a global function, a static property of a .NET class, a file
+outside the sandbox. They would fail the tests of every later mutant. So the covering tests also run without
+a mutant: after at most 25 mutants, and before the worker goes on to other tests. When they fail, the
+kills since the last time they passed do not count. The worker is replaced, and those mutants run again one
+by one, each right after unmutated tests that passed.
+
+When they fail in a new worker too, with nothing beside them, something was left outside it, such as a file
+in the temp folder. The run then stops and names the failing test. Clean up in `AfterEach` or `AfterAll`,
+which run after a failure too, and not in the last lines of the test.
+
+Two things can still cause a wrong kill. One is what is there for a short time only: with several workers,
+tests that use the same fixed path can fail each other's mutants. The other is something left by one
+mutant that the next one cleans up while it fails on it, which happens mostly with `recordAllKillers`.
 
 ## Operators
 

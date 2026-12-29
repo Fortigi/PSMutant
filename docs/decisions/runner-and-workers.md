@@ -392,8 +392,9 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   mutant is parked under its index and recorded only once every mutant before it has been. That
   makes the report deterministic, keeps the progress line a monotonic `[n/total]` instead of jumping
   about, and makes the partial report an interrupted run writes a genuine PREFIX of the full one
-  rather than whichever mutants happened to land first. Nothing waits on it: at most one worker
-  count's worth of mutants can be finished and unrecorded, and they are still finished.
+  rather than whichever mutants happened to land first. No worker waits
+  for it. What can be finished and unrecorded is the mutants that wait for a check, at most 25 for each
+  worker, and those after them.
 
   Sorting at the end would give the first of those three and neither of the others.
 
@@ -490,8 +491,9 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   an environment variable and a global variable.
 
   - **Put back, not replaced.** 49 mutants on 3 workers took 22.9 and 35.8 s without this, 22.1 and 34.7 s with
-    it, and 71 s with a new process and copy for every mutant. Running each suite unmutated again after a
-    batch of mutants would see more, but costs a project with many suites far more than that.
+    it, and 71 s with a new process and copy for every mutant. It stays beside the check of the next point:
+    without it, one test that leaves a file in the sandbox would fail nearly every check, and most
+    mutants would run twice.
   - **Two listings are compared, no file is read**: 1 ms for 61 files, 37 ms for 5000. A copy keeps the time of
     the last change, so length and time are enough to see that a file was touched.
   - **After survivors too.** The mutated code itself can leave something, with every test passing.
@@ -518,11 +520,41 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     killed mutant would replace it again, and the run would take a new process for nearly every mutant.
     Two other ways were weighed in #418. Loading the module in a clean process shows what it sets, but not
     what it sets with the arguments the tests give it, or on its first call; taking that away makes wrong
-    kills of its own. Loading it beforehand in every new worker has the same trouble with arguments. It
-    needs a module that the green check did not load yet, so a mutant that loads one or a renewed worker.
+    kills of its own. Loading it beforehand in every new worker has the same trouble with arguments. The
+    check of the next point finds these.
   - **What is left** is everything else: files outside the sandbox, ports, global functions, static properties,
     what a test changes INSIDE a global hashtable or list, and what the first run that loads a module leaves
-    in variables.
+    in variables. The next point is about those.
+
+- **A kill counts only when the unmutated covering tests pass in the same worker, right before it or after it**
+  (#424, #418). What is left behind takes more forms than can be listed and put back, but all of them
+  matter in one way: they fail tests. So the worker is asked that directly. In example projects a static
+  property, a global function, a changed hashtable, a module's variable and a file in the temp folder each
+  made all 4 surviving mutants of the next file count as killed. None does now.
+
+  - **One check for at most 25 mutants.** A check costs a whole run of the tests, where a killed mutant stops at
+    the first failure. PSComplexity, 443 mutants with 3 workers: 68 s without checks, 73 s with, the same
+    verdicts. The worst case is slow tests with few mutants each, because a worker also checks before it goes
+    on to other tests: 12 test files of 4 seconds with 2 mutants each took 134 s instead of 115 s. Single runs.
+  - **A survivor is recorded at once**, unless a kill already waits: whatever was left, it failed no test.
+  - **When the check fails, the mutants that waited run one by one**, each right after a check that passed. Which
+    of them left something is not known, and the ones before it could be told apart only by running them
+    again anyway. Such a verdict needs no check after it.
+  - **A failure in a new worker is not a mutant's.** It means something outside the worker, or a test that fails
+    now and then. So the tests run once more in another new worker, with nothing beside them, after the other
+    workers have checked what they ran: a test that passes often removes the file that a failed one left.
+    If they fail again the run stops, because every later mutant would count as killed.
+  - **A worker that is lost takes no verdicts with it.** The mutants that waited in it go back in the list. The one
+    that ended it gets a run of its own, or it would end the next worker with the same others waiting.
+  - **A worker is not renewed while mutants wait in it**, because its check has to run in the same process.
+  - **Letting a worker stay with its own tests was tried and dropped.** It saves checks between test files, but
+    only 4 of the 134 seconds above. And it runs different test files side by side all the time: in a project
+    where two of them share a file in the temp folder, 3 or 4 of 4 survivors counted as killed in each of
+    4 runs, against 0 or 1 in the ordinary order.
+  - **What it cannot see** is something that is gone again when the check runs. Tests of two workers that share a
+    fixed path outside the sandbox can fail each other for a moment. And a mutant that fails on what the one
+    before it left can also remove it, mostly with `recordAllKillers`, where the tests after the first failure run
+    too.
 
 - **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
   `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`

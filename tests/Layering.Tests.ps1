@@ -85,6 +85,13 @@ BeforeAll {
         # answer knows that there are workers, so nothing points back at the runner.
         'PSMutation.Runner.ps1 -> PSMutation.Coverage.ps1'
         'PSMutation.Runner.ps1 -> PSMutation.Verdict.ps1'
+        # Which run a worker does next, and when a verdict counts. The runner starts the runs and hands
+        # back what they said; the schedule starts nothing.
+        'PSMutation.Runner.ps1 -> PSMutation.Schedule.ps1'
+        # Whether a kill names a failed test.
+        'PSMutation.Schedule.ps1 -> PSMutation.Verdict.ps1'
+        # The baseline gives its files to the same kind of free worker.
+        'PSMutation.Preparation.ps1 -> PSMutation.Schedule.ps1'
         'PSMutation.Coverage.ps1 -> PSMutation.Operators.ps1'
         'PSMutation.Coverage.ps1 -> PSMutation.Sandbox.ps1'
         # A test file that killed nothing is judged by the files it covers.

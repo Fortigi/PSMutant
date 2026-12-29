@@ -6,7 +6,7 @@ BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     foreach ($f in 'PSMutation.Operators.ps1', 'PSMutation.Sandbox.ps1', 'PSMutation.Pester.ps1',
         'PSMutation.Output.ps1', 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1',
-        'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1') { . (Join-Path $src $f) }
+        'PSMutation.Schedule.ps1', 'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1') { . (Join-Path $src $f) }
 
     # A tiny fixture "project": a module function + a covering test that dot-sources it.
     $script:proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-mut-$([System.Guid]::NewGuid().ToString('N'))"
@@ -149,6 +149,63 @@ Describe 'd' {
         )
         $r = Invoke-LoopForTest -Candidates $cands -Code $code -Test $test -TimeoutSeconds 4
         @($r | ForEach-Object Status) | Should-BeCollection @('TimedOut', 'Survived')
+    }
+}
+
+Describe 'what a failed test leaves behind does not kill the mutants after it' {
+    BeforeAll {
+        # The test of a.ps1 sets something, and removes it in its last line, which a failed test skips.
+        # The test of b.ps1 needs it to be gone, and checks nothing else, so every mutant of b survives.
+        function Invoke-Leftover([string]$Set, [string]$Remove, [string]$Gone) {
+            $root = Join-Path $script:proj "left-$([System.Guid]::NewGuid().ToString('N'))"
+            $null = New-Item -ItemType Directory -Path $root
+            $files = foreach ($n in 'a', 'b') { Join-Path $root "$n.ps1" }
+            foreach ($f in $files) { Set-Content -LiteralPath $f -Value 'function Get-It { return 1 }' -NoNewline }
+            $tests = foreach ($f in $files) { $f -replace '\.ps1$', '.Tests.ps1' }
+            $load = 'BeforeAll { . ($PSCommandPath -replace "\.Tests\.ps1$", ".ps1") }'
+            Set-Content -LiteralPath $tests[0] -Value "$load; Describe 'a' { It 'a' { $Set; Get-It | Should -Be 1; $Remove } }"
+            Set-Content -LiteralPath $tests[1] -Value "$load; Describe 'b' { It 'b' { $Gone | Should -BeFalse; Get-It } }"
+            $cands = foreach ($f in $files) {
+                foreach ($to in '2', '3') {
+                    [pscustomobject]@{ Id = "$f$to"; Function = 'Get-It'; File = $f; Line = 1; Operator = 'NumberLiteral'; Description = "1 -> $to"
+                        StartOffset = 25; EndOffset = 26; Mutated = $to }
+                }
+            }
+            $script:leftSink = [System.Collections.Generic.List[object]]::new()
+            $spare = New-PSMutationSpareSandbox
+            try {
+                $null = Invoke-PSMutationLoop -Sink $script:leftSink -Candidates $cands -TestsByFile @{ $files[0] = @($tests[0]); $files[1] = @($tests[1]) } `
+                    -AllTests $tests -TimeoutSeconds 60 -SandboxRoot $root -Spare $spare -Quiet
+            }
+            finally {
+                foreach ($d in $spare.Made) { Remove-PSMutationSandbox -SandboxRoot $d }
+                Close-PSMutationWarmRunspacePool
+            }
+        }
+        function Get-LeftVerdict { @($script:leftSink | ForEach-Object { "$(Split-Path $_.File -LeafBase) $($_.Status)" }) }
+    }
+
+    It '<Name>' -ForEach @(
+        # In its runspace.
+        @{ Name = 'a global function'; Set = 'function global:Get-PSMutLeft { }'; Remove = 'Remove-Item function:Get-PSMutLeft'; Gone = 'Test-Path function:Get-PSMutLeft' }
+        # In its process, which is this one until the worker is replaced.
+        @{ Name = 'a value of a .NET class'; Set = "[System.AppContext]::SetData('KEY', 1)"; Remove = "[System.AppContext]::SetData('KEY', `$null)"
+            Gone = "(`$null -ne [System.AppContext]::GetData('KEY'))" }
+    ) {
+        $key = "PSMutLeft$([System.Guid]::NewGuid().ToString('N'))"
+        try { Invoke-Leftover -Set $Set.Replace('KEY', $key) -Remove $Remove.Replace('KEY', $key) -Gone $Gone.Replace('KEY', $key) }
+        finally { [System.AppContext]::SetData($key, $null) }
+        Get-LeftVerdict | Should-BeCollection @('a Killed', 'a Killed', 'b Survived', 'b Survived')
+    }
+
+    It 'but stops the run when it is outside the worker and stays there' {
+        # No new worker helps, and every mutant of b would count as killed.
+        $file = Join-Path $script:proj "outside-$([System.Guid]::NewGuid().ToString('N'))"
+        # It is left only when the test fails, or the unmutated tests would clean it up.
+        { Invoke-Leftover -Set "if ((Get-It) -ne 1) { Set-Content '$file' 1 }" -Remove '' -Gone "Test-Path '$file'" } |
+            Should-Throw -ExceptionMessage 'The unmutated tests b.Tests.ps1 passed before the first mutant and fail now, also in a new worker*'
+        # What was recorded is only what was proven.
+        Get-LeftVerdict | Should-BeCollection @('a Killed', 'a Killed')
     }
 }
 

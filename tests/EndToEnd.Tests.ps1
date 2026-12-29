@@ -2254,7 +2254,7 @@ Describe 'Get-Probe' { It 'answers' { Get-Probe $true | Should -Be 42 } }
         Set-Content -LiteralPath $driver -Encoding utf8 -Value @'
 param($Pester, $Src, $Fill, $Probe, $Code, $Dir, [string[]]$Copy = @())
 Import-Module $Pester -Force
-foreach ($f in 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1', 'PSMutation.Pester.ps1', 'PSMutation.Sandbox.ps1') { . (Join-Path $Src $f) }
+foreach ($f in 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Schedule.ps1', 'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1', 'PSMutation.Pester.ps1', 'PSMutation.Sandbox.ps1') { . (Join-Path $Src $f) }
 $b = Invoke-PSMutationBaseline -TestPath $Fill, $Probe -MutateFiles $Code -SandboxRoot $Dir -WorkerRoot $Copy -Coverage
 @{ Passed = $b.Passed; Processes = $b.Processes; Lines = @($b.CoveredLines[[System.IO.Path]::GetFullPath($Code)]) } | ConvertTo-Json -Compress
 '@

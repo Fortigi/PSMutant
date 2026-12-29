@@ -429,7 +429,10 @@ function Get-PSMutationWarmShell {
     param(
         [Parameter(Mandatory)] [int]$WorkerId,
         # In a pwsh process of its own rather than in this one (#256).
-        [switch]$Process
+        [switch]$Process,
+        # Not renewed for its number of uses. For a worker in which mutants wait for a check: what they
+        # left behind would go with it, and the check would pass without having looked at it.
+        [switch]$Keep
     )
     # Opportunistic: a retired runspace whose stop has since finished is disposed here, so a long
     # run with many timeouts does not hold them all until the end.
@@ -438,7 +441,7 @@ function Get-PSMutationWarmShell {
     # and never once its process has died: its runspace would wait on it forever.
     $lifetime = $Process ? $script:PSMutationWarmProcessLifetime : $script:PSMutationWarmRunspaceLifetime
     if ($script:PSMutationWarmShell.ContainsKey($WorkerId) -and
-        $script:PSMutationWarmUses[$WorkerId] -lt $lifetime -and
+        ($Keep -or $script:PSMutationWarmUses[$WorkerId] -lt $lifetime) -and
         $script:PSMutationWarmProcess.ContainsKey($WorkerId) -eq [bool]$Process -and
         -not (Test-PSMutationWorkerExited -WorkerId $WorkerId)) {
         $script:PSMutationWarmUses[$WorkerId]++

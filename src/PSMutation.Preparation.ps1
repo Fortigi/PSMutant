@@ -807,22 +807,7 @@ function Get-PSMutationWorkerGreenFault {
     if ($Run.Result -eq 'Crashed') {
         return "The unmutated covering suite ended the worker process running it: $where. Something in it calls [Environment]::Exit or overflows the stack, and every mutant it covers would be scored Killed by that rather than by a test.$left"
     }
-    # Named, and capped at ten, as the baseline guard does: a suite that fails in a worker usually
-    # fails every test it has, and the first name is the one most likely to explain them.
-    #
-    # A run that failed with no failed test (#329) failed in an AfterAll or in Pester's own teardown,
-    # such as a TestDrive it could not remove -- not in a BeforeAll, which fails its tests. Pester
-    # keeps that error on the block or on the file, and it is the one clue: the file run alone in a
-    # new session passes when what failed differs between the two.
-    #
-    # Each failed test with the first line of its error: the file run alone passes when the failure
-    # is the worker's own, so the error is the one clue there too.
-    $named = @(foreach ($k in $Run.KillerReason) { $k })
-    $outside = @(foreach ($e in $Run.Errors) { $e })
-    $failed = ' No test failed, and Pester reported no error of a block or a test file: run the file alone in a new session to see it.'
-    # An error that ends its own sentence keeps one full stop, not two.
-    if ($outside.Count -gt 0) { $failed = " No test failed, but Pester reported: $((Join-PSMutationCappedList -Item $outside).TrimEnd('.'))." }
-    if ($named.Count -gt 0) { $failed = " Failed: $((Join-PSMutationCappedList -Item $named).TrimEnd('.')).$(Get-PSMutationSetupReason -Run $Run)" }
+    $failed = Get-PSMutationRunFailure -Run $Run
     if ($Again) {
         return ("The covering suite passed in a worker but fails when it runs again after the other covering suites, as it does between mutants: $where.$failed " +
             'Either a test file leaves something behind, such as a file, a lock or a static property of a .NET class -- this suite itself or another one -- ' +
@@ -833,46 +818,6 @@ function Get-PSMutationWorkerGreenFault {
         'Both are clean runspaces, so it depends on something that differs between them -- most often the sandbox: ' +
         'a worker runs its own copy, so an absolute path into another copy, or a port or file another worker holds, ' +
         'fails there -- and every mutant it covers would be scored Killed by that failure rather than by a test.')
-}
-
-function Get-PSMutationSetupReason {
-    <#
-    .SYNOPSIS
-        What Pester reported on the block or the file, when no failed test carries an error. Pure.
-    .DESCRIPTION
-        A BeforeAll that fails also fails its tests, but Pester keeps the error on the block or the
-        file and leaves the tests without one. Named alone, the tests say nothing about the cause.
-
-        Only when NO failed test has a reason: beside one that has, the error of a block may be a
-        teardown that failed because of it.
-    #>
-    [OutputType([string])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] $Run)
-    if ($Run.Unexplained -ne @($Run.KillerReason).Count) { return }
-    $reported = @(Select-PSMutationReportedError -Errors $Run.Errors)
-    if ($reported.Count -eq 0) { return }
-    return " None of them carried an error, but Pester reported: $((Join-PSMutationCappedList -Item $reported).TrimEnd('.'))."
-}
-
-function Select-PSMutationReportedError {
-    # The errors that say something, without the text of Pester's guard for break and continue. Pester
-    # 6.1.0 puts that text in place of the real error of a failed BeforeAll, and it would send the
-    # reader to look for a loop label. Pure.
-    [OutputType([string])]
-    [CmdletBinding()]
-    param([AllowNull()] [AllowEmptyCollection()] [string[]]$Errors)
-    foreach ($e in $Errors) { if ($e -notlike "*A 'break' or 'continue' statement*") { $e } }
-}
-
-function Join-PSMutationCappedList {
-    # The first ten items joined, and how many more there are. Pure.
-    [OutputType([string])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [string[]]$Item)
-    $more = ''
-    if ($Item.Count -gt 10) { $more = " (and $($Item.Count - 10) more)" }
-    return "$(@($Item | Select-Object -First 10) -join '; ')$more"
 }
 
 function New-PSMutationGreenJob {

@@ -17,6 +17,7 @@ BeforeAll {
     . (Join-Path $src 'PSMutation.Output.ps1')
     . (Join-Path $src 'PSMutation.Coverage.ps1')
     . (Join-Path $src 'PSMutation.Verdict.ps1')
+    . (Join-Path $src 'PSMutation.Schedule.ps1')
     . (Join-Path $src 'PSMutation.Runner.ps1')
     . (Join-Path $src 'PSMutation.Preparation.ps1')
 
@@ -1291,89 +1292,6 @@ Describe 'Get-PSMutationWorkerGreenFault' {
         $f | Should-BeLikeString '*: tests/a.Tests.ps1, tests/b.Tests.ps1 in worker 2. Failed: A.one; A.two. Both are clean runspaces*'
         $f | Should-BeLikeString '*a worker runs its own copy, so an absolute path into another copy*'
         $f | Should-BeLikeString '*scored Killed by that failure rather than by a test.'
-    }
-
-    It 'caps the names at ten and counts the rest' {
-        $eleven = @(1..11 | ForEach-Object { "T.$_" })
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = $eleven }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*Failed: T.1; T.2; T.3; T.4; T.5; T.6; T.7; T.8; T.9; T.10 (and 1 more). Both*'
-    }
-
-    It 'names exactly ten without counting a remainder' {
-        # The boundary: ten names is the cap, not past it.
-        $ten = @(1..10 | ForEach-Object { "T.$_" })
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = $ten }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*Failed: T.1;*; T.10. Both*'
-        $f | Should-NotBeLikeString '*more)*'
-    }
-
-    It 'sends the reader to the file alone when no test failed and Pester reported no error' {
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @() }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*in worker 0. No test failed, and Pester reported no error of a block or a test file: run the file alone in a new session to see it. Both are clean runspaces*'
-    }
-
-    It 'gives what Pester reported when no test failed (#329)' {
-        # A failed AfterAll, or a TestDrive Pester could not remove, fails no test, and the file run
-        # alone passes when the failure is the worker's own. The error is the one clue.
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = @('Add-One: locked') }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*in worker 0. No test failed, but Pester reported: Add-One: locked. Both are clean runspaces*'
-    }
-
-    It 'ends an error that ends its own sentence with one full stop' {
-        # Measured: the error of a TestDrive that Pester could not remove ends with a full stop.
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = @('Add-One: in use by another process.') }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*Pester reported: Add-One: in use by another process. Both are clean runspaces*'
-    }
-
-    It 'caps the errors at ten and counts the rest' {
-        $eleven = @(1..11 | ForEach-Object { "E.$_" })
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; Killers = @(); Errors = $eleven }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*Pester reported: E.1; E.2; E.3; E.4; E.5; E.6; E.7; E.8; E.9; E.10 (and 1 more). Both*'
-    }
-
-    It 'names a failed test, and not the error of its block' {
-        # Pester 6.1.0 replaces the error of a failed BeforeAll, which fails its tests, with the text
-        # of its own guard for break and continue.
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one'); Errors = @('A: guard text') }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*in worker 0. Failed: A.one. Both are clean runspaces*'
-    }
-
-    It 'gives the error of the block when no failed test carries one' {
-        # A failed BeforeAll: Pester keeps its error on the block, so the names alone say nothing.
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one', 'A.two'); Unexplained = 2; Errors = @('A: setup failed.') }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*in worker 0. Failed: A.one; A.two. None of them carried an error, but Pester reported: A: setup failed. Both are clean runspaces*'
-    }
-
-    It 'leaves the error of the block out when one failed test carries its own' {
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one -- locked', 'A.two'); Unexplained = 1; Errors = @('A: teardown') }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*in worker 0. Failed: A.one -- locked; A.two. Both are clean runspaces*'
-    }
-
-    It 'leaves out the guard text that Pester 6.1.0 puts in place of the error, and keeps the rest' {
-        $guard = "A: A 'break' or 'continue' statement with a label that does not match any enclosing loop escaped from your code."
-        $run = [pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one'); Unexplained = 1; Errors = @($guard) }
-        Get-PSMutationWorkerGreenFault -Run $run -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5 |
-            Should-BeLikeString '*in worker 0. Failed: A.one. Both are clean runspaces*'
-        $run.Errors = @($guard, 'B: setup failed')
-        Get-PSMutationWorkerGreenFault -Run $run -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5 |
-            Should-BeLikeString '*Failed: A.one. None of them carried an error, but Pester reported: B: setup failed. Both*'
-    }
-
-    It 'gives the error of each failed test, with one full stop after the last (#329)' {
-        # The file run alone in a new session passes when the failure is the worker's own, so the
-        # error is the one clue. Measured on Pester 6: an assertion message ends with a full stop.
-        $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Failed'; KillerReason = @('A.one -- locked', 'A.two -- Expected 1, but got 2.') }) `
-            -Suite @('a.Tests.ps1') -WorkerId 0 -TimeoutSeconds 5
-        $f | Should-BeLikeString '*in worker 0. Failed: A.one -- locked; A.two -- Expected 1, but got 2. Both are clean runspaces*'
     }
 
     It 'says an unmutated suite that ended its worker process would kill every mutant (#256)' {

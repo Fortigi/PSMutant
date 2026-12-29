@@ -2,6 +2,18 @@
 
 ### For consumers
 
+**What a failed test leaves behind no longer makes later mutants count as killed.** A test that fails skips its
+own clean-up. A global function, a static property or a file in the temp folder that it left then failed
+the tests of every later mutant, and the score came out too good. PSMutant now also runs your tests
+without a mutant during the run, and a kill counts only when those pass. A score can go down where a wrong
+kill disappears, and a run takes a little longer: 73 instead of 68 seconds for 443 mutants. Reports
+from before this version can still hold such kills, so run the full set once instead of resuming or
+merging one.
+
+**A run stops when a test leaves something that stays, such as a file at a fixed path in the temp folder.** The
+message names the test that fails on it. Until now every later mutant counted as killed. Clean up in
+`AfterEach` or `AfterAll`, which also run after a failure.
+
 **A run no longer deletes the files of another run after the system clock was set back.** Every run first cleans up
 what runs that were killed left behind. When the clock had been set back by more than two seconds, or summer
 time ended, it could take a run that was still going for one of those, and that run then stopped with

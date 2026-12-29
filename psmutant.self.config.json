@@ -23,6 +23,7 @@
     "src/PSMutation.Output.ps1",
     "src/PSMutation.Coverage.ps1",
     "src/PSMutation.Verdict.ps1",
+    "src/PSMutation.Schedule.ps1",
     "src/PSMutation.Runner.ps1",
     "src/PSMutation.Preparation.ps1",
     "src/Invoke-PSMutation.ps1",
@@ -67,6 +68,9 @@
     ],
     "src/PSMutation.Verdict.ps1": [
       "tests/Verdict.Tests.ps1"
+    ],
+    "src/PSMutation.Schedule.ps1": [
+      "tests/Schedule.Tests.ps1"
     ],
     "src/PSMutation.Runner.ps1": [
       "tests/Runner.Tests.ps1"

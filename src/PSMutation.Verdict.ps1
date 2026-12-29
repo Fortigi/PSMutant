@@ -60,6 +60,70 @@ function Get-PSMutationOutsideTestError {
     }
 }
 
+function Get-PSMutationRunFailure {
+    <#
+    .SYNOPSIS
+        Why a run of unmutated tests failed, as a sentence that starts with a space. Pure.
+    .DESCRIPTION
+        Each failed test with the first line of its error, capped at ten: a suite that fails usually
+        fails every test it has, and the first name is the one most likely to explain them.
+
+        A run that failed with no failed test (#329) failed in an AfterAll or in Pester's own teardown,
+        such as a TestDrive it could not remove -- not in a BeforeAll, which fails its tests. Pester
+        keeps that error on the block or on the file, and it is the one clue: the file run alone in a
+        new session passes when what failed differs between the two.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Run)
+    $named = @(foreach ($k in $Run.KillerReason) { $k })
+    $outside = @(foreach ($e in $Run.Errors) { $e })
+    # An error that ends its own sentence keeps one full stop, not two.
+    if ($named.Count -gt 0) { return " Failed: $((Join-PSMutationCappedList -Item $named).TrimEnd('.')).$(Get-PSMutationSetupReason -Run $Run)" }
+    if ($outside.Count -gt 0) { return " No test failed, but Pester reported: $((Join-PSMutationCappedList -Item $outside).TrimEnd('.'))." }
+    return ' No test failed, and Pester reported no error of a block or a test file: run the file alone in a new session to see it.'
+}
+
+function Get-PSMutationSetupReason {
+    <#
+    .SYNOPSIS
+        What Pester reported on the block or the file, when no failed test carries an error. Pure.
+    .DESCRIPTION
+        A BeforeAll that fails also fails its tests, but Pester keeps the error on the block or the
+        file and leaves the tests without one. Named alone, the tests say nothing about the cause.
+
+        Only when NO failed test has a reason: beside one that has, the error of a block may be a
+        teardown that failed because of it.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Run)
+    if ($Run.Unexplained -ne @($Run.KillerReason).Count) { return }
+    $reported = @(Select-PSMutationReportedError -Errors $Run.Errors)
+    if ($reported.Count -eq 0) { return }
+    return " None of them carried an error, but Pester reported: $((Join-PSMutationCappedList -Item $reported).TrimEnd('.'))."
+}
+
+function Select-PSMutationReportedError {
+    # The errors that say something, without the text of Pester's guard for break and continue. Pester
+    # 6.1.0 puts that text in place of the real error of a failed BeforeAll, and it would send the
+    # reader to look for a loop label. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([AllowNull()] [AllowEmptyCollection()] [string[]]$Errors)
+    foreach ($e in $Errors) { if ($e -notlike "*A 'break' or 'continue' statement*") { $e } }
+}
+
+function Join-PSMutationCappedList {
+    # The first ten items joined, and how many more there are. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string[]]$Item)
+    $more = ''
+    if ($Item.Count -gt 10) { $more = " (and $($Item.Count - 10) more)" }
+    return "$(@($Item | Select-Object -First 10) -join '; ')$more"
+}
+
 # The outcomes this module understands from a covering-test run. Pester's run-level result
 # supplies 'Passed' and 'Failed'; 'TimedOut' and 'Crashed' are minted by Stop-PSMutationJob.
 # Anything outside this set is refused rather than scored -- see Get-PSMutationVerdict.
@@ -87,13 +151,15 @@ function Get-PSMutationVerdict {
     # reached while a test file loads -- and nothing was asked about it. Survived would claim the
     # tests looked and missed it; RuntimeError says the run ended without a verdict, and leaves it
     # out of the score. The unmutated suite ran tests in this same shell, or the run was refused.
-    if ($outcome -eq 'Passed' -and $Run.Ran -eq 0) { return [pscustomobject]@{ Status = 'RuntimeError'; Killers = @() } }
-    if ($outcome -eq 'Passed') { return [pscustomobject]@{ Status = 'Survived'; Killers = @() } }
+    # WorkerClosed: the run cost the worker its Pester, so it was closed, and nothing can be checked in it.
+    $closed = [bool]$Run.PesterReplaced
+    if ($outcome -eq 'Passed' -and $Run.Ran -eq 0) { return [pscustomobject]@{ Status = 'RuntimeError'; Killers = @(); WorkerClosed = $closed } }
+    if ($outcome -eq 'Passed') { return [pscustomobject]@{ Status = 'Survived'; Killers = @(); WorkerClosed = $closed } }
     # A failure under another Pester than the run began with is not a kill. A mutant that removes every
     # loaded module takes Pester too, and the newest one installed is then loaded in its place, beside the
     # assembly of the first: the next `Should` fails whatever it checks. Running it again gives the
     # same. A pass there stays a survivor, because leaving that out would flatter the score.
-    if ($outcome -eq 'Failed' -and $Run.PesterReplaced) { return [pscustomobject]@{ Status = 'RuntimeError'; Killers = @() } }
+    if ($outcome -eq 'Failed' -and $closed) { return [pscustomobject]@{ Status = 'RuntimeError'; Killers = @(); WorkerClosed = $true } }
     if ($outcome -eq 'TimedOut') { return [pscustomobject]@{ Status = 'TimedOut'; Killers = @() } }
     # 'Crashed' -- the mutant ended the worker PROCESS running its tests (#256): [Environment]::Exit,
     # or a recursion deep enough to overflow the stack -- falls through to Killed, with no killer

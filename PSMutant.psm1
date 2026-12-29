@@ -23,9 +23,10 @@ foreach ($file in @(
         'PSMutation.Report.ps1'
         'PSMutation.Sarif.ps1'
         'PSMutation.MutationTestingReport.ps1'
-        # The run: which mutants, what an outcome means, the worker pool, and what comes before it.
+        # The run: which mutants, what an outcome means, which run comes next, the worker pool, and what comes before it.
         'PSMutation.Coverage.ps1'
         'PSMutation.Verdict.ps1'
+        'PSMutation.Schedule.ps1'
         'PSMutation.Runner.ps1'
         'PSMutation.Preparation.ps1'
         # The modes over a previous report, and the entry point.
