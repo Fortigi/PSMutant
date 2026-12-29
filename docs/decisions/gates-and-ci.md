@@ -30,9 +30,9 @@ be withdrawn — and runs, in order:
 | Gate | What it is |
 |---|---|
 | Unit tests | the suite again, on the tagged commit, under the pinned Pester |
-| CI must have passed | the `ci.yml` conclusion for this exact commit is queried and required |
 | Tag vs `ModuleVersion` | refuses when the git tag and the manifest disagree |
 | Release consistency | `tools/Test-PSMutantRelease.ps1` — `ModuleVersion`, the newest CHANGELOG heading and the shipped `ReleaseNotes` must agree |
+| CI must have passed | `tools/Wait-PSMutantCiRun.ps1` — the newest `ci.yml` run for this exact commit, and its `test` job, must have succeeded. A pull request's run does not count: it tests the merge with main and may skip gates. It waits up to 120 minutes, since a run took up to 87; a run that failed or was cancelled, or no run at all, is refused without waiting that long |
 | Already published | skips rather than fails when that version is on the gallery, and warns that it skipped |
 | Package smoke test | `tools/Test-PSMutantPackage.ps1` — loads the *staged* package in a fresh process, asserts every exported name resolves, asserts every shipped `src/*.ps1` is dot-sourced by the root module, and runs a real mutation whose fixture must leave survivors |
 

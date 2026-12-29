@@ -1194,3 +1194,107 @@ Describe 'Get-PSMutantUncoveredMutantFault' {
         $null -eq (Get-PSMutantUncoveredMutantFault -Unreachable @() -Uncovered @()) | Should-BeTrue
     }
 }
+
+Describe 'Get-PSMutantCiRunVerdict' {
+    BeforeAll {
+        function Get-CiRun {
+            param($Id, $Conclusion, $Trigger = 'push')
+            [pscustomobject]@{ id = $Id; event = $Trigger; status = ($Conclusion ? 'completed' : 'in_progress'); conclusion = $Conclusion }
+        }
+        function Get-CiVerdict {
+            param($Run, $Test = '', $Waited = 0)
+            Get-PSMutantCiRunVerdict -Run $Run -TestConclusion $Test -WaitedMinutes $Waited -LimitMinutes 120
+        }
+    }
+
+    It 'passes only when the run and its test job both succeeded' {
+        (Get-CiVerdict @(Get-CiRun 1 'success') 'success').State | Should-Be 'passed'
+        (Get-CiVerdict @(Get-CiRun 1 'success') '').State | Should-Be 'refused'
+        (Get-CiVerdict @(Get-CiRun 1 'failure') 'success').State | Should-Be 'refused'
+    }
+
+    It 'accepts a success that arrives after the limit' {
+        (Get-CiVerdict @(Get-CiRun 1 'success') -Test 'success' -Waited 500).State | Should-Be 'passed'
+    }
+
+    It 'refuses a run that ended as <_> at once, with or without a test job' -ForEach 'failure', 'cancelled', 'skipped', 'timed_out' {
+        (Get-CiVerdict @(Get-CiRun 7 $_) 'failure').Message | Should-Be "CI run 7 did not pass: the run is '$_' and its test job 'failure'."
+        (Get-CiVerdict @(Get-CiRun 7 $_)).State | Should-Be 'refused'
+    }
+
+    It 'waits for a run that has not ended, and refuses at the limit' {
+        (Get-CiVerdict @(Get-CiRun 1 $null) -Test '' -Waited 119).State | Should-Be 'waiting'
+        $late = Get-CiVerdict @(Get-CiRun 1 $null) -Test '' -Waited 120
+        $late.State | Should-Be 'refused'
+        $late.Message | Should-Be 'CI did not pass within 120 minutes. CI run 1 is in_progress.'
+    }
+
+    It 'lets the newest run decide, whatever order GitHub lists them in' {
+        # 10 is newer than 9, and would not be if the ids were compared as text.
+        $old = Get-CiRun '9' 'success'
+        $new = Get-CiRun '10' 'failure'
+        (Get-CiVerdict @($old, $new) 'failure').Message | Should-MatchString '^CI run 10 did not pass'
+        (Get-CiVerdict @($new, $old) 'failure').Message | Should-MatchString '^CI run 10 did not pass'
+    }
+
+    It 'does not let the run of a pull request stand in for one that proves the commit' {
+        $pr = Get-CiRun 9 'success' -Trigger 'pull_request'
+        (Get-CiVerdict @($pr) -Test 'success' -Waited 5).Message | Should-MatchString '^CI has no run for this commit'
+        # The paired half: the same call with a run that does count.
+        (Get-CiVerdict @($pr, (Get-CiRun 8 'success' -Trigger 'workflow_dispatch')) -Test 'success' -Waited 5).Message | Should-Be 'CI run 8 passed.'
+    }
+
+    It 'gives a run five minutes to appear, and then refuses' {
+        (Get-CiVerdict @() -Test '' -Waited 4.9).State | Should-Be 'waiting'
+        (Get-CiVerdict @() -Test '' -Waited 5).State | Should-Be 'refused'
+    }
+
+    It 'keeps waiting when GitHub does not answer, and refuses at the limit' {
+        # No answer is not the answer "no run", which is refused after five minutes.
+        (Get-CiVerdict $null -Test '' -Waited 60).State | Should-Be 'waiting'
+        (Get-CiVerdict $null -Test '' -Waited 120).Message | Should-MatchString '^CI did not pass within 120 minutes\. GitHub did not say'
+    }
+}
+
+Describe 'Wait-PSMutantCiRun.ps1' {
+    BeforeAll {
+        $script:repo = Split-Path -Parent $PSScriptRoot
+        $script:wait = Join-Path -Path $script:repo -ChildPath 'tools/Wait-PSMutantCiRun.ps1'
+        # Stands in for the command line tool. It answers from $fake, in turn, and $null fails. Not from
+        # $script: variables: called by the script under test, those are that script's.
+        $fake = @{ Runs = @(); Jobs = ''; Asked = 0 }
+        function gh {
+            $answer = if ($args[1] -like '*/jobs?*') { $fake.Jobs } else { $fake.Runs[$fake.Asked++] }
+            $global:LASTEXITCODE = $answer ? 0 : 1
+            $answer
+        }
+        $script:done = '{"workflow_runs":[{"id":3,"event":"push","status":"completed","conclusion":"success"}]}'
+        $script:busy = '{"workflow_runs":[{"id":3,"event":"push","status":"queued","conclusion":null}]}'
+    }
+
+    BeforeEach { $fake.Asked = 0 }
+
+    It 'waits through a failed call and a queued run, and passes when CI has' {
+        $fake.Runs = $null, $script:busy, $script:done
+        $fake.Jobs = '{"jobs":[{"name":"gates","conclusion":"success"},{"name":"test","conclusion":"success"}]}'
+        $said = @(& $script:wait -Commit abc -Repository o/r -PollSeconds 0)
+        $said.Count | Should-Be 3
+        $said[2] | Should-Be 'abc: CI run 3 passed.'
+    }
+
+    It 'throws when the test job is missing, although every other job succeeded' {
+        $fake.Runs = @($script:done)
+        $fake.Jobs = '{"jobs":[{"name":"gates","conclusion":"success"}]}'
+        { & $script:wait -Commit abc -Repository o/r -PollSeconds 0 } |
+            Should-Throw -ExceptionMessage "CI run 3 did not pass: the run is 'success' and its test job ''. Not publishing abc."
+    }
+
+    It 'is given a job that lasts longer than its own limit' {
+        # Otherwise the job ends first, with a cancelled run that names no reason.
+        $param = (Get-Command $script:wait).ScriptBlock.Ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'LimitMinutes' }
+        $yml = Get-Content -LiteralPath (Join-Path -Path $script:repo -ChildPath '.github/workflows/publish.yml') -Raw
+        $yml | Should-MatchString '(?m)^        run: \./tools/Wait-PSMutantCiRun\.ps1 '
+        $job = [int][regex]::Match($yml, '(?ms)^  publish:.*?^    timeout-minutes: (\d+)').Groups[1].Value
+        $job | Should-BeGreaterThan ($param.DefaultValue.Value + 15)
+    }
+}
