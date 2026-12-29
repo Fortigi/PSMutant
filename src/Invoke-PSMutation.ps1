@@ -45,7 +45,11 @@ function Get-PSMutationRunContext {
         ordinary documentation change -- and passes, saying so.
 
         With -SourceRoot in a subfolder of a repository, a name may be relative to either: git
-        prints it from the repository root, and `git diff --relative` from the current directory.
+        prints it from the repository root, and `git diff --relative` from the current directory. A
+        file reached through a link is found by its real name as well.
+
+        A name that is no file on disk is listed in the output and does not fail the run: it is
+        ordinary for a deleted file, and the only sign of a name that was damaged on its way here.
 
         The score is real but it is not the project's: it covers the files named and nothing else.
         So the report goes to <report>.changed.json, never the project's file, `mode` is 'Changed',
@@ -106,6 +110,10 @@ function Get-PSMutationRunContext {
         foreach ($m in $t.Mutate) { $inScope.Add($t.ConfigByPath[$m]) }
         $inScope = [string[]]@($inScope)
     }
+    $missingLines = foreach ($text in Get-PSMutationMissingNameText -ChangedFile $ChangedFile -SourceRoot $SourceRoot) {
+        New-PSMutationLine -Role 'Muted' -Text $text
+    }
+    Write-PSMutationOutput -Quiet:$Quiet -Lines @($missingLines)
     # Resolved against the NARROWED set, so only a file this run mutates carries a line filter, and
     # recorded under the mutant rows' file names for the report. Both stay $null without -ChangedLine:
     # absent says every file of the scope was mutated whole.
@@ -188,9 +196,7 @@ function Get-PSMutationRunContext {
     # Never the project's file. This run measured part of the tree, and the convention
     # -RecheckFrom established is that a partial answer gets a path of its own.
     if ($null -ne $ChangedFile) { $reportPath = Get-PSMutationScopedReportPath -ReportPath $reportPath }
-    # As the files are named on disk, because a reader of the report looks them up there. A foreach
-    # over $null yields nothing, which the cast keeps as the $null a whole-tree run must record.
-    $changedNames = [string[]]$(foreach ($f in $ChangedFile) { ConvertFrom-PSMutationGitPath -Path $f })
+    $changedNames = Get-PSMutationChangedName -ChangedFile $ChangedFile -SourceRoot $SourceRoot
     return @{
         Plan             = $t
         Baseline         = $baseline
@@ -296,7 +302,9 @@ function Invoke-PSMutationRun {
         -Resume ([bool]$ResumeFrom) -Incremental $Incremental.IsPresent -ChangedFile $ChangedFile `
         -ChangedLine $ChangedLine
     if ($inputFault) { throw $inputFault }
-    $root = (Resolve-Path $SourceRoot).Path
+    # The path the file system knows: .Path keeps a PowerShell drive's own name, which nothing in .NET
+    # can open, and the folders above the root are then those of the drive.
+    $root = (Resolve-Path $SourceRoot).ProviderPath
     $cfg = Get-Content $ConfigFile -Raw | ConvertFrom-Json
     Assert-PSMutationConfig -Cfg $cfg
     # Patterns and pairing by name (#265), expanded here and once into the plain lists everything

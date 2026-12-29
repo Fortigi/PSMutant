@@ -42,7 +42,10 @@
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
             ReleaseNotes = 'PSMutant 0.10.2
 
-- Nothing changes in how PSMutant runs or scores.
+- A division of the largest source file changes nothing in how PSMutant runs or scores.
+- -ChangedFile now finds a changed file that is reached through a link.
+- A Windows path in quotes is read as a path.
+- A changed name that is no file on disk is now listed in the output.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.10.2'
         }

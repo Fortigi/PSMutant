@@ -1013,6 +1013,45 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         $r.Total | Should-Be 1
     }
 
+    It 'finds a file git named from the repository root, when the source root is on a PowerShell drive' {
+        # The folders above such a path are those of the drive, so the name selected nothing.
+        $drive = 'psm' + [System.Guid]::NewGuid().ToString('N')
+        $package = Split-Path -Leaf $script:root
+        $git = Join-Path $TestDrive '.git'
+        New-Item -ItemType Directory -Path $git | Out-Null
+        New-PSDrive -Name $drive -PSProvider FileSystem -Root $script:root | Out-Null
+        try {
+            $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot "${drive}:/" -Quiet `
+                -ChangedFile @("$package/src/a.ps1") -ChangedLine @{ "$package/src/a.ps1" = 1 }
+        } finally {
+            Remove-PSDrive -Name $drive
+            Remove-Item -LiteralPath $git -Force
+        }
+        $r.Total | Should-Be 1
+    }
+
+    It 'records a Windows path in quotes as the file it names, and names the entries that are no file' {
+        # Read as git means it, the \a in it is a control character.
+        New-Item -ItemType Directory -Path (Join-Path $script:root 'src') | Out-Null
+        '1' | Set-Content -LiteralPath (Join-Path $script:root 'src/a.ps1')
+        $out = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -ChangedFile @('"src\a.ps1"', 'gone.md') 6>&1
+        $r = @($out | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })[0]
+        $r.Total | Should-Be 1
+        $r.ChangedFiles | Should-BeCollection @('src\a.ps1', 'gone.md')
+        @($out | Where-Object { "$_" -like '*names no file on disk*for: gone.md.*' }).Count | Should-Be 1
+    }
+
+    It 'names no entry when every one is a file, and nothing at all with -Quiet' {
+        New-Item -ItemType Directory -Path (Join-Path $script:root 'src') | Out-Null
+        '1' | Set-Content -LiteralPath (Join-Path $script:root 'src/a.ps1')
+        $run = @{ ConfigFile = $script:configFile; SourceRoot = $script:root }
+        $out = @(Invoke-PSMutation @run -ChangedFile @('src/a.ps1') 6>&1)
+        @($out | Where-Object { "$_" -like '*names no file on disk*' }).Count | Should-Be 0
+        @($out | Where-Object { "$_" -like '*SCOPED run*' }).Count | Should-Be 1
+        $quiet = @(Invoke-PSMutation @run -ChangedFile @('src/a.ps1', 'gone.md') -Quiet 6>&1)
+        @($quiet | Where-Object { "$_" -like '*names no file on disk*' }).Count | Should-Be 0
+    }
+
     It 'mutates everything when -ChangedFile is omitted' {
         # The other arm, so the scoping cannot pass by the fixture only ever producing one.
         $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet

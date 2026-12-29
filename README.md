@@ -104,7 +104,11 @@ Get-ChildItem ./packages -Directory |
 
 A list made inside the package with `git diff --name-only --relative` works too. When a name fits both
 ways, such as `pkg/a.ps1` in a package `pkg` that has a folder `pkg` of its own, both files are checked.
-The keys of `-ChangedLine` are read the same way.
+The keys of `-ChangedLine` are read the same way. A package or folder reached through a link or junction
+is found under its real name too.
+
+**A submodule needs a list of its own.** git lists a changed submodule as its folder and not the files in
+it, so pass what `git diff --name-only` prints inside the submodule.
 
 ### Gating a pull request on what it changed
 
@@ -134,6 +138,9 @@ documentation change, which passes and says so.
 page can damage a name such as `src/café.ps1`. A PowerShell name outside ASCII, or with a `?` in it,
 that arrives without git's escapes and matches no file is refused, because the file it stood for would
 go unchecked.
+
+**A name that is no file on disk is listed in the output**, and the run goes on. That is right for a file the
+change deleted. For any other name, nothing was checked. `-Quiet` hides this line too.
 
 The score is real — every mutant in those files was evaluated — but it is not the project's. So the
 report goes to `<report>.changed.json` and never the project's file, `mode` is `"Changed"`, and
