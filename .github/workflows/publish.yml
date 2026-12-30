@@ -278,13 +278,13 @@ jobs:
           # The outside contributors whose issues and pull requests went into it are thanked (#314):
           # in the body, and on each item once the release exists. Best effort -- a question GitHub
           # will not answer must not hold back a release the gallery has already accepted.
-          . ./tools/ReleaseThanks.ps1
+          . ./tools/shared/ReleaseThanks.ps1
           $thanks = @()
           $previous = git describe --tags --abbrev=0 "$env:TAG^" 2>$null
           if ($previous) {
             try {
-              $thanks = @(Get-PSMutantOutsideContribution -PullRequest @(Get-PSMutantReleaseContribution -Repository $env:GITHUB_REPOSITORY -Previous $previous -Tag $env:TAG))
-              $section = (@($section, (Format-PSMutantThankYou -Contribution $thanks)) | Where-Object { $_ }) -join "`n`n"
+              $thanks = @(Get-GateOutsideContribution -PullRequest @(Get-GateReleaseContribution -Repository $env:GITHUB_REPOSITORY -Previous $previous -Tag $env:TAG))
+              $section = (@($section, (Format-GateThankYou -Contribution $thanks)) | Where-Object { $_ }) -join "`n`n"
             }
             catch { Write-Host "::warning::Could not work out whom to thank for ${env:TAG}: $($_.Exception.Message)" }
           }
@@ -293,7 +293,7 @@ jobs:
           gh release create $env:TAG --repo $env:GITHUB_REPOSITORY --verify-tag --title $env:TAG --notes-file $body --generate-notes --latest
           if ($LASTEXITCODE -ne 0) { throw "Could not create the release for $env:TAG." }
           $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$env:TAG"
-          foreach ($c in (Get-PSMutantThanksComment -Contribution $thanks -Tag $env:TAG -ReleaseUrl $url)) {
+          foreach ($c in (Get-GateThanksComment -Contribution $thanks -Tag $env:TAG -ReleaseUrl $url)) {
             gh issue comment $c.Number --repo $env:GITHUB_REPOSITORY --body $c.Body
             if ($LASTEXITCODE -ne 0) { Write-Host "::warning::Could not thank on #$($c.Number)." }
           }

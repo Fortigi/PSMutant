@@ -300,7 +300,7 @@ The consumer part.
     }
 }
 
-Describe 'Get-PSMutantReleaseHeadline' {
+Describe 'Get-GateReleaseHeadline' {
     It 'takes the bold opening of each entry, as plain text' {
         $notes = @(
             '**`-Incremental` reuses', 'verdicts.** Then the detail, with **emphasis** inside.'
@@ -309,13 +309,13 @@ Describe 'Get-PSMutantReleaseHeadline' {
             '   '
             '**A [linked](https://x/y) thing.** More.'
         ) -join "`n"
-        Get-PSMutantReleaseHeadline -Notes $notes | Should-BeCollection @('-Incremental reuses verdicts.', 'A linked thing.')
+        Get-GateReleaseHeadline -Notes $notes | Should-BeCollection @('-Incremental reuses verdicts.', 'A linked thing.')
     }
     It 'reads a block checked out with CRLF line endings the same way' {
-        Get-PSMutantReleaseHeadline -Notes "**One.** a`r`n`r`n**Two.** b" | Should-BeCollection @('One.', 'Two.')
+        Get-GateReleaseHeadline -Notes "**One.** a`r`n`r`n**Two.** b" | Should-BeCollection @('One.', 'Two.')
     }
     It 'returns nothing for a block with no bold opening' {
-        @(Get-PSMutantReleaseHeadline -Notes "plain`n`ntext").Count | Should-Be 0
+        @(Get-GateReleaseHeadline -Notes "plain`n`ntext").Count | Should-Be 0
     }
 }
 
@@ -377,7 +377,7 @@ Describe 'the real CHANGELOG, as the gallery will see it' {
     }
 
     It 'gives the gallery a headline for every entry, with no Markdown left in it' {
-        $h = @(Get-PSMutantReleaseHeadline -Notes $script:consumer)
+        $h = @(Get-GateReleaseHeadline -Notes $script:consumer)
         $h.Count | Should-Be @([regex]::Matches($script:consumer, '(?m)^\*\*')).Count
         ($h -join ' ') | Should-NotMatchString '[*`]'
     }
@@ -554,7 +554,7 @@ Describe 'Get-PSMutantRewrittenManifest' {
     }
 }
 
-Describe 'Get-PSMutantStaleVersionFault' {
+Describe 'Get-GateStaleVersionFault' {
     It 'says nothing when the version has not shipped' -ForEach @(
         @{ Unreleased = $true }
         @{ Unreleased = $false }
@@ -562,14 +562,14 @@ Describe 'Get-PSMutantStaleVersionFault' {
         # A version not yet on the gallery is a release being prepared, whatever is under
         # Unreleased. Both cases, because a rule that fired on one of them would be a rule
         # about Unreleased wearing a gallery check's name.
-        Should-BeNull -Actual (Get-PSMutantStaleVersionFault -ModuleVersion '9.9.9' `
+        Should-BeNull -Actual (Get-GateStaleVersionFault -ModuleVersion '9.9.9' `
                 -IsPublished $false -HasUnreleasedContent $Unreleased)
     }
 
     It 'says nothing when a published version has no unreleased work above it' {
         # The resting state between releases, and by far the most common one. A gate that
         # failed here would fail on every ordinary day and be muted within a week.
-        Should-BeNull -Actual (Get-PSMutantStaleVersionFault -ModuleVersion '0.4.0' `
+        Should-BeNull -Actual (Get-GateStaleVersionFault -ModuleVersion '0.4.0' `
                 -IsPublished $true -HasUnreleasedContent $false)
     }
 
@@ -577,7 +577,7 @@ Describe 'Get-PSMutantStaleVersionFault' {
         # The real 0.3.1: main carried two merged bug fixes at a version already on the
         # gallery, and every other gate passed, because they all ask whether the manifest,
         # the newest heading and ReleaseNotes agree with EACH OTHER.
-        $fault = Get-PSMutantStaleVersionFault -ModuleVersion '0.3.1' `
+        $fault = Get-GateStaleVersionFault -ModuleVersion '0.3.1' `
             -IsPublished $true -HasUnreleasedContent $true
         $fault | Should-MatchString 'already on the gallery'
         # The consequence, not just the condition: the message has to say why it matters, or

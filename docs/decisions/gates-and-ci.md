@@ -113,11 +113,11 @@ be withdrawn — and runs, in order:
   it on both legs. Two of the three committed gate scripts failed loudly and this one did not,
   which is what made the trap invisible. `-PassThru` returns the findings without failing, for
   `code-scanning.yml`, which uploads them rather than gating on them; the decision itself is
-  `Get-PSMutantLintFault` in `GateDecisions.ps1`, with tests, like every other gate decision.
+  `Get-GateLintFault` in `tools/shared/CiJobs.ps1`, with tests, like every other gate decision.
 
   It refuses to analyse nothing, which is the failure that would otherwise look identical to
   success: an empty `PSSA_PATHS` would have both gates report clean over zero files. The pin
-  parsing behind that lives in `GateDecisions.ps1` with tests, for the same reason.
+  parsing behind that lives in `tools/shared/Versions.ps1` with tests, for the same reason.
 
 - **The suite runs in two orders here, and both are checked.** `Invoke-Pester ./tests` discovers
   files alphabetically; the mutation baseline runs the mapped covering suites in the order
@@ -167,7 +167,7 @@ be withdrawn — and runs, in order:
   **The exemption's REASON is checked too, and not by the watcher.** "The runners' own PowerShell"
   stops being true when GitHub moves the image, on GitHub's schedule: the new minor is then reported
   as uncovered, and the old one silently loses all coverage while its exemption keeps everything
-  quiet. `Get-PSMutantExemptHostFault` compares each exempted minor with `$PSVersionTable` of the
+  quiet. `Get-GateExemptHostFault` compares each exempted minor with `$PSVersionTable` of the
   host running the suite, and the suite asserts it on every CI leg -- so the first pull request
   after the image moves fails naming both minors, rather than a Monday issue doing so a week later.
   Skipped off CI, because a developer's PowerShell says nothing about the runner's.
@@ -191,7 +191,16 @@ be withdrawn — and runs, in order:
   It cannot drift silently: the suite asserts a leg exists for every supported minor and ties the
   PowerShell floor to the manifest's own `PowerShellVersion`.
 
-- **Every tested gate decision lives in `tools/GateDecisions.ps1`, and there is no second place.**
+- **`tools/shared/` is the same folder, byte for byte, in this repository and in PSComplexity.** Both
+  held copies of the same functions under different names, and nothing compared them. The names in it
+  start with `Gate` and belong to neither module, and nothing in it calls a function from outside the
+  folder. PSComplexity compares the two every week in its `pin-freshness.yml` and opens an issue when
+  they differ; doing that here as well would file every difference twice. Line endings and a byte
+  order mark do not count as a difference there. A function that has to differ
+  moves out of the folder, and one that is only alike never goes in.
+
+- **Every other tested gate decision lives in `tools/GateDecisions.ps1`, and there is no third place.**
+  It loads the shared ones, so a script needs that one file.
   Nine release and changelog decisions used to sit inside `tools/Test-PSMutantRelease.ps1`, so the
   repo held two conventions for one idea and anyone looking for "where do the decisions live" got
   the right answer about half the time.

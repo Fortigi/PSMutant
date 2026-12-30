@@ -23,7 +23,7 @@ $repo = (Resolve-Path -LiteralPath $Root).ProviderPath
 
 $base = Get-Content -LiteralPath (Join-Path $repo 'psmutant.self.config.json') -Raw | ConvertFrom-Json
 $parts = @(Get-PSMutantMutationPart -Mutate @($base.mutate))
-$fault = Get-PSMutantMutationPartFault -Requested $Part -Of $Of -Name @($parts.Name)
+$fault = Get-GateMutationPartFault -Requested $Part -Of $Of -Name @($parts.Name)
 if ($fault) { throw $fault }
 $mine = $parts | Where-Object { $_.Name -eq $Part }
 

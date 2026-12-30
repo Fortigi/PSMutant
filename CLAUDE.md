@@ -257,7 +257,9 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
 ## Workflows and tools
 
 - Every gate is a committed script in `tools/`. Its pass or fail decision is a pure, tested function in
-  `tools/GateDecisions.ps1`, nowhere else. The scripts around them are not mutated.
+  `tools/GateDecisions.ps1` or `tools/shared/`, nowhere else. The scripts around them are not mutated.
+- `tools/shared/` is the same, byte for byte, in PSComplexity. Change a file there in both. Its names
+  start with `Gate`, and it calls nothing outside the folder.
 - Versions and lint paths come from `.github/pins.env`, never inline. Action SHAs are pinned per
   workflow. Install a pinned module only if missing, assert it is there, and
   import it with `-RequiredVersion`.

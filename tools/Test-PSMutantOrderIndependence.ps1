@@ -46,19 +46,9 @@ param()
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
-function Get-ProcessStateSnapshot {
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseLiteralInitializerForHashtable', '',
-        Justification = 'The literal @{} is case-INSENSITIVE, which is the one property this map must not have. On Linux PATH and Path are two different variables and the literal would silently merge them into one entry, so a change to either would compare equal.')]
-    param()
-    $snap = [hashtable]::new(0, [StringComparer]::Ordinal)
-    # Keyed by the path you would type, so the failure message names something the reader can go
-    # and look at. A second kind of state, if one ever earns its place, is a second key prefix here
-    # rather than a second comparison someone has to remember to invert correctly.
-    foreach ($item in Get-ChildItem env:) { $snap["env:$($item.Name)"] = [string]$item.Value }
-    return $snap
-}
+. (Join-Path $PSScriptRoot 'shared/ProcessState.ps1')
 
-$before = Get-ProcessStateSnapshot
+$before = Get-GateProcessState
 
 $files = @(Get-ChildItem (Join-Path $root 'tests') -Filter *.Tests.ps1 |
         Sort-Object Name -Descending | ForEach-Object FullName)
@@ -98,7 +88,7 @@ if ($fault) {
         'failure is not in the test that reported it -- it is in what ran before it.')
 }
 
-$stateFault = Get-PSMutantProcessStateFault -Before $before -After (Get-ProcessStateSnapshot)
+$stateFault = Get-GateProcessStateFault -Before $before -After (Get-GateProcessState)
 if ($stateFault) { throw $stateFault }
 
 Write-Output ("Order independence: $($files.Count) test file(s) reversed, " +
