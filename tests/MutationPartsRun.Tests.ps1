@@ -53,10 +53,16 @@ Describe 'Runner' {
             'src/PSMutation.Config.ps1'    = "function Get-Off { return `$false }`n"
             'src/PSMutation.Operators.ps1' = "function Test-Same { param(`$A, `$B) return `$A -eq `$B }`n"
             'src/Other.ps1'                = "function Test-Big { param(`$N) return `$N -ge 10 }`n"
+            # A suite of its own, because the runner's part mutates this file too, and would otherwise
+            # load the tests that run Get-Twin in the project Elsewhere.
+            'tests/Report.Tests.ps1'       = @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src/PSMutation.Report.ps1') }
+Describe 'Report' { It 'flags' { Get-Flag | Should -Be $true } }
+'@
             'tests/Rest.Tests.ps1'         = @'
-BeforeAll { foreach ($f in 'PSMutation.Runner', 'PSMutation.Preparation', 'PSMutation.Pester', 'PSMutation.Report', 'PSMutation.Config', 'PSMutation.Operators', 'Other') { . (Join-Path (Split-Path -Parent $PSScriptRoot) "src/$f.ps1") } }
+BeforeAll { foreach ($f in 'PSMutation.Runner', 'PSMutation.Preparation', 'PSMutation.Pester', 'PSMutation.Config', 'PSMutation.Operators', 'Other') { . (Join-Path (Split-Path -Parent $PSScriptRoot) "src/$f.ps1") } }
 Describe 'Rest' {
-    It 'flags' { Get-Flag | Should -Be $true; Get-Off | Should -Be $false; Get-On | Should -Be $true; Get-Low | Should -Be $false }
+    It 'flags' { Get-Off | Should -Be $false; Get-On | Should -Be $true; Get-Low | Should -Be $false }
     It 'compares' { Test-Same 1 1 | Should -Be $true; Test-Same 1 2 | Should -Be $false }
     It 'is big from 10' { Test-Big 9 | Should -Be $false; Test-Big 10 | Should -Be $true; Test-Big 11 | Should -Be $true }
 }
@@ -65,7 +71,7 @@ Describe 'Rest' {
         $config = [ordered]@{
             sandboxSubtrees  = @('src', 'tests')
             mutate           = @($files.Keys | Where-Object { $_ -like 'src/*' } | Sort-Object)
-            tests            = [ordered]@{ 'src/PSMutation.Runner.ps1' = @('tests/Runner.Tests.ps1') }
+            tests            = [ordered]@{ 'src/PSMutation.Runner.ps1' = @('tests/Runner.Tests.ps1'); 'src/PSMutation.Report.ps1' = @('tests/Report.Tests.ps1') }
             equivalents      = [ordered]@{}
             coveredLinesOnly = $true
             operators        = @('BinaryOperator', 'BooleanLiteral', 'NumberLiteral')
@@ -73,7 +79,7 @@ Describe 'Rest' {
             workers          = 1
             reportPath       = 'reports/whole.json'
         }
-        foreach ($f in $config.mutate) { if ($f -notlike '*Runner*') { $config.tests[$f] = @('tests/Rest.Tests.ps1') } }
+        foreach ($f in $config.mutate) { if (-not $config.tests.Contains($f)) { $config.tests[$f] = @('tests/Rest.Tests.ps1') } }
         foreach ($k in $Change.Keys) {
             if ($k -eq 'equivalents') { $config.equivalents = $Change[$k] } else { $files[$k] = & $Change[$k] $files[$k] }
         }
@@ -155,7 +161,7 @@ Describe 'Invoke-PSMutantMutationPart.ps1 beside a whole run' {
 
     It 'passes over a mutant no test could reach' {
         # The default in Get-Label, or the check on uncovered mutants would fail every real part.
-        $left = @((Get-Content -LiteralPath (Join-Path $script:project.Good 'reports/ps-mutation-self-runner.json') -Raw | ConvertFrom-Json).uncoveredMutants)
+        $left = @((Get-Content -LiteralPath (Join-Path $script:project.Good 'reports/ps-mutation-self-runner-report.json') -Raw | ConvertFrom-Json).uncoveredMutants)
         ($left.Description -join ',') | Should-Be '2 -> 3'
     }
 
