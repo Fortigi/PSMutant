@@ -1825,7 +1825,9 @@ Describe 'a changed file on another drive than the project' {
         $one = Join-Path $script:odRoot $First
         Test-PSMutationOtherDriveTwin -Key $key -Changed @($one) | Should-BeFalse
         Test-PSMutationOtherDriveTwin -Key $key -Changed @($one, (Join-Path $script:odRoot 'c/repo/twin/b.ps1')) | Should-BeTrue
-        Test-PSMutationOtherDriveTwin -Key "$key-gone" -Changed @($one) | Should-BeFalse
+        # A file of `mutate` that is not there is reported elsewhere, and is nobody's twin.
+        Remove-Item -LiteralPath (Join-Path $script:odRoot 'd/none') -Recurse -Force -ErrorAction Ignore
+        Test-PSMutationOtherDriveTwin -Key (Join-Path $script:odRoot 'd/none/b.ps1') -Changed @((Join-Path $script:odRoot 'c/repo/twin/b.ps1')) | Should-BeFalse
     }
 
     It 'finds a file by its full path on the drive behind a link in the project' {

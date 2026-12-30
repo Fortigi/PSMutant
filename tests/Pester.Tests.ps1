@@ -322,7 +322,10 @@ Describe 'coverage of a source file with a wildcard character in its name' {
         Mock Get-PSMutationPesterPath { $fake }
         $c = New-PesterConfiguration
         $c.CodeCoverage.Path = '/s/plain.ps1'
+        Mock Assert-PSMutationLiteralBreakpoint { }
         (Invoke-PSMutationIsolatedPester -Configuration $c).Result | Should-Be 'Passed'
+        # It goes through every covered command, which takes long in a large project.
+        Should-NotInvoke Assert-PSMutationLiteralBreakpoint
         $c.CodeCoverage.Path = '/s/a`[1`].ps1'
         { Invoke-PSMutationIsolatedPester -Configuration $c } | Should-Throw -ExceptionMessage '*cannot measure coverage*'
     }

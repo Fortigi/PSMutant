@@ -829,7 +829,8 @@ function Test-PSMutationOtherDriveTwin {
         # On one drive a file has one real path, so there another path is another file.
         if ((Get-PSMutationPathRoot -Path $path) -eq (Get-PSMutationPathRoot -Path $Key)) { continue }
         if (-not [System.IO.File]::Exists($path)) { continue }
-        if ((Get-FileHash -LiteralPath $path).Hash -eq (Get-FileHash -LiteralPath $Key).Hash) { return $true }
+        # Stop: a file that cannot be read would otherwise count as another one, and pass unchecked.
+        if ((Get-FileHash -LiteralPath $path -ErrorAction Stop).Hash -eq (Get-FileHash -LiteralPath $Key -ErrorAction Stop).Hash) { return $true }
     }
     return $false
 }
