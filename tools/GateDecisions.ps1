@@ -505,7 +505,8 @@ function Get-PSMutantTestFailureLine {
         What failed in a Pester run and why, one line each, for a gate that runs Pester without output. Pure.
     .DESCRIPTION
         Pester keeps three lists. A failing AfterAll is only on a block and a file that does not load only
-        on the file, so the list of tests alone would leave both out.
+        on the file, so the list of tests alone would leave both out. Those two come first: one setup that
+        fails takes every test below it along, and would be cut off behind them.
     #>
     [OutputType([string[]])]
     [CmdletBinding()]
@@ -515,15 +516,15 @@ function Get-PSMutantTestFailureLine {
         [int]$Limit = 20
     )
     $lines = @(
-        foreach ($t in $Result.Failed) {
-            # A test whose setup failed has no error of its own; the block below has it.
-            $why = $t.ErrorRecord ? (Get-PSMutantFirstLine -ErrorRecord $t.ErrorRecord) : 'it did not run, because its setup failed'
-            "$(Split-Path -Leaf $t.ScriptBlock.File): $($t.ExpandedPath) -- $why"
-        }
         foreach ($b in $Result.FailedBlocks) {
             "$(Split-Path -Leaf $b.ScriptBlock.File): a setup or clean-up block of '$($b.ExpandedPath)' -- $(Get-PSMutantFirstLine -ErrorRecord $b.ErrorRecord)"
         }
         foreach ($c in $Result.FailedContainers) { "$(Split-Path -Leaf $c.Item): the file itself -- $(Get-PSMutantFirstLine -ErrorRecord $c.ErrorRecord)" }
+        foreach ($t in $Result.Failed) {
+            # A test whose setup failed has no error of its own; the block above has it.
+            $why = $t.ErrorRecord ? (Get-PSMutantFirstLine -ErrorRecord $t.ErrorRecord) : 'it did not run, because its setup failed'
+            "$(Split-Path -Leaf $t.ScriptBlock.File): $($t.ExpandedPath) -- $why"
+        }
     )
     if ($lines.Count -le $Limit) { return [string[]]$lines }
     return [string[]]@($lines[0..($Limit - 1)]) + "and $($lines.Count - $Limit) more."
@@ -565,6 +566,170 @@ function Get-PSMutantPesterLegFault {
         3 { return "Pester ${Version}: not installed; the gate could not run." }
     }
     return "Pester ${Version}: PSMutant does not drive it correctly (exit code $ExitCode)."
+}
+
+# The test files that say nothing about another PowerShell. Most test the scripts in tools/ or the suite
+# itself, which run only on the runner's own; the last two only read the text of src/.
+$script:PSMutantToolTestFile = @(
+    'GateDecisions.Tests.ps1'
+    'MutationParts.Tests.ps1'
+    'MutationPartsRun.Tests.ps1'
+    'Parity.Tests.ps1'
+    'Release.Tests.ps1'
+    'ReleaseThanks.Tests.ps1'
+    'ScopedConfig.Tests.ps1'
+    'SuiteHygiene.Tests.ps1'
+    'Layering.Tests.ps1'
+    'NullPipeline.Tests.ps1'
+)
+
+# The test files that run on the oldest PowerShell only. This one takes about as long as all others together.
+$script:PSMutantOldestVersionTestFile = @('EndToEnd.Tests.ps1')
+
+# The minors that run the test files, beside the newest one of the list. Every one is too much for a job of
+# 12 minutes. The oldest differ most from the rest, and 7.4 is the first with a Test-Json that reads a whole
+# schema. The others run the small mutation run alone, and all tests once a week.
+$script:PSMutantSuiteMinor = @('7.0', '7.1', '7.4')
+
+# The one tag that keeps a test from an older PowerShell, and the first version that runs it. Only for a test
+# whose TOOL cannot do it there: before 7.4 Test-Json reads neither `if` nor `const` in a schema. A test of the
+# module itself never gets it.
+$script:PSMutantNewerHostTag = 'NeedsPowerShell7.4'
+$script:PSMutantNewerHostVersion = [version]'7.4'
+
+function Get-PSMutantHostExcludedTag {
+    # The tags whose tests one PowerShell leaves out.
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [version]$Version)
+    return [string[]]@(if ($Version -lt $script:PSMutantNewerHostVersion) { $script:PSMutantNewerHostTag })
+}
+
+function Get-PSMutantHostSuitePlan {
+    <#
+    .SYNOPSIS
+        Which test file runs on which PowerShell, in the order to start them. Pure.
+    .DESCRIPTION
+        A new test file runs on every version of the plan until somebody puts it on one of the lists above.
+        The newest version given always runs, so one version by itself runs whichever it is.
+    .OUTPUTS
+        One object per run: Version and File.
+    #>
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Version,
+        # File names, in the order to start them.
+        [Parameter(Mandatory)] [string[]]$File,
+        [string[]]$ToolFile = $script:PSMutantToolTestFile,
+        [string[]]$OldestFile = $script:PSMutantOldestVersionTestFile,
+        [string[]]$Minor = $script:PSMutantSuiteMinor,
+        # Every version, and the long files on the newest too: more than a pull request can wait for.
+        [switch]$Full
+    )
+    $newest = $Version | Sort-Object { [version]$_ } | Select-Object -Last 1
+    $sorted = @($Version | Where-Object { $Full -or $_ -eq $newest -or ([version]$_).ToString(2) -in $Minor } | Sort-Object { [version]$_ })
+    # The long ones first: started last, they would run on alone.
+    foreach ($f in @($File | Where-Object { $_ -in $OldestFile })) {
+        foreach ($v in @(@($sorted | Select-Object -First 1) + @($newest | Where-Object { $Full }) | Select-Object -Unique)) { [pscustomobject]@{ Version = $v; File = $f } }
+    }
+    foreach ($f in @($File | Where-Object { $_ -notin $OldestFile -and $_ -notin $ToolFile })) {
+        foreach ($v in $sorted) { [pscustomobject]@{ Version = $v; File = $f } }
+    }
+}
+
+function Get-PSMutantHostStartFault {
+    # Why a child proved nothing about the version it was meant to be, or $null when it ran as that version.
+    # The folder a runtime is in says which version it should be, not which one it is.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Version,
+        [Parameter(Mandatory)] [int]$ExitCode,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [object[]]$Output
+    )
+    $started = @(@($Output) -match '^STARTED ')
+    if (-not $started) {
+        return "that PowerShell never started (exit code $ExitCode), so nothing was proven about this module. On Linux this is usually a missing system library the old runtime needs."
+    }
+    if ("$($started[0])" -cne "STARTED $Version") {
+        return "another version ran ($($started[0])), so nothing was proven. Delete the downloaded runtimes and run again."
+    }
+    return $null
+}
+
+function Get-PSMutantHostLegFault {
+    <#
+    .SYNOPSIS
+        Why the small mutation run failed on one PowerShell, or $null when it passed. Pure.
+    .DESCRIPTION
+        The exit codes are the child's own: 3 and 4 are about the machine and the fixture, not this module.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Version,
+        [Parameter(Mandatory)] [int]$ExitCode,
+        # Everything the child wrote.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [object[]]$Output,
+        [Parameter(Mandatory)] [string]$PesterVersion
+    )
+    $where = "PowerShell ${Version}:"
+    $start = Get-PSMutantHostStartFault -Version $Version -ExitCode $ExitCode -Output $Output
+    if ($start) { return "$where $start" }
+    switch ($ExitCode) {
+        0 { return $null }
+        3 { return "$where Pester $PesterVersion not visible from that host; the gate could not run." }
+        4 { return "$where the FIXTURE does not run there, so nothing was proven about this module." }
+    }
+    return "$where PSMutant does not behave identically on it (exit code $ExitCode)."
+}
+
+function Get-PSMutantHostSuiteFault {
+    <#
+    .SYNOPSIS
+        Why one test file does not count as passed on one PowerShell, or $null when it does. Pure.
+    .DESCRIPTION
+        The exit codes are the child's own: 1 is a failed test, 2 a Pester that did not load. Only the first
+        is about this project.
+
+        A child without a failed test can still have skipped one, never found it, or stopped half way. So
+        what passed is compared with what the runner's own PowerShell finds in the same file.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Version,
+        [Parameter(Mandatory)] [string]$File,
+        [Parameter(Mandatory)] [int]$ExitCode,
+        # Everything the child wrote.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [object[]]$Output,
+        # The tests this host finds in all files, as "file<tab>name", one entry per test case, with the tag
+        # that keeps it from an older PowerShell as a third part when it has one.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Found,
+        # The same for the tests that passed there. $null when the child did not come to its end.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [string[]]$Passed,
+        # The child ran out of its time and was stopped. Its exit code is then that of the stop.
+        [switch]$TimedOut
+    )
+    $where = "PowerShell $Version, ${File}:"
+    if ($TimedOut) { return "$where still running at its time limit, so it was stopped. A test hangs there, or the machine was very slow." }
+    $start = Get-PSMutantHostStartFault -Version $Version -ExitCode $ExitCode -Output $Output
+    if ($start) { return "$where $start" }
+    if ($ExitCode -eq 2) { return "$where Pester did not load there, so nothing was proven about this module." }
+    if ($ExitCode -ne 0) { return "$where a test fails there, named above (exit code $ExitCode)." }
+    if ($null -eq $Passed) { return "$where the tests stopped before their end, although the exit code is 0. A test may have ended the process." }
+    $count = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
+    $excluded = @(Get-PSMutantHostExcludedTag -Version $Version)
+    foreach ($test in $Found) {
+        $of, $name, $tag = $test -split "`t"
+        if ($of -ceq $File -and ($null -eq $tag -or $tag -notin $excluded)) { $count["$of`t$name"]++ }
+    }
+    if ($count.Count -eq 0) { return "$where this host found no test in it, so there was nothing to compare with." }
+    foreach ($name in $Passed) { if ($count.ContainsKey($name)) { $count[$name]-- } }
+    $lost = @($count.Keys | Where-Object { $count[$_] -gt 0 } | ForEach-Object { ($_ -split "`t", 2)[1] })
+    if ($lost) { return "$where $($lost.Count) test(s) that run on this host were skipped or not found there: $($lost -join '; ')." }
+    return $null
 }
 
 function Get-PSMutantProcessStateFault {
@@ -1034,7 +1199,7 @@ $script:PSMutantSkipSafePattern = @(
     '^LICENSE$'
     '^\.gitignore$'
     '^\.github/dependabot\.yml$'
-    '^\.github/workflows/(code-scanning|pin-freshness|publish)\.yml$'
+    '^\.github/workflows/(code-scanning|pin-freshness|powershell-weekly|publish)\.yml$'
 )
 
 function Test-PSMutantSkipSafePath {
@@ -1045,8 +1210,9 @@ function Test-PSMutantSkipSafePath {
         SelfMutation runs the module from its manifest against the covering suites the self config
         maps, so every OTHER test file and all of tools/ but the three files that divide and judge
         the run are outside what it reads. Compatibility runs the
-        two compatibility scripts, which build their fixtures inline and dot-source the decisions
-        file, so tests/ is outside it and only those three files under tools/ are inside.
+        two compatibility scripts, which dot-source the decisions file, and the tests of the module on
+        every PowerShell. So only the tests of the scripts in tools/ are outside it, and only those three
+        files under tools/ are inside.
 
         Neither list mentions src/, schemas/, the manifest, the root module, pins.env or ci.yml,
         which is the point: those are not safe for either gate, so they run it.
@@ -1066,7 +1232,7 @@ function Test-PSMutantSkipSafePath {
         if ($p -match '^tools/') { return $p -notmatch '^tools/(MutationParts|Invoke-PSMutantMutationPart|GateDecisions|Get-PSMutantGatePlan)\.ps1$' }
         return ($p -match '^tests/') -and ($p -notin $CoveringSuite)
     }
-    if ($p -match '^tests/') { return $true }
+    if ($p -match '^tests/') { return $p -in ($script:PSMutantToolTestFile -replace '^', 'tests/') }
     return ($p -match '^tools/') -and ($p -notmatch '^tools/(Test-PSMutant(PowerShell|Pester)Compatibility|GateDecisions|Get-PSMutantGatePlan)\.ps1$')
 }
 
@@ -1304,8 +1470,8 @@ function Get-PSMutantSwallowedFailureFault {
 # The steps of ci.yml that may be skipped, and the exact condition each may have.
 $script:PSMutantStepCondition = @{
     'Block isolation (every Describe/Context passes alone)'                         = "matrix.os == 'ubuntu-latest'"
-    'Cache downloaded PowerShell runtimes'                                          = "matrix.os == 'windows-latest' && steps.plan.outputs.compatibility != 'false'"
-    'PowerShell compatibility (every supported PowerShell, one leg per minor)'      = "matrix.os == 'windows-latest' && steps.plan.outputs.compatibility != 'false'"
+    'Cache downloaded PowerShell runtimes'                                          = "steps.plan.outputs.compatibility != 'false'"
+    'PowerShell compatibility (every supported PowerShell, one leg per minor)'      = "steps.plan.outputs.compatibility != 'false'"
     'Pester compatibility guard (runs under the version the suite does not use)'    = "steps.plan.outputs.compatibility != 'false'"
     "Main's self-mutation report, for reuse"                                        = "steps.plan.outputs.selfmutation != 'false' && steps.plan.outputs.reuse == 'true'"
     'Mutation test PSMutant against itself (gated)'                                 = "steps.plan.outputs.selfmutation != 'false'"
@@ -1341,7 +1507,7 @@ function Get-PSMutantStepConditionFault {
 # Every step of every job of ci.yml, by name, or by anchor or alias for a step without one. The list is
 # complete, because a check nobody listed could be taken out later without anything noticing.
 $script:PSMutantJobStep = @{
-    gates    = @(
+    gates      = @(
         '&checkout'
         'Gate plan (which expensive gates this change can affect)'
         'Load pinned versions'
@@ -1354,14 +1520,14 @@ $script:PSMutantJobStep = @{
         'Unit tests'
         'Block isolation (every Describe/Context passes alone)'
         'Complexity gate (PSComplexity)'
-        'Cache downloaded PowerShell runtimes'
-        'PowerShell compatibility (every supported PowerShell, one leg per minor)'
         'Pester compatibility guard (runs under the version the suite does not use)'
     )
-    suite    = @('*checkout', '*pins', '*module-cache', '*modules', 'Order independence (the suite, reversed)', 'Coverage gate (100%)')
-    mutation = @('*checkout', '*plan', '*pins', '*module-cache', '*modules', "Main's self-mutation report, for reuse",
+    suite      = @('*checkout', '*pins', '*module-cache', '*modules', 'Order independence (the suite, reversed)', 'Coverage gate (100%)')
+    powershell = @('*checkout', '*plan', '*pins', '*module-cache', '*modules', 'Cache downloaded PowerShell runtimes',
+        'PowerShell compatibility (every supported PowerShell, one leg per minor)')
+    mutation   = @('*checkout', '*plan', '*pins', '*module-cache', '*modules', "Main's self-mutation report, for reuse",
         'Mutation test PSMutant against itself (gated)', 'Keep the self-mutation report')
-    test     = @('*checkout', 'Every job passed', 'Time of this run')
+    test       = @('*checkout', 'Every job passed', 'Time of this run')
 }
 
 # The jobs that must run on both systems. The parity rule looks at the workflow as a whole, so one job

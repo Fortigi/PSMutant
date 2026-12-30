@@ -674,9 +674,10 @@ Describe 'a link that a test left in place of a folder or file of the sandbox' {
     }
 
     It 'puts a file back that a <Kind> took the place of, and leaves the other file alone' -ForEach @(
-        @{ Kind = 'SymbolicLink' }, @{ Kind = 'HardLink' }
+        # An ordinary user on Windows can make no symbolic link.
+        if (-not $IsWindows) { @{ Kind = 'SymbolicLink' } }
+        @{ Kind = 'HardLink' }
     ) {
-        if ($IsWindows -and $Kind -eq 'SymbolicLink') { Set-ItResult -Skipped -Because 'an ordinary user on Windows can make no symbolic link'; return }
         $full = Join-Path $script:lBox 'tests/data/own.txt'
         Remove-Item -LiteralPath $full
         # Another length than the fixture's, so that it is seen whatever its time is.
@@ -726,9 +727,9 @@ Describe 'removing a sandbox that holds a link to a file of the user' {
         @{ Kind = 'HardLink'; Marks = 'ReadOnly' }
         @{ Kind = 'HardLink'; Marks = 'ReadOnly, Hidden' }
         @{ Kind = 'HardLink'; Marks = 'Hidden, System' }
-        @{ Kind = 'SymbolicLink'; Marks = 'ReadOnly' }
+        # An ordinary user on Windows can make no symbolic link.
+        if (-not $IsWindows) { @{ Kind = 'SymbolicLink'; Marks = 'ReadOnly' } }
     ) {
-        if ($IsWindows -and $Kind -eq 'SymbolicLink') { Set-ItResult -Skipped -Because 'an ordinary user on Windows can make no symbolic link'; return }
         New-Item -ItemType $Kind -Path $script:mName -Target $script:mFile | Out-Null
         [System.IO.File]::SetAttributes($script:mFile, [System.IO.FileAttributes]$Marks)
         # Only the owner may not write: putting back "read-only" would take it from the group too.

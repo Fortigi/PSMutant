@@ -951,6 +951,8 @@ It then runs `./tools/Measure-PSMutantCiTime.ps1`, which warns when the run took
 
 Two more run outside the merge gate: `./tools/Test-PSMutantPackage.ps1 -Path <staged package>` when
 publishing, and `./tools/Test-PSMutantPinFreshness.ps1` weekly, which needs network access.
+A weekly run also gives `./tools/Test-PSMutantPowerShellCompatibility.ps1` the switch `-Full`: all tests of the
+module on every version, where a pull request gets 7.0, 7.1, 7.4 and the newest.
 Publishing also runs `./tools/Wait-PSMutantCiRun.ps1`, which waits until CI passed for the tagged commit.
 
 While developing, `./tools/New-PSMutantScopedConfig.ps1 -Since HEAD -Run` mutates only the files you
@@ -970,7 +972,7 @@ Every one of these runs in the CI `test` job and blocks the merge on failure:
 - **Self-mutation** — PSMutant mutation-tests itself; the score must stay above the
   `thresholds.break` floor in `psmutant.self.config.json`.
 - **Compatibility** — a real mutation run under every supported Pester and every supported
-  PowerShell.
+  PowerShell, and the tests of the module on each of those PowerShell versions.
 
 The two Fortigi modules dogfood each other: PSMutant gates its complexity with PSComplexity,
 and PSComplexity gates its test quality with PSMutant. Separately, `code-scanning.yml`

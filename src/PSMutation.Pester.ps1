@@ -263,7 +263,8 @@ $script:PSMutationWarmProcess = @{}
 # finished (#250). PowerShell's Stop() is synchronous and waits for a blocking .NET call to
 # return -- measured: 7.4s for an 8s Thread.Sleep -- and the scheduler is single-threaded, so
 # every worker stalled for it. BeginStop returns at once; the runspace waits here until its stop
-# completes, and is disposed then.
+# completes, and is disposed then. The runspace of a worker process that was ended waits here too,
+# with no stop, until it knows that its process is gone.
 $script:PSMutationRetiredRunspace = [System.Collections.Generic.List[object]]::new()
 
 # How many mutants one runspace serves before it is rebuilt. Bounds any state a covering suite
@@ -279,8 +280,28 @@ $script:PSMutationWarmRunspaceLifetime = 50
 # mutant costs there, back inside the 93% this interval was chosen for.
 $script:PSMutationWarmProcessLifetime = 500
 
+function Remove-PSMutationShell {
+    # Release a shell and its runspace: at once in this process, and parked for a worker PROCESS.
+    #
+    # Disposing the runspace of a process asks that process to close it, and waits without a limit for the
+    # answer. On 7.0 and 7.1 the answer can stay away while the process runs, and the whole run hangs. So
+    # the caller ends the process, and Clear-PSMutationRetiredRunspace disposes the runspace once it has
+    # noticed. Never disposed, each one keeps threads and handles in this process for as long as it lives.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Releases a runspace this module opened; there is no system state to confirm.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [powershell]$Shell, [Parameter(Mandatory)] [runspace]$Runspace, [switch]$Process)
+    if ($Process) {
+        $script:PSMutationRetiredRunspace.Add([pscustomobject]@{ Shell = $Shell; Runspace = $Runspace; Stop = $null })
+        return
+    }
+    $Shell.Dispose()
+    $Runspace.Dispose()
+}
+
 function Close-PSMutationWarmRunspace {
-    # Dispose ONE worker's warm runspace, if it has one. Safe to call when it does not.
+    # Release ONE worker's warm runspace, if it has one. Safe to call when it does not.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Disposes an in-process runspace; there is no system state to confirm.')]
     [OutputType([void])]
@@ -292,12 +313,9 @@ function Close-PSMutationWarmRunspace {
     # happen, and the mutation gate proved the cost of pretending otherwise: forcing either guard
     # false left the OTHER object disposed, so a test asking whether the shell still works threw
     # anyway and both mutants survived. One guard is both simpler and observable.
-    # A worker PROCESS is released by ending its process, never by disposing its runspace. The dispose
-    # asks the process to close the runspace and waits without a limit for the answer: forever when the
-    # process is gone, and now and then on 7.0 and 7.1 while it still runs, so the whole run hangs.
-    if ($script:PSMutationWarmShell.ContainsKey($WorkerId) -and -not $script:PSMutationWarmProcess.ContainsKey($WorkerId)) {
-        $script:PSMutationWarmShell[$WorkerId].Dispose()
-        $script:PSMutationWarmRunspace[$WorkerId].Dispose()
+    if ($script:PSMutationWarmShell.ContainsKey($WorkerId)) {
+        Remove-PSMutationShell -Shell $script:PSMutationWarmShell[$WorkerId] -Runspace $script:PSMutationWarmRunspace[$WorkerId] `
+            -Process:($script:PSMutationWarmProcess.ContainsKey($WorkerId))
     }
     # Removed rather than set to $null. A key whose value is $null still answers ContainsKey, so
     # the guard above would fire on the next close and dispose $null -- and Get-PSMutationWarmShell
@@ -367,14 +385,10 @@ function Stop-PSMutationWarmRunspace {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [int]$WorkerId)
     if (-not $script:PSMutationWarmShell.ContainsKey($WorkerId)) { return }
-    # A worker PROCESS is ended outright (#256): killing it stops even a blocking .NET call, which
-    # a stop request cannot, and its runspace is abandoned rather than parked -- disposing it would
-    # wait forever on a process that is gone.
+    # A worker PROCESS is ended outright: killing it stops even a blocking .NET call, which a stop
+    # request cannot, and closing it does not wait either.
     if ($script:PSMutationWarmProcess.ContainsKey($WorkerId)) {
-        Close-PSMutationWorkerProcess -WorkerId $WorkerId
-        $script:PSMutationWarmShell.Remove($WorkerId)
-        $script:PSMutationWarmRunspace.Remove($WorkerId)
-        $script:PSMutationWarmUses.Remove($WorkerId)
+        Close-PSMutationWarmRunspace -WorkerId $WorkerId
         return
     }
     $shell = $script:PSMutationWarmShell[$WorkerId]
@@ -390,16 +404,18 @@ function Stop-PSMutationWarmRunspace {
 }
 
 function Clear-PSMutationRetiredRunspace {
-    # Dispose every retired runspace whose stop has finished; leave the rest. One still stuck in a
-    # blocking call is left for the process to reclaim when the call returns, rather than making
-    # anyone wait for it -- which is the whole point of retiring it.
+    # Dispose every retired runspace whose stop has finished, or whose process it knows to be gone;
+    # leave the rest. A runspace that has not noticed the end of its process yet would wait for it
+    # forever. One still stuck in a blocking call is left for the process to reclaim when the call
+    # returns, rather than making anyone wait for it -- which is the whole point of retiring it.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Disposes in-process runspaces; there is no system state to confirm.')]
     [OutputType([void])]
     [CmdletBinding()]
     param()
     foreach ($r in @($script:PSMutationRetiredRunspace)) {
-        if (-not $r.Stop.IsCompleted) { continue }
+        $ready = $r.Stop ? $r.Stop.IsCompleted : "$($r.Runspace.RunspaceStateInfo.State)" -eq 'Broken'
+        if (-not $ready) { continue }
         $r.Shell.Dispose()
         $r.Runspace.Dispose()
         [void]$script:PSMutationRetiredRunspace.Remove($r)
@@ -556,13 +572,13 @@ function New-PSMutationWarmShell {
     # terminating, that branch could never fire, and a branch that cannot fire looks exactly like
     # one that keeps passing.
     #
-    # The runspace is disposed before rethrowing so a failed warm-up cannot be handed to the next
+    # The runspace is released before rethrowing so a failed warm-up cannot be handed to the next
     # caller. A shell without Pester would run every covering suite into a command-not-found and
     # report no verdict, which the verdict reader treats as a KILL -- the same shape as the version
     # collision this file exists to prevent.
     try { $null = $shell.Invoke() }
     catch {
-        $shell.Dispose(); $rs.Dispose()
+        Remove-PSMutationShell -Shell $shell -Runspace $rs -Process:$Process
         throw "Could not import Pester into the mutant runspace: $($_.Exception.Message)"
     }
     $shell.Commands.Clear()
@@ -660,6 +676,9 @@ function Start-PSMutationWorkerProcess {
             [System.Environment]::SetEnvironmentVariable($setting, $before[$setting] ?? [NullString]::Value)
         }
     }
+    # Asked for while the process runs, which keeps it known to Windows after its end. Without that, 7.0 to
+    # 7.3 give no exit code there, and the message about a worker that ended says nothing of the cause.
+    $null = $proc.Handle
     return [pscustomobject]@{ Process = $proc; PipeName = $name; Directory = $dir }
 }
 

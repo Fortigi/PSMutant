@@ -56,7 +56,8 @@
 - **Four things mean something else on PowerShell 7.0 or 7.1, and all four stopped a run.** No test ran on
   those versions, so nothing showed it. Each has a form that means the same on every version, and `src/`
   uses that form; there is no branch on a version.
-  - `$text.IndexOf("`n")` compares by culture, and does not find a line feed after a carriage return.
+  - `$text.IndexOf("`n")` compares by culture, and does not find a line feed after a carriage return. On
+    Windows 7.0 does find it, 7.1 does not.
     Search for the `[char]`.
   - A single process given to `Stop-Process -InputObject` is turned into a text first, and that throws for a
     process that has ended. Give it as a `[Process[]]`.

@@ -1,0 +1,79 @@
+# The module's own tests on EVERY supported PowerShell. On a push, ci.yml runs them on some versions only,
+# because all of them take twice the time a check may take. A fault that only shows on one of the others is
+# found here, at most a week later.
+name: PowerShell weekly
+
+on:
+  schedule:
+    # An hour after the pin check, so that the two do not start together.
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: powershell-weekly
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  every-version:
+    # Windows for the same reason as the job in ci.yml: PowerShell 7.0 does not start on a current Linux.
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Pester versions
+        shell: pwsh
+        run: |
+          $pins = Get-Content .github/pins.env | Where-Object { $_ -match '^\w+=' } | ConvertFrom-StringData
+          foreach ($key in 'PESTER_VERSION', 'PS_COMPAT_PESTER') {
+            $version = $pins.$key
+            if (-not $version) { throw ".github/pins.env is missing a value for $key" }
+            # -SkipPublisherCheck, because Pester's certificate is not the same for all versions.
+            Install-Module Pester -RequiredVersion $version -Scope CurrentUser -Force -SkipPublisherCheck
+            if (-not (Get-Module Pester -ListAvailable | Where-Object { $_.Version -eq [version]$version })) {
+              throw "Pester $version is not there after its installation."
+            }
+          }
+
+      - name: PowerShell compatibility, with all tests on every version
+        shell: pwsh
+        run: ./tools/Test-PSMutantPowerShellCompatibility.ps1 -Full -RuntimeRoot "$HOME/.psmut-pwsh"
+
+  # Nobody looks at a scheduled run, so a failure becomes an issue. A separate job rather than a last step, so
+  # that it also runs when the tests could not start or ran out of time.
+  report-failure:
+    needs: every-version
+    # Not failure(): GitHub reports a job that ran out of time as cancelled, and failure() skips it.
+    # cancelled() is about the whole run, so somebody stopping a run by hand files nothing.
+    if: ${{ !cancelled() && needs.every-version.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # There is no checkout here for gh to read the repository from.
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: pwsh
+        run: |
+          # Without this a failed lookup reads as "no such issue" and files a duplicate.
+          $PSNativeCommandUseErrorActionPreference = $true
+          $title = 'Weekly tests on every PowerShell version are failing'
+          $body = "The weekly run of the module's tests on every supported PowerShell failed: $env:RUN_URL`n`n" +
+                  "Its log names the version and the test. To repeat one version: " +
+                  "``./tools/Test-PSMutantPowerShellCompatibility.ps1 -Version <version>``. Close this once a run succeeds."
+          # The search matches words, not titles, and the match gets its body overwritten -- so only
+          # an exact title counts.
+          $existing = gh issue list --state all --search "$title in:title" --json number,state,title --limit 100 |
+            ConvertFrom-Json | Where-Object { $_.title -eq $title } | Select-Object -First 1
+          if ($existing) {
+            gh issue edit $existing.number --body $body
+            if ($existing.state -eq 'CLOSED') { gh issue reopen $existing.number }
+          }
+          else { gh issue create --title $title --body $body }
