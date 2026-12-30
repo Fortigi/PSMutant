@@ -96,6 +96,18 @@
   file that changed; matching one too many only mutates a file that did not. The nearest `.git` alone is
   not enough: in a submodule that is the submodule's own.
 
+  Links are followed the way each system does it, because `..` in a symbolic link's target means two things.
+  Linux and macOS follow the links in front of it first. Windows takes `..` out of the text first, and reads
+  the target from the name the link's folder was reached under: a junction keeps its name there, a symbolic
+  link does not. Measured on windows-latest over 26 combinations of links, against the file Windows opens.
+  .NET's `ResolveLinkTarget` would ask Windows itself, but PowerShell 7.0 and 7.1 do not have it.
+
+  A junction can name its volume by an id, and a drive mounted in a folder always does. `Get-Item` gives that
+  target without the `\\?\` in front, so it looks relative. The drive letter comes from `Win32_Volume`: an
+  ordinary user can read it, and the registry's list of volumes leaves some of them out. A volume without a
+  letter keeps its id. A file that is there and seems to lead to nowhere is refused, because a link was then
+  read wrong, and a run that passes over it says nothing.
+
   A name that is no file is said and not refused, because a diff lists deleted files. More checks on the
   text would always leave gaps; asking the disk shows all of them. PSComplexity matches the same way.
 

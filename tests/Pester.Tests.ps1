@@ -828,7 +828,7 @@ Describe 'retiring a timed-out runspace without waiting for it (#250)' {
         # Anything still stuck is waited out here, in the test, so no runspace outlives it. The sleeps
         # above are as short as still proves the point -- a waiting stop on the 2s one would blow the
         # 1s assertion -- because this file covers Pester.ps1 and every mutant of it pays for them.
-        foreach ($r in @($script:PSMutationRetiredRunspace)) { $null = $r.Stop.AsyncWaitHandle.WaitOne(15000) }
+        foreach ($r in @($script:PSMutationRetiredRunspace | Where-Object Stop)) { $null = $r.Stop.AsyncWaitHandle.WaitOne(15000) }
         Clear-PSMutationRetiredRunspace
     }
 
@@ -872,6 +872,23 @@ Describe 'retiring a timed-out runspace without waiting for it (#250)' {
         $parked = $script:PSMutationRetiredRunspace[$script:PSMutationRetiredRunspace.Count - 1]
         $null = $parked.Stop.AsyncWaitHandle.WaitOne(15000)
         Close-PSMutationWarmRunspacePool
+        $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeFalse
+    }
+
+    It 'leaves the runspace of a worker process alone until it knows that the process is gone' {
+        # Disposed before that, it waits for the process forever. Never disposed, it keeps its threads.
+        $released = [System.Collections.Generic.List[string]]::new()
+        $parked = [pscustomobject]@{ Stop = $null; Shell = [pscustomobject]@{ Log = $released }
+            Runspace = [pscustomobject]@{ Log = $released; RunspaceStateInfo = [pscustomobject]@{ State = 'Opened' } } }
+        $parked.Shell | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Log.Add('shell') }
+        $parked.Runspace | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Log.Add('runspace') }
+        $script:PSMutationRetiredRunspace.Add($parked)
+        Clear-PSMutationRetiredRunspace
+        $released.Count | Should-Be 0
+        $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeTrue
+        $parked.Runspace.RunspaceStateInfo.State = 'Broken'
+        Clear-PSMutationRetiredRunspace
+        $released -join ',' | Should-Be 'shell,runspace'
         $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeFalse
     }
 
@@ -919,12 +936,20 @@ Describe 'a worker in a process of its own (#256)' {
         try {
             $script:PSMutationWarmProcessLifetime = 2
             [object]::ReferenceEquals($shell, (Get-PSMutationWarmShell -WorkerId 20 -Process)) | Should-BeFalse
-            # Its runspace is left alone, because disposing it waits for the process to answer: on 7.0 and
-            # 7.1 that answer can stay away, and the run then hangs. A disposed shell throws here.
+            # Its shell is not disposed yet, because that waits for the process to answer: on 7.0 and 7.1
+            # that answer can stay away, and the run then hangs. A disposed shell throws here.
             [object]::ReferenceEquals($shell, $shell.AddScript('1')) | Should-BeTrue
         }
         finally { $script:PSMutationWarmProcessLifetime = $keep }
         Should-BeTrue -Actual $first.WaitForExit(5000)
+        # A real runspace does learn that its process ended, and is disposed then: otherwise each worker
+        # keeps threads and handles in this process.
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($script:PSMutationRetiredRunspace.Shell -contains $shell -and $sw.Elapsed.TotalSeconds -lt 10) {
+            Start-Sleep -Milliseconds 20
+            Clear-PSMutationRetiredRunspace
+        }
+        { $shell.AddScript('1') } | Should-Throw
         # And a run that asks for this process is not handed the process worker.
         $second = $script:PSMutationWarmProcess[20].Process
         $local = Get-PSMutationWarmShell -WorkerId 20
@@ -935,7 +960,7 @@ Describe 'a worker in a process of its own (#256)' {
         Should-BeTrue -Actual $second.WaitForExit(5000)
     }
 
-    It 'ends a worker stuck in a blocking call at once, without parking it' {
+    It 'ends a worker stuck in a blocking call at once, and parks its runspace' {
         # A stop request waits for a blocking .NET call to return; ending the process does not.
         $shell = Get-PSMutationWarmShell -WorkerId 22 -Process
         $proc = $script:PSMutationWarmProcess[22].Process
@@ -943,12 +968,11 @@ Describe 'a worker in a process of its own (#256)' {
         [void]$shell.AddScript('[System.Threading.Thread]::Sleep(60000)')
         $null = $shell.BeginInvoke()
         Start-Sleep -Milliseconds 300
-        $parked = $script:PSMutationRetiredRunspace.Count
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         Stop-PSMutationWarmRunspace -WorkerId 22
         $sw.Elapsed.TotalSeconds | Should-BeLessThan 1
         Should-BeTrue -Actual $proc.WaitForExit(5000)
-        $script:PSMutationRetiredRunspace.Count | Should-Be $parked
+        [object]::ReferenceEquals($script:PSMutationRetiredRunspace[-1].Shell, $shell) | Should-BeTrue
         foreach ($map in $script:PSMutationWarmShell, $script:PSMutationWarmRunspace, $script:PSMutationWarmUses, $script:PSMutationWarmProcess) {
             $map.ContainsKey(22) | Should-BeFalse
         }
@@ -986,8 +1010,11 @@ Describe 'a worker in a process of its own (#256)' {
 
     It 'leaves no process behind when Pester will not import into it, and does not start another' {
         Mock Get-PSMutationPesterPath { Join-Path ([System.IO.Path]::GetTempPath()) 'no-such-pester.psd1' }
+        Mock Remove-PSMutationShell { }
         { Get-PSMutationWarmShell -WorkerId 24 -Process } | Should-Throw -ExceptionMessage '*Could not import Pester into the mutant runspace*'
         $script:PSMutationWarmProcess.ContainsKey(24) | Should-BeFalse
+        # Released as the shell of a process: disposing it here would wait for that process.
+        Should-Invoke Remove-PSMutationShell -Exactly 1 -ParameterFilter { $Process }
         # Its process lives, so the failure is the import's own, and a new process would fail the same way.
         Should-Invoke Get-PSMutationPesterPath -Exactly 1
     }
@@ -1003,6 +1030,8 @@ Describe 'a worker in a process of its own (#256)' {
             # A process that has ended, as the record of a worker that ended during its start.
             $script:ended = Start-Process -FilePath (Join-Path $PSHOME 'pwsh') -PassThru -NoNewWindow `
                 -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'exit'
+            # As the module does it: on Windows 7.0 to 7.3 otherwise give no exit code.
+            $null = $script:ended.Handle
             $null = $script:ended.WaitForExit(30000)
             function script:New-FailedStart {
                 param([int]$WorkerId, [string]$Failure, [System.Diagnostics.Process]$Process = $script:ended)
@@ -1178,6 +1207,8 @@ Describe 'the standard streams of a worker process (#309)' {
         Close-PSMutationWarmRunspace -WorkerId 31
         # Ended, not waited for: closing kills and moves on, as the other process tests show.
         Should-BeTrue -Actual $worker.Process.WaitForExit(5000)
+        # Known after its end too, for the message about a worker that did not start.
+        $worker.Process.ExitCode | Should-NotBeNull
         Test-Path -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) "CoreFxPipe_$($worker.PipeName)") | Should-BeFalse
     }
 

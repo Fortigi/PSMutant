@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Prove PSMutant loads and mutates identically on every supported PowerShell.
+    Prove PSMutant mutates identically, and passes its own tests, on every supported PowerShell.
 
 .DESCRIPTION
     The manifest declares a PowerShellVersion floor and CI runs whatever the runners ship, which is
@@ -35,6 +35,20 @@
     observes a real kill AND a real survivor is evidence the child runspace, the Pester invocation
     and the classifier all work on that host.
 
+    THEN THIS PROJECT'S OWN TESTS, because that fixture runs only a small part of src/. The tests of the
+    module run on some of the versions, and EndToEnd.Tests.ps1, which takes about as long as all others
+    together, on the oldest. With -Full they run on every version, and EndToEnd.Tests.ps1 on the newest
+    too. The tests of the scripts in tools/ do not run here: those scripts run
+    only on the runner's own PowerShell. Every test this host finds has to pass on the other version, so
+    one that is skipped or not found there is a fault too. The exception is a test with the tag
+    NeedsPowerShell7.4, whose tool cannot do it on an older version.
+
+    That suite needs the estate's Pester 6, which does not load on PowerShell 7.0 to 7.3: it picks its
+    .NET 8 build on every PowerShell 7. Its other build, meant for Windows PowerShell, loads on all
+    four, so those versions get a copy of the installed Pester with that build in the place of the
+    .NET 8 one. The installed copy is never changed. Pester does not promise that this works. It is used
+    because an older Pester has none of the assertions the suite is written in.
+
 .PARAMETER Version
     PowerShell versions to prove. Empty means read PS_COMPAT_VERSIONS from the environment or
     .github/pins.env, so running this by hand and running it in CI are the same run.
@@ -42,6 +56,15 @@
 .PARAMETER RuntimeRoot
     Where downloaded runtimes are kept. Defaults to a stable directory under TEMP, so a second run
     on the same machine downloads nothing.
+
+.PARAMETER Lanes
+    How many test files run at the same time, each in a process of its own.
+
+.PARAMETER Full
+    Run the test files on every version, and the end-to-end tests on the newest too. For the weekly run.
+
+.PARAMETER FileMinutes
+    How long one test file may take before it is stopped and reported.
 
 .EXAMPLE
     ./tools/Test-PSMutantPowerShellCompatibility.ps1
@@ -53,7 +76,16 @@ param(
     [string]$FixtureRoot,
     [string]$RuntimeRoot,
     [string]$PesterVersion,
-    [string]$Expected
+    [string]$Expected,
+    [int]$Lanes = 4,
+    [double]$FileMinutes = 15,
+    [switch]$Full,
+    # The Pester manifest for this project's own tests. With -Child it means: run those, not the fixture.
+    [string]$SuitePester,
+    [string[]]$TestFile,
+    # Where that child writes the tests that passed, or with -Discover the tests it found.
+    [string]$ResultFile,
+    [switch]$Discover
 )
 
 $ErrorActionPreference = 'Stop'
@@ -188,6 +220,63 @@ function Install-PSMutantRuntime {
     return $exe
 }
 
+function Copy-PSMutantPesterForOlderHost {
+    <#
+    .SYNOPSIS
+        A copy of an installed Pester that PowerShell 7.0 to 7.3 can load. Returns its manifest's path.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$ModuleBase,
+        [Parameter(Mandatory)] [string]$Destination
+    )
+    Copy-Item -LiteralPath $ModuleBase -Destination $Destination -Recurse
+    $build = @{}
+    foreach ($name in 'net8.0', 'net462') {
+        $build[$name] = Join-Path $Destination "bin/$name/Pester.dll"
+        if (-not (Test-Path -LiteralPath $build[$name])) {
+            throw "Pester at $ModuleBase has no $name build, so the tests cannot run on PowerShell 7.0 to 7.3 in this way. Look at which builds that version ships."
+        }
+    }
+    Copy-Item -LiteralPath $build['net462'] -Destination $build['net8.0'] -Force
+    return (Join-Path $Destination 'Pester.psd1')
+}
+
+if ($Child -and $SuitePester) {
+    # Test files of this project on one host. Exit 2 says that Pester did not work, exit 1 that a test failed.
+    Write-Output "STARTED $($PSVersionTable.PSVersion)"
+    try {
+        Import-Module $SuitePester -Force
+        $cfg = New-PesterConfiguration
+    }
+    catch {
+        Write-Output "Pester did not load: $($_.Exception.Message)"
+        exit 2
+    }
+    $cfg.Run.Path = $TestFile
+    $cfg.Run.PassThru = $true
+    $cfg.Run.SkipRun = [bool]$Discover
+    if (-not $Discover) { $cfg.Filter.ExcludeTag = @(Get-PSMutantHostExcludedTag -Version $PSVersionTable.PSVersion) }
+    $cfg.Output.Verbosity = 'None'
+    $cfg.Should.DisableV5 = $true
+    $result = Invoke-Pester -Configuration $cfg
+    $fault = Get-PSMutantTestRunFault -FailedCount $result.FailedCount `
+        -ContainerResult @($result.Containers | ForEach-Object { $Discover -and $_.Result -eq 'NotRun' ? 'Skipped' : [string]$_.Result }) `
+        -ContainerName @($result.Containers | ForEach-Object { Split-Path $_.Item -Leaf })
+    if ($fault) {
+        Get-PSMutantTestFailureLine -Result $result
+        Write-Output $fault
+        exit 1
+    }
+    $tests = $Discover ? @($result.Tests | Where-Object { -not $_.Skip }) : @($result.Passed)
+    # Last, so that the file is there only when the run came to its end. A name can hold a line break.
+    Set-Content -LiteralPath $ResultFile -Encoding utf8 -Value @($tests | ForEach-Object {
+            $tag = $Discover -and $_.Tag -contains $PSMutantNewerHostTag ? "`t$PSMutantNewerHostTag" : ''
+            "$(Split-Path -Leaf $_.ScriptBlock.File)`t$($_.Path -join '.' -replace '\s+', ' ')$tag" })
+    exit 0
+}
+
 if ($Child) {
     # FIRST, and load-bearing: it is how the caller tells a host that NEVER STARTED from a module
     # that misbehaved. PowerShell 7.0 and 7.1 are built on .NET Core 3.1 and .NET 5 and need
@@ -262,6 +351,10 @@ else {
     Write-Output "Running an explicit subset ($($Version -join ', ')); the floor check applies to the shipped list, which the suite asserts."
 }
 
+$estate = @(Get-PSMutantPinnedList -Name 'PESTER_VERSION' -RepoRoot $repoRoot)[0]
+$installed = @(Get-Module Pester -ListAvailable | Where-Object { $_.Version -eq $estate })[0]
+if (-not $installed) { throw "Pester $estate is not installed, and this project's own tests run on it." }
+
 if (-not $RuntimeRoot) { $RuntimeRoot = Join-Path ([System.IO.Path]::GetTempPath()) 'psmut-pwsh' }
 New-Item -ItemType Directory -Path $RuntimeRoot -Force | Out-Null
 # The runs below mutate the gate's own fixture, whose survivors are there by design. Under a CI,
@@ -290,6 +383,8 @@ try {
     }
 
     $faults = [System.Collections.Generic.List[string]]::new()
+    # The pwsh of each version whose fixture ran as it should. On any other the tests would only repeat the fault.
+    $exeOf = @{}
     foreach ($v in $Version) {
         Write-Output "Proving PowerShell $v (downloading if absent)."
         try { $exe = Install-PSMutantRuntime -PSVersion $v -Root $RuntimeRoot }
@@ -298,25 +393,73 @@ try {
             $faults.Add("PowerShell ${v}: could not be downloaded or unpacked -- $($_.Exception.Message)")
             continue
         }
-        # Captured rather than streamed, so the STARTED marker can be looked for. Written out
+        # Captured rather than streamed, so the STARTED line can be looked for. Written out
         # afterwards either way: a leg that fails is exactly when its output is wanted.
         $out = & $exe -NoProfile -File $PSCommandPath -Version $v -FixtureRoot $root `
             -PesterVersion $PesterVersion -Expected $expected -Child 2>&1
         $code = $LASTEXITCODE
         $out | ForEach-Object { Write-Output "  $_" }
-        if (-not (@($out) -match '^STARTED ')) {
-            $faults.Add("PowerShell ${v}: the host never started, so nothing was proven about this module. On Linux this is usually a missing system library the old runtime needs.")
-            continue
-        }
-        switch ($code) {
-            0 { }
-            3 { $faults.Add("PowerShell ${v}: Pester $PesterVersion not visible from that host; the gate could not run.") }
-            4 { $faults.Add("PowerShell ${v}: the FIXTURE does not run there, so nothing was proven about this module.") }
-            default { $faults.Add("PowerShell ${v}: PSMutant does not behave identically on it.") }
+        $fault = Get-PSMutantHostLegFault -Version $v -ExitCode $code -Output $out -PesterVersion $PesterVersion
+        if ($fault) { $faults.Add($fault) } else { $exeOf[$v] = $exe }
+    }
+    if ($exeOf.Count -gt 0) {
+        # Older than 7.4 is .NET 7 or lower, where the installed Pester does not load.
+        $olderPester = Copy-PSMutantPesterForOlderHost -ModuleBase $installed.ModuleBase -Destination (Join-Path $root 'pester')
+        $suitePester = Join-Path $installed.ModuleBase 'Pester.psd1'
+        # The largest first, so that no long one is left for the end.
+        $files = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*.Tests.ps1' -File | Sort-Object Length -Descending)
+        $plan = Get-PSMutantHostSuitePlan -Version @($Version | Where-Object { $exeOf[$_] }) -File $files.Name -Full:$Full
+        $foundFile = Join-Path $root 'found.txt'
+        # As a command and not with -File, which cannot pass a list.
+        $names = @($plan.File | Select-Object -Unique | ForEach-Object { Join-Path $repoRoot "tests/$_" })
+        $out = & (Join-Path $PSHOME ($IsWindows ? 'pwsh.exe' : 'pwsh')) -NoProfile -Command {
+            param($Script, $Pester, $File, $Result) & $Script -Child -SuitePester $Pester -TestFile $File -ResultFile $Result -Discover; exit $LASTEXITCODE
+        } -args $PSCommandPath, $suitePester, $names, $foundFile 2>&1
+        if (-not (Test-Path -LiteralPath $foundFile)) { throw "The tests could not be listed on this host: $($out -join [Environment]::NewLine)" }
+        $found = Get-Content -LiteralPath $foundFile
+        Write-Output "Running $($plan.Count) test files on the other versions, $Lanes at a time."
+
+        $script = $PSCommandPath
+        $plan | ForEach-Object -ThrottleLimit $Lanes -Parallel {
+            $passedFile = Join-Path $using:root "passed-$($_.Version)-$($_.File).txt"
+            $pester = [version]$_.Version -lt [version]'7.4' ? $using:olderPester : $using:suitePester
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            $ended = $true
+            try {
+                $start = [System.Diagnostics.ProcessStartInfo]::new(($using:exeOf)[$_.Version])
+                $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+                foreach ($argument in '-NoProfile', '-File', $using:script, '-Child', '-SuitePester', $pester,
+                    '-TestFile', (Join-Path $using:repoRoot "tests/$($_.File)"), '-ResultFile', $passedFile) { $start.ArgumentList.Add($argument) }
+                $process = [System.Diagnostics.Process]::Start($start)
+                # Both read while it runs: a process whose output nobody reads stops when the pipe is full.
+                $text = $process.StandardOutput.ReadToEndAsync(), $process.StandardError.ReadToEndAsync()
+                $ended = $process.WaitForExit([int]($using:FileMinutes * 60000))
+                # With the workers it started, which would hold the output open.
+                if (-not $ended) { $process.Kill($true); $process.WaitForExit() }
+                $code = $process.ExitCode
+                $out = @($text | ForEach-Object { if ($_.Wait(10000)) { $_.Result -split '\r?\n' } else { 'The rest of the output did not come: a process the tests started still holds it open.' } })
+            }
+            catch {
+                $out = @("could not launch: $($_.Exception.Message)")
+                $code = 1
+            }
+            [pscustomobject]@{
+                Version = $_.Version; File = $_.File; ExitCode = $code; Output = $out; Seconds = [int]$clock.Elapsed.TotalSeconds; TimedOut = -not $ended
+                Passed  = (Test-Path -LiteralPath $passedFile) ? [string[]]@(Get-Content -LiteralPath $passedFile) : $null
+            }
+        } | ForEach-Object {
+            $fault = Get-PSMutantHostSuiteFault -Version $_.Version -File $_.File -ExitCode $_.ExitCode -Output $_.Output -Found $found -Passed $_.Passed -TimedOut:$_.TimedOut
+            Write-Output "  PowerShell $($_.Version) $($_.File): $($fault ? 'FAILED' : "$(@($_.Passed).Count) passed"), $($_.Seconds) s"
+            # The warnings the tests cause on purpose only matter beside a failure.
+            if ($fault) {
+                $_.Output | ForEach-Object { Write-Output "    $_" }
+                $faults.Add($fault)
+            }
         }
     }
+
     if ($faults.Count -gt 0) {
-        throw ("PowerShell compatibility gate failed for $($faults.Count) of $(@($Version).Count) version(s):" +
+        throw ("PowerShell compatibility gate found $($faults.Count) fault(s) over $(@($Version).Count) version(s):" +
             [Environment]::NewLine + (($faults | ForEach-Object { "  - $_" }) -join [Environment]::NewLine))
     }
     Write-Output "PowerShell compatibility gate passed for $(@($Version).Count) version(s): $($Version -join ', ')."

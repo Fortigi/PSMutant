@@ -42,7 +42,7 @@ function Test-Flag { param($x) if ($x) { return $true } else { return $false } }
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'calc.ps1') }
 Describe 'Get-Sign' {
     It 'is pos for positive' { Get-Sign 5 | Should -Be 'pos' }
-    It 'is neg for non-positive' { Get-Sign -5 | Should -Be 'neg' }
+    It 'is neg for non-positive' { Get-Sign (-5) | Should -Be 'neg' }
 }
 Describe 'Test-Flag' {
     It 'returns something for a truthy input' { { Test-Flag $true } | Should -Not -Throw }
@@ -232,7 +232,7 @@ Describe 'Invoke-PSMutation -Incremental end-to-end (#255)' {
             Set-Content (Join-Path $script:inc 'src/b.ps1') -Encoding utf8
         @'
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'a.ps1') }
-Describe 'a' { It 'pos' { Get-Sign 5 | Should -Be 'pos' }; It 'neg' { Get-Sign -5 | Should -Be 'neg' } }
+Describe 'a' { It 'pos' { Get-Sign 5 | Should -Be 'pos' }; It 'neg' { Get-Sign (-5) | Should -Be 'neg' } }
 '@ | Set-Content (Join-Path $script:inc 'tests/a.Tests.ps1') -Encoding utf8
         @'
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'helper.ps1'); . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'b.ps1') }
@@ -297,7 +297,7 @@ Describe 'Invoke-PSMutation -ChangedFile end-to-end' {
             Set-Content (Join-Path $script:cf 'src/b.ps1') -Encoding utf8
         @'
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'a.ps1') }
-Describe 'a' { It 'pos' { Get-Sign 5 | Should -Be 'pos' }; It 'neg' { Get-Sign -5 | Should -Be 'neg' } }
+Describe 'a' { It 'pos' { Get-Sign 5 | Should -Be 'pos' }; It 'neg' { Get-Sign (-5) | Should -Be 'neg' } }
 '@ | Set-Content (Join-Path $script:cf 'tests/a.Tests.ps1') -Encoding utf8
         @'
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'b.ps1') }
@@ -369,7 +369,7 @@ Describe 'b' { It 'runs' { { Get-Flag 2 } | Should -Not -Throw } }
         (Get-Content (Join-Path $script:cf 'reports/r.json') -Raw | ConvertFrom-Json).total | Should-Be 2
     }
 
-    It 'writes a scoped report the published schema accepts' {
+    It 'writes a scoped report the published schema accepts' -Tag 'NeedsPowerShell7.4' {
         # And the schema requires changedFiles beside the score, so a reader cannot see the
         # number without seeing what it covered.
         $schema = Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) 'schemas/v3/report.schema.json') -Raw
@@ -507,7 +507,7 @@ Describe 'Invoke-PSMutation -ChangedLine end-to-end' {
 BeforeAll { foreach ($f in 'c.ps1', 'd.ps1', 'e.ps1') { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' $f) } }
 Describe 'all' {
     It 'bands' { Get-Band 12 | Should -Be 'high'; Get-Band 10 | Should -Be 'low'; Get-Band 7 | Should -Be 'mid'; Get-Band 9 | Should -Be 'low'; Get-Band 5 | Should -Be 'low'; Get-Band 3 | Should -Be 'low' }
-    It 'signs' { Get-Pos 1 | Should -BeTrue; Get-Pos 0 | Should -BeFalse; Get-Neg -1 | Should -BeTrue; Get-Neg 0 | Should -BeFalse }
+    It 'signs' { Get-Pos 1 | Should -BeTrue; Get-Pos 0 | Should -BeFalse; Get-Neg (-1) | Should -BeTrue; Get-Neg 0 | Should -BeFalse }
 }
 '@ | Set-Content (Join-Path $script:cl 'tests/all.Tests.ps1') -Encoding utf8
         $script:clConfig = Join-Path $script:cl 'c.json'
@@ -862,11 +862,16 @@ Describe 'klass' { It 'v' { [Klass]::new().V(5) | Should -Be 1 } }
                 tests           = @{ 'src/klass.psm1' = @('tests/klass.Tests.ps1') }
                 reportPath      = 'reports/using.json'
             } | ConvertTo-Json -Depth 6 | Set-Content $p -Encoding utf8
+            # From the folder of the test: PowerShell 7.0 looks for the module from where it stands, not from the file.
+            Push-Location -LiteralPath (Join-Path $script:proj 'tests')
             { Invoke-PSMutation -ConfigFile $p -SourceRoot $script:proj -Quiet } |
                 Should-Throw -ExceptionMessage '*tests/klass.Tests.ps1:1 loads the code under test with*using module ../src/klass.psm1*'
             Test-Path (Join-Path $script:proj 'reports/using.json') | Should-BeFalse
         }
-        finally { Remove-Item $psm, $usingTest, $p -Force -ErrorAction SilentlyContinue }
+        finally {
+            Pop-Location
+            Remove-Item $psm, $usingTest, $p -Force -ErrorAction SilentlyContinue
+        }
     }
 
     It 'baselines a mutate file that defines a class, and judges each mutant on its own class (#270)' {
@@ -1077,6 +1082,8 @@ Describe 'the help a user actually gets' {
     # few lines below. Nothing in the source looked wrong.
     BeforeAll {
         Import-Module (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'PSMutant.psd1') -Force
+        # Get-Help draws a progress bar, which PowerShell 7.0 and 7.1 cannot do on a console without a width.
+        $ProgressPreference = 'SilentlyContinue'
         $script:help = Get-Help Invoke-PSMutation -Full
     }
 
@@ -1185,7 +1192,7 @@ Describe 'the published report schema' {
 BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'p.ps1'); Start-Sleep -Milliseconds 1500 }
 Describe 'Get-Sign' {
     It 'is 1 for positive' { Get-Sign 5 | Should -Be 1 }
-    It 'is 2 otherwise' { Get-Sign -5 | Should -Be 2 }
+    It 'is 2 otherwise' { Get-Sign (-5) | Should -Be 2 }
 }
 '@ | Set-Content (Join-Path $script:pProj 'tests/p.Tests.ps1') -Encoding utf8
         [ordered]@{
@@ -1242,7 +1249,7 @@ Describe 'Get-Sign' {
         Should-BeTrue -Actual (Test-AgainstSchema -Json $script:partialText)
     }
 
-    It 'refuses a count of carried-over mutants with nothing saying where they came from' {
+    It 'refuses a count of carried-over mutants with nothing saying where they came from' -Tag 'NeedsPowerShell7.4' {
         # A document nobody can read: carriedOverUnverified says how much of the score this run
         # did not measure, and without `resumed` or `mergedFrom` a reader cannot tell that from an ordinary
         # report with a stray field. Costs no previously-valid report, because neither field
@@ -1312,7 +1319,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         Should-BeTrue -Actual (Test-AgainstSchema -Json $text)
     }
 
-    It 'refuses <Field> on a <Mode> report, which nothing is ever merged into' -ForEach @(
+    It 'refuses <Field> on a <Mode> report, which nothing is ever merged into' -Tag 'NeedsPowerShell7.4' -ForEach @(
         @{ Mode = 'Recheck'; Field = 'mergedFrom'; Value = '1' }
         @{ Mode = 'Recheck'; Field = 'mergedAt'; Value = '"2026-12-29T10:00:00Z"' }
         @{ Mode = 'Partial'; Field = 'mergedFrom'; Value = '1' }
@@ -1336,7 +1343,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         [System.IO.File]::ReadAllText($path) | Should-Be $script:partialText
     }
 
-    It 'refuses a scored report that omits filesWithNoCandidate' {
+    It 'refuses a scored report that omits filesWithNoCandidate' -Tag 'NeedsPowerShell7.4' {
         # The reason version 2 exists. A file no operator matched contributes 0 of 0 and is
         # invisible in a blended score, so a document carrying mutationScore must say whether
         # there were any -- and "the writer always sets it" is the assurance every other
@@ -1350,7 +1357,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
             -Because 'a score that cannot say whether a file contributed nothing is a score with a hole in it'
     }
 
-    It 'refuses a scored report that omits filesMutated' {
+    It 'refuses a scored report that omits filesMutated' -Tag 'NeedsPowerShell7.4' {
         # Left optional in v1 for one reason only -- requiring it would have failed every report
         # 0.4.0 produced, and the version could not move for an added field. The version has
         # moved, so the deferral is spent: 100% across eight files and 100% across nine are the
@@ -1397,7 +1404,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         Should-BeFalse -Actual (Test-AgainstSchema -Json $unknown)
     }
 
-    It 'refuses a scored report that omits <Field>' -ForEach @(
+    It 'refuses a scored report that omits <Field>' -Tag 'NeedsPowerShell7.4' -ForEach @(
         @{ Field = 'timedOut' }
         @{ Field = 'compileErrors' }
         @{ Field = 'runtimeErrors' }
@@ -1410,7 +1417,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         Should-BeFalse -Actual (Test-AgainstSchema -Json ($doc | ConvertTo-Json -Depth 12))
     }
 
-    It 'requires the total score beside the score, and refuses it on a recheck (#264)' {
+    It 'requires the total score beside the score, and refuses it on a recheck (#264)' -Tag 'NeedsPowerShell7.4' {
         $doc = $script:fullText | ConvertFrom-Json
         $doc.PSObject.Properties.Remove('totalMutationScore')
         Should-BeFalse -Actual (Test-AgainstSchema -Json ($doc | ConvertTo-Json -Depth 12))
@@ -1440,7 +1447,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         (Get-Content $v1 -Raw | ConvertFrom-Json).properties.schemaVersion.minimum | Should-Be 1
     }
 
-    It 'refuses a PARTIAL report carrying a score' {
+    It 'refuses a PARTIAL report carrying a score' -Tag 'NeedsPowerShell7.4' {
         # Same promise as a recheck -- counts, never a score -- so the schema forbids the number
         # rather than trusting a writer never to add it.
         #
@@ -1464,7 +1471,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
             -Because 'a percentage over whichever mutants happened to run first is not a score'
     }
 
-    It 'names the field that is actually missing, not the one that would change the shape' {
+    It 'names the field that is actually missing, not the one that would change the shape' -Tag 'NeedsPowerShell7.4' {
         # The discriminator is keyed on mutationScore rather than on the presence of `mode`,
         # and this is why. Keyed the other way, a full report missing any one disclosure failed
         # the else-arm while the implementation reported the if-arm's requirement -- so the
@@ -1480,11 +1487,11 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         # Invalid by the RETURN VALUE first, which every PowerShell agrees on. The message is
         # asserted only where one is written: 7.6.7 rejects a document failing an if/then inside
         # allOf without writing any error record (#281), so there it has no message to be wrong
-        # about. Every PowerShell older than that writes one, and it must name the right field.
+        # about. Where one is written, it must name the right field.
         $schemaErrors = $null
         $valid = Test-Json -Json $bad -Schema $script:schema -ErrorAction SilentlyContinue -ErrorVariable schemaErrors
         Should-BeFalse -Actual $valid
-        if ($PSVersionTable.PSVersion -lt [version]'7.6.7') {
+        if ($schemaErrors) {
             # The FIRST record, which is what -ErrorAction Stop throws and a reader sees. The rest
             # are the unsatisfied `if` arms, which name mode and carriedOverUnverified by design.
             $message = $schemaErrors[0].Exception.Message
@@ -1493,7 +1500,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         }
     }
 
-    It 'refuses a recheck report that carries a mutation score' {
+    It 'refuses a recheck report that carries a mutation score' -Tag 'NeedsPowerShell7.4' {
         # The safety property, and the reason this schema is worth shipping rather than
         # merely writing down. A recheck measures a subset, so a score in one is a partial
         # number wearing a real one's name -- the failure this whole project exists to
@@ -1518,7 +1525,7 @@ Describe 'Test-Flag' { It 'runs' { { Test-Flag $true; Test-Flag $false } | Shoul
         Should-BeFalse -Actual (Test-AgainstSchema -Json $tampered)
     }
 
-    It 'refuses a full report that omits what the score excluded' {
+    It 'refuses a full report that omits what the score excluded' -Tag 'NeedsPowerShell7.4' {
         # skippedAsUncovered, filesWithNoMutants and filesWithoutTestMapping are REQUIRED on a
         # full run for the same reason declaredEquivalent is: a number cannot be read without
         # what was left out of it. They were absent from this schema until #158.
@@ -1648,7 +1655,7 @@ function Get-Sign { param($n) if ($n -gt 0) { return 'pos' } else { return 'neg'
 BeforeAll { . (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src' 'Domain' 'Calc.ps1') }
 Describe 'Get-Sign' {
     It 'is pos' { Get-Sign 5 | Should -Be 'pos' }
-    It 'is neg' { Get-Sign -5 | Should -Be 'neg' }
+    It 'is neg' { Get-Sign (-5) | Should -Be 'neg' }
 }
 '@ | Set-Content (Join-Path $script:nested 'tests/Domain/Calc.Tests.ps1') -Encoding utf8
         $cfg = [ordered]@{
@@ -2199,7 +2206,7 @@ Describe 'n' { It 'greets' { Get-Name -Name 'x' | Should -Be 'hi x' } }
 
     It 'writes a report the shipped schema accepts' {
         $schema = Join-Path (Split-Path -Parent $PSScriptRoot) 'schemas/v3/report.schema.json'
-        Test-Json -Json ([System.IO.File]::ReadAllText($script:attReport)) -SchemaFile $schema | Should-BeTrue
+        Test-Json -Json ([System.IO.File]::ReadAllText($script:attReport)) -Schema (Get-Content -LiteralPath $schema -Raw) | Should-BeTrue
     }
 }
 

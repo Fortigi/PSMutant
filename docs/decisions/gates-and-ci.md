@@ -3,7 +3,8 @@
 ## Gates
 
 CI (`.github/workflows/ci.yml`) runs these. Self-mutation is a job of its own, `mutation`, divided
-over several machines. Order independence and coverage are the job `suite`; the rest are the job `gates`:
+over several machines. Order independence and coverage are the job `suite`, the other PowerShell versions the job
+`powershell`; the rest are the job `gates`:
 
 | Gate | What it is |
 |---|---|
@@ -15,6 +16,7 @@ over several machines. Order independence and coverage are the job `suite`; the 
 | Complexity | PSComplexity, 15 cyclomatic / 15 cognitive per unit |
 | Self-mutation | `Invoke-PSMutation -ConfigFile ./psmutant.self.config.json`, break = 100. Several hundred mutants and a handful of minutes -- deliberately not a figure to keep in step, because a hand-maintained count is how the numbers here became folklore before |
 | Pester compatibility | `tools/Test-PSMutantPesterCompatibility.ps1` — a real mutation run under the Pester version the suite does *not* use |
+| PowerShell compatibility | `tools/Test-PSMutantPowerShellCompatibility.ps1` — on every supported PowerShell but the runners' own: a small mutation run, and the tests of the module |
 
 `ci.yml` is not the whole story, and reading only this table is how #26 happened — publishing
 used to run about one sixth of the merge gates with the package never once loaded.
@@ -300,6 +302,32 @@ be withdrawn — and runs, in order:
   - **Running only the tests that reach the changed line was the alternative.** Measured at 57 to 34
     minutes on one machine, with one of five trap examples still scored wrong, and it changes the module.
     Dividing the run changes no verdict, and the two can be combined later.
+
+- **The tests of the module run on several PowerShell versions, on one machine.** A small mutation run was
+  the only thing that ran on 7.0 to 7.5, and it passed while five faults stopped real runs on 7.0 and 7.1.
+  The unit tests found four at once, and the fifth, a hang now and then, after some more runs.
+
+  - **A push runs them on 7.0, 7.1, 7.4 and the newest, and `EndToEnd.Tests.ps1` on 7.0 only.** The other
+    versions get the small mutation run. The first try ran them on all versions, and `EndToEnd.Tests.ps1`,
+    which takes about as long as all other files on one version, on two: 19.5 minutes, where 12 is the aim. A second
+    machine would do too, but then two runs of this workflow no longer fit in the 20 jobs that may run at
+    once. Every fault found so far shows on 7.0 or 7.1, and 7.4 is the first with a full `Test-Json`.
+  - **`powershell-weekly.yml` runs the full set once a week, and by hand.** A failure becomes an issue.
+  - **The tests of the scripts in `tools/` do not run there.** Those scripts run only on the runners' own
+    PowerShell, and may use what only that one has. Tests that only read the text of `src/` do not run there
+    either. A new test file runs until somebody lists it.
+  - **A test that is skipped or not found on another version fails.** The runner's own PowerShell lists the
+    tests without running them, and every one it would run has to pass there. A leg that stops half way, or
+    in which another version ran than the one meant, fails too. The tag `NeedsPowerShell7.4` keeps a test
+    from an older version, and is only for a test whose tool cannot do it there: before 7.4 `Test-Json`
+    ignores `if` and `const` in a schema.
+  - **A test file that runs longer than 15 minutes is stopped and named.** A hang would otherwise hold the
+    job until its own limit, and then nothing says which test or version it was.
+  - **PowerShell 7.0 to 7.3 get a temporary copy of Pester with another build inside.** Pester 6 picks its
+    .NET 8 build there, which does not load; its Windows PowerShell build does. When a later Pester drops
+    that build, the script says so.
+  - **`src/` is written for all versions at once.** Use the form that means the same on 7.0 and on the
+    newest. No branch on a version: self-mutation runs on one PowerShell and would not test it.
 
 - **A run may take 20 minutes at most, and should take about 15.** Before the job `suite` existed, half of
   the runs went over 20. `gates` was the longest job every time, up to 24 minutes, because it ran the
