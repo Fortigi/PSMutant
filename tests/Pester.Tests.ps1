@@ -8,6 +8,8 @@
 
 BeforeAll {
     . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'src' -AdditionalChildPath 'PSMutation.Pester.ps1')
+    # Removes a worker's folder.
+    . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'src' -AdditionalChildPath 'PSMutation.Sandbox.ps1')
 }
 
 Describe 'Get-PSMutationLoadedPester' {
@@ -942,6 +944,57 @@ Describe 'retiring a timed-out runspace without waiting for it (#250)' {
     }
 }
 
+Describe 'Get-PSMutationWorkerEnvironment' {
+    BeforeAll {
+        $script:tempNames = 'TMPDIR', 'TMP', 'TEMP'
+        $script:tempWas = @{}
+        foreach ($n in $script:tempNames) { $script:tempWas[$n] = [System.Environment]::GetEnvironmentVariable($n) }
+        function Set-TempVariable {
+            [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Test helper.')]
+            param($Values)
+            foreach ($n in $script:tempNames) { [System.Environment]::SetEnvironmentVariable($n, $Values[$n] ?? [NullString]::Value) }
+        }
+    }
+    AfterEach { Set-TempVariable $script:tempWas }
+
+    It 'gives the temp folder on <System> as TMPDIR where that names it, and as what is set, and nothing else' -ForEach @(
+        @{ System = 'Linux'; OnWindows = $false; Set = @{ TEMP = 'x' }; Given = 'TEMP,TMPDIR' }
+        @{ System = 'Windows'; OnWindows = $true; Set = @{ TMP = 'x' }; Given = 'TMP' }
+    ) {
+        Set-TempVariable $Set
+        $variables = Get-PSMutationWorkerEnvironment -Temp 'own' -OnWindows $OnWindows
+        @($variables.Keys | Where-Object { $variables[$_] -eq 'own' } | Sort-Object) -join ',' | Should-Be $Given
+        # The two that keep it from PowerShell's startup profile.
+        $variables.Count | Should-Be ($Given.Split(',').Count + 2)
+    }
+}
+
+Describe 'Get-PSMutationPipeAddress' {
+    It 'is the file in the other temp folder on Unix, and the name on Windows' {
+        Get-PSMutationPipeAddress -Name 'p' -Temp $TestDrive -OnWindows $false | Should-Be (Join-Path $TestDrive 'CoreFxPipe_p')
+        Get-PSMutationPipeAddress -Name 'p' -Temp $TestDrive -OnWindows $true | Should-Be 'p'
+    }
+}
+
+Describe 'Start-PSMutationStreamCopy' {
+    It 'copies until the stream ends, and holds no thread of the pool while it waits' {
+        # A worker lives as long as the run. On Windows a pool that is full of such waits starts everything
+        # else late, so tests in a worker run out of time.
+        $to = [System.IO.MemoryStream]::new()
+        $server = [System.IO.Pipes.AnonymousPipeServerStream]::new([System.IO.Pipes.PipeDirection]::Out)
+        $client = [System.IO.Pipes.AnonymousPipeClientStream]::new([System.IO.Pipes.PipeDirection]::In, $server.ClientSafePipeHandle)
+        $copy = Start-PSMutationStreamCopy -From $client -To $to
+        $copy.CreationOptions | Should-Be ([System.Threading.Tasks.TaskCreationOptions]::LongRunning)
+        $server.Write([byte[]](1, 2, 3))
+        $server.Flush()
+        $copy.Wait(50) | Should-BeFalse
+        $server.Dispose()
+        Should-BeTrue -Actual $copy.Wait(10000)
+        $to.ToArray() -join ' ' | Should-Be '1 2 3'
+        $client.Dispose()
+    }
+}
+
 Describe 'a worker in a process of its own (#256)' {
     # Real pwsh processes, about 1.3s each to start with Pester imported, so as few as prove the
     # point: this file covers Pester.ps1, and every mutant of it pays for them.
@@ -954,7 +1007,8 @@ Describe 'a worker in a process of its own (#256)' {
         $shell = Get-PSMutationWarmShell -WorkerId 20 -Process
         $first = $script:PSMutationWarmProcess[20].Process
         $shell.Commands.Clear()
-        [void]$shell.AddScript('$PID; (Get-Module Pester | Select-Object -First 1).Name; $PWD.ProviderPath; $env:COMPlus_MultiCoreJitMinNumCpus; $env:DOTNET_MultiCoreJitMinNumCpus')
+        [void]$shell.AddScript('$PID; (Get-Module Pester | Select-Object -First 1).Name; $PWD.ProviderPath; $env:COMPlus_MultiCoreJitMinNumCpus; $env:DOTNET_MultiCoreJitMinNumCpus; ' +
+            '[IO.Path]::GetTempPath(); (Get-PSDrive Temp).Root; New-Item -ItemType File -Path Temp:/left | Out-Null')
         $out = @($shell.Invoke())
         $out[0] | Should-NotBe $PID
         $out[0] | Should-Be $first.Id
@@ -965,6 +1019,14 @@ Describe 'a worker in a process of its own (#256)' {
         # and the settings that say so stay out of the caller's environment.
         $out[3] | Should-Be 'FFFF'
         $out[4] | Should-Be 'FFFF'
+        # A temp folder of its own, in the folder that goes when the worker is closed.
+        $mine = $script:PSMutationWarmProcess[20]
+        $temp = $mine.Temp
+        Split-Path -Parent $temp | Should-Be $mine.Directory
+        $out[5].TrimEnd('\', '/') | Should-Be $temp
+        $out[6].TrimEnd('\', '/') | Should-Be $temp
+        Test-Path -LiteralPath (Join-Path $temp 'left') | Should-BeTrue
+        [System.IO.Path]::GetTempPath().TrimEnd('\', '/') | Should-NotBe $temp
         [System.Environment]::GetEnvironmentVariable('COMPlus_MultiCoreJitMinNumCpus') | Should-Be $com
         [System.Environment]::GetEnvironmentVariable('DOTNET_MultiCoreJitMinNumCpus') | Should-Be $dotnet
         Should-BeFalse -Actual (Test-PSMutationWorkerExited -WorkerId 20)
@@ -1073,13 +1135,14 @@ Describe 'a worker in a process of its own (#256)' {
             # A process that has ended, as the record of a worker that ended during its start.
             $script:ended = Start-Process -FilePath (Join-Path $PSHOME 'pwsh') -PassThru -NoNewWindow `
                 -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'exit'
-            # As the module does it: on Windows 7.0 to 7.3 otherwise give no exit code.
+            # On Windows 7.0 to 7.3 otherwise give no exit code.
             $null = $script:ended.Handle
             $null = $script:ended.WaitForExit(30000)
             function script:New-FailedStart {
                 param([int]$WorkerId, [string]$Failure, [System.Diagnostics.Process]$Process = $script:ended)
                 $script:PSMutationWarmProcess[$WorkerId] = [pscustomobject]@{
-                    Process = $Process; PipeName = 'psmut-failed'; Directory = (Join-Path $TestDrive 'failed')
+                    Process = $Process; PipeName = 'psmut-failed'; Directory = (Join-Path $TestDrive "psmut-worker-$PID-1-0")
+                    ErrorFile = [System.IO.MemoryStream]::new(); ErrorCopy = [System.Threading.Tasks.Task]::CompletedTask
                 }
                 # A real one with two answers of its own, because it is released like a real one.
                 $rs = [runspacefactory]::CreateRunspace()
@@ -1152,17 +1215,30 @@ Describe 'a worker in a process of its own (#256)' {
             $script:PSMutationWarmShell.ContainsKey(32) | Should-BeFalse
         }
 
-        It 'says how the process of a failed start ended, and what it wrote' {
+        It 'says how the process of a failed start ended, and what it wrote<Name>' -ForEach @(
+            @{ Name = ''; Complete = $true; Wrote = 'wrote' }
+            @{ Name = ' until then, when something still holds its error stream'; Complete = $false; Wrote = 'wrote so far' }
+        ) {
             # The one lead on a worker that dies at every start: its files are removed with it.
-            $dir = Join-Path $TestDrive 'wrote'
+            $dir = Join-Path $TestDrive "wrote-$Complete"
             $null = New-Item -ItemType Directory -Path $dir
-            Set-Content -LiteralPath (Join-Path $dir 'stderr') -Value 'Out of memory.'
-            $script:PSMutationWarmProcess[34] = [pscustomobject]@{ Process = [pscustomobject]@{ ExitCode = 137 }; Directory = $dir }
+            $file = [System.IO.File]::Open((Join-Path $dir 'stderr'), 'CreateNew', 'Write', 'ReadWrite')
+            # Its last words can still be on their way to the file when the process has ended.
+            $copy = [pscustomobject]@{}
+            $copy | Add-Member -MemberType ScriptMethod -Name Wait -Value {
+                param($Limit)
+                if ($Limit -ne 2000) { throw 'No limit.' }
+                $file.Write([System.Text.Encoding]::ASCII.GetBytes('Out of memory.'))
+                $Complete
+            }.GetNewClosure()
+            $script:PSMutationWarmProcess[34] = [pscustomobject]@{
+                Process = [pscustomobject]@{ ExitCode = 137 }; Directory = $dir; ErrorFile = $file; ErrorCopy = $copy
+            }
             try {
                 Get-PSMutationWorkerEndText -WorkerId 34 -Ended $true |
-                    Should-Be 'Its process had ended with exit code 137 and wrote: Out of memory.'
+                    Should-Be "Its process had ended with exit code 137 and ${Wrote}: Out of memory."
             }
-            finally { $script:PSMutationWarmProcess.Remove(34) }
+            finally { $script:PSMutationWarmProcess.Remove(34); $file.Dispose() }
         }
 
         It 'tries three times, and waits two seconds for a failed start to end' {
@@ -1212,7 +1288,6 @@ Describe 'a worker in a process of its own (#256)' {
 
 Describe 'the standard streams of a worker process (#309)' {
     # The child-process scenarios are Alexey Petrov's, from the report and from PR #311.
-    BeforeAll { . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'src' -AdditionalChildPath 'PSMutation.Sandbox.ps1') }
     AfterEach { Close-PSMutationWarmRunspacePool }
 
     It 'lets a child of a worker process read and write the streams it does not redirect, and the worker stays usable' {
@@ -1241,23 +1316,79 @@ Describe 'the standard streams of a worker process (#309)' {
         $shell.Commands.Clear()
         [void]$shell.AddScript('$PID')
         $shell.Invoke()[0] | Should-Be $script:PSMutationWarmProcess[30].Process.Id
+        # Far more than a pipe holds: a test that writes this much must not wait for a reader, or its mutant
+        # runs out of time and counts as killed.
+        $shell.Commands.Clear()
+        [void]$shell.AddScript('[Console]::Out.Write("o" * 300000); [Console]::Error.Write("e" * 300000); 1')
+        $async = $shell.BeginInvoke()
+        Should-BeTrue -Actual $async.AsyncWaitHandle.WaitOne(30000)
+        $file = Join-Path $script:PSMutationWarmProcess[30].Directory 'stderr'
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ((Get-Item -LiteralPath $file).Length -lt 200000 -and $sw.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 20 }
+        (Get-Item -LiteralPath $file).Length | Should-BeGreaterThan 200000
+    }
+
+    It 'leaves the environment of this process alone, also with workers of other runs starting beside it' {
+        # Two runs in one process, as ForEach-Object -Parallel gives them. A temp folder that is set here and
+        # put back is the worker's for a moment, and one run then puts back what it saw of the other.
+        $source = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
+        $before = [System.IO.Path]::GetTempPath()
+        $folder = Join-Path $TestDrive 'where'
+        $null = New-Item -ItemType Directory -Path $folder
+        $body = {
+            param($Source, $Folder)
+            . (Join-Path $Source 'PSMutation.Pester.ps1')
+            . (Join-Path $Source 'PSMutation.Sandbox.ps1')
+            Set-Location -LiteralPath $Folder
+            foreach ($id in 0..3) {
+                $worker = Start-PSMutationWorkerProcess -WorkerId $id
+                $script:PSMutationWarmProcess[$id] = $worker
+                Split-Path -Parent $worker.Directory
+            }
+            foreach ($id in 0..3) { Close-PSMutationWorkerProcess -WorkerId $id }
+            Remove-PSMutationDoneSandbox
+        }
+        $runs = foreach ($n in 1..2) {
+            $shell = [powershell]::Create().AddScript($body.ToString()).AddArgument($source).AddArgument($folder)
+            [pscustomobject]@{ Shell = $shell; Async = $shell.BeginInvoke() }
+        }
+        try {
+            $seen = [System.Collections.Generic.HashSet[string]]::new()
+            while ($runs.Async.IsCompleted -contains $false) { $null = $seen.Add([System.IO.Path]::GetTempPath()) }
+            $null = $seen.Add([System.IO.Path]::GetTempPath())
+            $parents = @(foreach ($run in $runs) { $run.Shell.EndInvoke($run.Async); $run.Shell.Streams.Error | Should-BeNull })
+        }
+        finally { $runs.Shell.Dispose() }
+        @($seen) | Should-BeCollection @($before)
+        # Each worker's folder is in the user's temp folder, and not in that of another worker.
+        $parents.Count | Should-Be 8
+        $parents | Select-Object -Unique | Should-Be $before.TrimEnd('\', '/')
     }
 
     It 'names what a worker process leaves on disk after this process, so a later sweep can reclaim it' {
-        # Closing removes the directory where the platform allows it; on Windows Start-Process holds
-        # the redirected files open until a garbage collection, so what makes it safe is that the
-        # name says whose it is -- Clear-PSMutationStaleSandbox reclaims it once this process is gone.
+        # The name says whose it is, and Clear-PSMutationStaleSandbox reclaims it once this process is gone.
         $null = Get-PSMutationWarmShell -WorkerId 31 -Process
         $worker = $script:PSMutationWarmProcess[31]
         Test-Path -LiteralPath $worker.Directory | Should-BeTrue
         Get-PSMutationSandboxOwnerId -Name (Split-Path -Leaf $worker.Directory) | Should-Be $PID
-        Get-PSMutationSandboxOwnerId -Name "CoreFxPipe_$($worker.PipeName)" | Should-Be $PID
+        # A test can leave a link to a file of the user's own in the temp folder, which keeps its read-only
+        # mark. A plain Remove-Item -Force takes that away.
+        $own = Join-Path $TestDrive 'own.txt'
+        Set-Content -LiteralPath $own -Value 'mine'
+        [System.IO.File]::SetAttributes($own, [System.IO.FileAttributes]::ReadOnly)
+        New-Item -ItemType HardLink -Path (Join-Path $worker.Temp 'link.txt') -Value $own | Out-Null
         Close-PSMutationWarmRunspace -WorkerId 31
         # Ended, not waited for: closing kills and moves on, as the other process tests show.
         Should-BeTrue -Actual $worker.Process.WaitForExit(5000)
         # Known after its end too, for the message about a worker that did not start.
         $worker.Process.ExitCode | Should-NotBeNull
-        Test-Path -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) "CoreFxPipe_$($worker.PipeName)") | Should-BeFalse
+        # On Windows a process that is ending can still hold a file there, and then the end of the run
+        # removes the directory.
+        Remove-PSMutationDoneSandbox
+        Test-Path -LiteralPath $worker.Directory | Should-BeFalse
+        Get-Content -LiteralPath $own | Should-Be 'mine'
+        [System.IO.File]::GetAttributes($own).HasFlag([System.IO.FileAttributes]::ReadOnly) | Should-BeTrue
+        [System.IO.File]::SetAttributes($own, [System.IO.FileAttributes]::Normal)
     }
 
     It 'gives a renewed worker a pipe of its own, never the one it replaces' {

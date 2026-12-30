@@ -261,4 +261,25 @@ Describe 'a sandbox that could not be removed when its run ended' {
         }
         finally { foreach ($d in $left, $busy) { if (Test-Path -LiteralPath $d) { [System.IO.Directory]::Delete($d, $true) } } }
     }
+
+    It 'is tried again at the end of the run until it is gone, and no longer than two seconds' {
+        $left = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-worker-$PID-1-$(Get-Random)"
+        New-Item -ItemType Directory -Path $left | Out-Null
+        try {
+            Mock Start-Sleep { }
+            Mock Remove-PSMutationFolder { }
+            Remove-PSMutationSandbox -SandboxRoot $left
+            Remove-PSMutationDoneSandbox
+            # Once by the removal itself. No pause after the last time: nothing follows it.
+            Should-Invoke Remove-PSMutationFolder -Exactly 21 -ParameterFilter { $Path -eq $left }
+            Should-Invoke Start-Sleep -Exactly 19 -ParameterFilter { $Milliseconds -eq 100 }
+            Mock Remove-PSMutationFolder { [System.IO.Directory]::Delete($Path, $true) } -ParameterFilter { $Path -eq $left }
+            Remove-PSMutationDoneSandbox
+            Test-Path -LiteralPath $left | Should-BeFalse
+            # Gone after the first time, so there is one more pause and no further try.
+            Should-Invoke Remove-PSMutationFolder -Exactly 22 -ParameterFilter { $Path -eq $left }
+            Should-Invoke Start-Sleep -Exactly 20
+        }
+        finally { if (Test-Path -LiteralPath $left) { [System.IO.Directory]::Delete($left, $true) } }
+    }
 }

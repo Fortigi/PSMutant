@@ -724,6 +724,10 @@ Describe 'a link that a test left in place of a folder or file of the sandbox' {
         Test-PSMutationBehindLink -Path "$real-link/psmut-sandbox-1-ab/src/a.ps1" | Should-BeFalse
         # In no sandbox at all.
         Test-PSMutationBehindLink -Path (Join-Path "$real-link" 'psmut-sandbox-1-ab.txt') | Should-BeFalse
+        # The folder of a worker, which holds the temp folder of the tests, is not one either.
+        $null = New-Item -ItemType Directory -Path "$real/psmut-worker-1-0-ab"
+        New-Item -ItemType $script:folderLink -Path "$real/psmut-worker-1-0-ab/linked" -Target $script:outside | Out-Null
+        Test-PSMutationBehindLink -Path "$real/psmut-worker-1-0-ab/linked/own.txt" | Should-BeFalse
         New-Item -ItemType $script:folderLink -Path "$real/psmut-sandbox-1-ab/linked" -Target $script:outside | Out-Null
         Test-PSMutationBehindLink -Path "$real/psmut-sandbox-1-ab/linked/sub/own.txt" | Should-BeTrue
         # A file that is gone is not behind a link: writing it has to fail, and stop the run.

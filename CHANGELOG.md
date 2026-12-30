@@ -2,6 +2,14 @@
 
 ### For consumers
 
+**With several workers, tests that use the same file in the temp folder no longer cause wrong kills.** The
+workers shared that folder, so a file that a test in one worker had there for a moment failed a test in another.
+Each worker process now has a temp folder of its own. It starts empty, so a test that needs a file that is already
+in your temp folder must make it. A fixed path elsewhere is still shared.
+
+**A run with several workers normally leaves no files in the temp folder any more.** On Windows small folders
+stayed until the next run, and on Linux four small files for each worker stayed for good.
+
 **`-ChangedFile` no longer misses a file that `mutate` reaches through a link to another drive for the same project.**
 On Windows a folder in the project can be a link to a drive made with `subst`. The changed file then matched
 nothing, and the run passed over 0 mutants. A changed file with the same name and content now counts as

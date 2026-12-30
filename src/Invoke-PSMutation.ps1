@@ -542,6 +542,7 @@ function Invoke-PSMutationRun {
         # run -- which is now a multiple rather than one.
         Close-PSMutationWarmRunspacePool
         foreach ($dir in (@($sandbox) + @($workerSandbox) + @($spare.Made))) { Remove-PSMutationSandbox -SandboxRoot $dir }
+        Remove-PSMutationDoneSandbox
     }
 }
 

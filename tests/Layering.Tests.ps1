@@ -92,6 +92,8 @@ BeforeAll {
         'PSMutation.Runner.ps1 -> PSMutation.Operators.ps1'
         'PSMutation.Runner.ps1 -> PSMutation.Pester.ps1'
         'PSMutation.Runner.ps1 -> PSMutation.Sandbox.ps1'
+        # A worker's folder holds the temp folder of its tests, so it is removed as a sandbox is.
+        'PSMutation.Pester.ps1 -> PSMutation.Sandbox.ps1'
         # The loop asks which tests cover a mutant and what a finished job says about it. Neither
         # answer knows that there are workers, so nothing points back at the runner.
         'PSMutation.Runner.ps1 -> PSMutation.Coverage.ps1'

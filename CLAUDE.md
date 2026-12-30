@@ -112,8 +112,9 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 
 - One execution path: a serial run is a pool of one. One sandbox per worker, with **both** source and
   tests taken from that copy, and a copied candidate.
+- A worker process has its own temp folder, given to it at its start, and removed as a sandbox is.
 - `workers` is opt-in and defaults to 1. More than one is only right when the tests touch nothing
-  outside their sandbox: no fixed port, no absolute temp path. Otherwise verdicts are wrong without
+  outside their sandbox and their temp folder: no fixed port, no path written out in full. Otherwise verdicts are wrong without
   an error.
 - Results are recorded in candidate order into a list the caller owns. The partial report is written
   from a `finally` (`catch` misses Ctrl-C) and never has a score.
