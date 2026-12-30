@@ -435,8 +435,13 @@ try {
                 foreach ($argument in '-NoProfile', '-File', $using:script, '-Child', '-SuitePester', $pester,
                     '-TestFile', (Join-Path $using:repoRoot "tests/$($_.File)"), '-ResultFile', $passedFile) { $start.ArgumentList.Add($argument) }
                 $process = [System.Diagnostics.Process]::Start($start)
-                # Both read while it runs: a process whose output nobody reads stops when the pipe is full.
-                $text = $process.StandardOutput.ReadToEndAsync(), $process.StandardError.ReadToEndAsync()
+                # Both read while it runs: a process whose output nobody reads stops when the pipe is full. Each on a
+                # thread of its own. On Windows ReadToEndAsync holds a pool thread, the pool grows by about one a second
+                # and slower under load, so with several lanes a read can still wait for its turn after the process ended.
+                $text = @(foreach ($stream in $process.StandardOutput, $process.StandardError) {
+                        [System.Threading.Tasks.Task]::Factory.StartNew([System.Func[string]]$stream.ReadToEnd, [System.Threading.CancellationToken]::None,
+                            [System.Threading.Tasks.TaskCreationOptions]::LongRunning, [System.Threading.Tasks.TaskScheduler]::Default)
+                    })
                 $ended = $process.WaitForExit([int]($using:FileMinutes * 60000))
                 # With the workers it started, which would hold the output open.
                 if (-not $ended) { $process.Kill($true); $process.WaitForExit() }

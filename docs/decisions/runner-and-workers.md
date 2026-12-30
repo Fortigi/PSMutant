@@ -64,7 +64,7 @@ different places: each worker has its own sandbox copy and its own runspace or p
 suite green in the first and red in the second scores every mutant Killed. So before the loop, each
 distinct covering suite runs once unmutated in every worker -- through `Get-PSMutationSuiteShell`, the
 same shell preparation a mutant uses, so the two cannot drift. Then each suite runs once more, in one
-worker. Six things about it:
+worker. Seven things about it:
 
 - **It is called BEFORE the loop, by both callers, not from inside it.** A throw inside the loop is an
   interruption to `Invoke-PSMutationRun`, which writes a partial report saying "Interrupted after 0 of
@@ -80,6 +80,9 @@ worker. Six things about it:
 - **All workers are made ready before the first one starts.** A process takes about a second to come up.
   Started one by one, 8 copies of a suite that holds a fixed port for 2 seconds did not always meet, and
   one run passed the check and counted 3 of 4 mutants Killed.
+- **Their time limits run at the same moment** (#426). Waited for one after another, the limits of hanging
+  workers add up, and a worker that died is noticed only after the ones before it. Before, a slow worker that
+  was not the first got the time of the ones before it on top, so a project close to its limit passed.
 - **A pass in only TWO workers was tried and declined** (#336, #337). It missed the case above, and with a
   second pass it saves time only well above 4 workers. The times it measures are too short as well: with
   8 workers on 4 cores the slowest mutant took 10 times the shortest suite, and the limit allows 4.
@@ -454,6 +457,14 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **The run limit gives every mutant one more budget that is not divided by the workers**, because a
     second run is alone. Left out, a run on 32 workers at the 15-second floor would be stopped as hung when
     about 6 in 100 mutants ran out of time.
+  - **The run limit grows with what it cannot foresee**: the time limit of every check with unmutated tests
+    and of every run of a mutant after its second, and the time it takes to start a worker. How often those
+    happen is known only during the run. Two mutants with a limit of 5 seconds, of which one timed out
+    twice, were stopped after 31 seconds on a slow Windows machine, when both had their verdict. A larger
+    factor for every mutant was declined: it stops a run that hangs hours later, and a limit in hours no
+    longer helps. A hang adds nothing, because then nothing starts. A run in which every mutant has its
+    verdict is never stopped, also when verdicts still wait to be recorded in order, and a limit from the
+    config does not grow.
   - **The stall check looks only at the run that decides.** A first run whose bound did not fire, as after a
     machine slept, is repaired by the second one, so there is nothing to stop the run for.
   - **What it cannot see** is another program that keeps the machine busy through both runs.

@@ -197,7 +197,7 @@
     "runTimeoutSeconds": {
       "type": "integer",
       "minimum": 0,
-      "description": "Wall-clock budget for the whole run, checked between mutants. Defaults to the baseline plus, for every mutant, twice one per-mutant budget divided by the workers and one more for a second run after a timeout, which no correct run can exceed. Zero disables it, for a harness that already kills wedged jobs."
+      "description": "Wall-clock budget for the whole run, checked between mutants. When absent, it is the baseline plus, for every mutant, twice one per-mutant budget divided by the workers and one more for a second run after a timeout. That limit grows during the run with the checks by unmutated tests, a mutant's third and later runs and the time new workers take. A value given here does not grow. A run in which every mutant has its verdict is not stopped. Zero disables it, for a harness that already kills wedged jobs."
     }
   },
   "patternProperties": {

@@ -152,8 +152,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   A worker takes the first mutant left, never by preference one with its own tests.
 - Scale by workers only a time measured **alone**, and never scale the floor. The limit per mutant comes from
   the baseline's `WallSeconds`, not from the sum of the files. The run limit is divided by the workers. A
-  limit below the unmutated suite's own time is refused, not raised. The run limit is loose and checked
-  between mutants. The scheduler waits for the soonest deadline; it does not poll.
+  limit below the unmutated suite's own time is refused, not raised. The run limit is loose, grows
+  with what cannot be foreseen (checks, further runs, new workers), and is checked between mutants. The scheduler waits for the soonest deadline; it does not poll.
 - Every mutant runs its **whole** covering files. Don't start with, or run only, some of the tests: that
   counted surviving mutants as killed, twice. A killer list is complete only when `killersComplete` says
   so; only then may `testsWithoutKills` exist.

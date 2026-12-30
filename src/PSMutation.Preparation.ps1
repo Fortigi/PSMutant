@@ -802,7 +802,7 @@ function Get-PSMutationWorkerGreenFault {
     $left = $Again ? (' It passed there before, so a test file may leave something behind that causes this, such as a ' +
         'process, a lock or a file -- this suite itself or another one.') : ''
     if ($Run.Result -eq 'TimedOut') {
-        return "The unmutated covering suite did not finish within the per-mutant timeout of $TimeoutSeconds s: $where. Every mutant it covers would time out, and a timeout scores with the kills.$left"
+        return "The unmutated covering suite did not finish within the per-mutant timeout of $TimeoutSeconds s: $where. Every mutant it covers would time out, and a timeout scores with the kills. When it is only slow here, raise timeoutFloorSeconds or timeoutFactor.$left"
     }
     if ($Run.Result -eq 'Crashed') {
         return "The unmutated covering suite ended the worker process running it: $where. Something in it calls [Environment]::Exit or overflows the stack, and every mutant it covers would be scored Killed by that rather than by a test.$left"
@@ -843,23 +843,26 @@ function New-PSMutationGreenJob {
     # Every failing test is wanted here, not the first: this is a refusal the reader has to act
     # on, and it is paid once per run rather than once per mutant.
     $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $tests -SandboxRoot $WorkerRoot -RecordAllKillers -Process:$Process
-    return [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $ps; Async = $null }
+    return [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $ps; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
 }
 
 function Wait-PSMutationGreenJob {
-    # Wait for one green-check job: what it said, or 'TimedOut', or 'Crashed' when its worker process
-    # died under it (#256). In one-second slices, because a dead process completes no handle.
-    [OutputType([pscustomobject])]
+    # Wait for all jobs of one round at once, each on its own clock, and fill in the Run of each: what it
+    # said, or 'TimedOut', or 'Crashed' when its worker process died under it. One after another, the
+    # time limits of hanging workers would add up. For a second at most each time, because a dead
+    # process completes no handle.
+    [OutputType([void])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] $Job, [Parameter(Mandatory)] [int]$TimeoutSeconds)
-    $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        Resume-PSMutationWorkerBreakpoint -WorkerId $Job.WorkerId
-        $state = Get-PSMutationJobState -Completed $Job.Async.AsyncWaitHandle.WaitOne([timespan]::FromSeconds(1)) `
-            -Exited (Test-PSMutationWorkerExited -WorkerId $Job.WorkerId) `
-            -ElapsedSeconds $clock.Elapsed.TotalSeconds -TimeoutSeconds $TimeoutSeconds
-        if ($state -eq 'Complete') { return Receive-PSMutationJob -Job $Job }
-        if ($state -ne 'Running') { return Stop-PSMutationJob -Job $Job -Outcome ($state -eq 'Crashed' ? 'Crashed' : 'TimedOut') }
+    param([Parameter(Mandatory)] [object[]]$Job, [Parameter(Mandatory)] [int]$TimeoutSeconds)
+    while ($open = @($Job | Where-Object { $null -eq $_.Run })) {
+        [void][System.Threading.WaitHandle]::WaitAny([System.Threading.WaitHandle[]]@($open.Async.AsyncWaitHandle), [timespan]::FromSeconds(1))
+        foreach ($o in $open) {
+            Resume-PSMutationWorkerBreakpoint -WorkerId $o.WorkerId
+            $state = Get-PSMutationJobState -Completed $o.Async.IsCompleted -Exited (Test-PSMutationWorkerExited -WorkerId $o.WorkerId) `
+                -ElapsedSeconds $o.Clock.Elapsed.TotalSeconds -TimeoutSeconds $TimeoutSeconds
+            if ($state -eq 'Running') { continue }
+            $o.Run = $state -eq 'Complete' ? (Receive-PSMutationJob -Job $o) : (Stop-PSMutationJob -Job $o -Outcome ($state -eq 'Crashed' ? 'Crashed' : 'TimedOut'))
+        }
     }
 }
 
@@ -890,13 +893,16 @@ function Invoke-PSMutationGreenRound {
             New-PSMutationGreenJob -Suite $s -WorkerId $w -WorkerRoot $Root[$w] -SandboxRoot $SandboxRoot -Process:($Root.Count -gt 1)
             $w++
         })
-    foreach ($job in $jobs) { $job.Async = $job.Shell.BeginInvoke() }
+    foreach ($job in $jobs) {
+        $job.Clock.Start()
+        $job.Async = $job.Shell.BeginInvoke()
+    }
+    Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds $TimeoutSeconds
     $faults = foreach ($job in $jobs) {
-        $run = Wait-PSMutationGreenJob -Job $job -TimeoutSeconds $TimeoutSeconds
         # Named as the report names files, relative to the source root: the sandbox is a temp
         # directory the reader has never seen, and which copy a worker ran the worker number says.
         $shown = [string[]]@(foreach ($path in $job.Suite) { ConvertFrom-PSMutationSandboxPath -Path $path -SandboxRoot $SandboxRoot })
-        Get-PSMutationWorkerGreenFault -Run $run -Suite $shown -WorkerId $job.WorkerId -TimeoutSeconds $TimeoutSeconds -Again:$Again
+        Get-PSMutationWorkerGreenFault -Run $job.Run -Suite $shown -WorkerId $job.WorkerId -TimeoutSeconds $TimeoutSeconds -Again:$Again
     }
     # A passing job yields $null, which a foreach statement still collects -- so the first
     # FAULT is asked for, not the first element.

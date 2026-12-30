@@ -1384,6 +1384,7 @@ function Get-PSMutationRunDeadlineBudget {
     param(
         $Cfg,
         [Parameter(Mandatory)] [int]$CandidateCount,
+        # The longest any mutant of this run may take.
         [Parameter(Mandatory)] [int]$TimeoutSeconds,
         [Parameter(Mandatory)] [double]$BaselineSeconds,
         # Mandatory for the reason it is on Get-PSMutationTimeout: this bound and that budget are
@@ -1398,8 +1399,9 @@ function Get-PSMutationRunDeadlineBudget {
     # measured in hours.
     #
     # Derived rather than configured by default, because the true upper bound is already implied
-    # by numbers the run has: no correct run can exceed its baseline plus one per-mutant budget
-    # for every mutant. Anything past that is not slow, it is stuck.
+    # by numbers the run has: its baseline plus one per-mutant budget for every mutant. What only the
+    # run itself can know -- its checks with unmutated tests, more runs of a mutant, new workers -- the
+    # loop adds as it happens. Anything past that is not slow, it is stuck.
     #
     # The x2 is for per-mutant overhead outside the bounded child -- reading and splicing the
     # file, restoring it, the progress line -- and for the baseline being measured once on a warm

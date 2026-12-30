@@ -1181,8 +1181,8 @@ Describe 'the published report schema' {
         # -- tools/Test-PSMutantOrderIndependence.ps1 reverses it -- so a block that depends on
         # another having run first is green one way and red the other.
         #
-        # Deterministic rather than lucky: the covering suite sleeps 1500ms and the budget is 1s,
-        # so the check after the FIRST mutant always fires and the report always records one.
+        # Deterministic rather than lucky: the covering suite sleeps 1500ms and the budget is 1s, and
+        # the mutants of the first file are recorded when those of the second are still to do.
         $script:pProj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-partial-e2e-$([System.Guid]::NewGuid().ToString('N'))"
         New-Item -ItemType Directory -Path (Join-Path $script:pProj 'src') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $script:pProj 'tests') -Force | Out-Null
@@ -1195,9 +1195,14 @@ Describe 'Get-Sign' {
     It 'is 2 otherwise' { Get-Sign (-5) | Should -Be 2 }
 }
 '@ | Set-Content (Join-Path $script:pProj 'tests/p.Tests.ps1') -Encoding utf8
+        'function Get-Next { param($n) return $n + 1 }' | Set-Content (Join-Path $script:pProj 'src/q.ps1') -Encoding utf8
+        @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'q.ps1') }
+Describe 'Get-Next' { It 'adds one' { Get-Next 5 | Should -Be 6 } }
+'@ | Set-Content (Join-Path $script:pProj 'tests/q.Tests.ps1') -Encoding utf8
         [ordered]@{
-            mutate            = @('src/p.ps1')
-            tests             = @{ 'src/p.ps1' = @('tests/p.Tests.ps1') }
+            mutate            = @('src/p.ps1', 'src/q.ps1')
+            tests             = @{ 'src/p.ps1' = @('tests/p.Tests.ps1'); 'src/q.ps1' = @('tests/q.Tests.ps1') }
             operators         = @('BinaryOperator', 'NumberLiteral', 'ConditionalBoundary')
             runTimeoutSeconds = 1
             reportPath        = 'reports/partial.json'
@@ -1970,7 +1975,8 @@ Describe 'a resumed run answers exactly what an uninterrupted one does' {
     # The promise -ResumeFrom makes. Its own fixture, because this suite is run in both
     # directions and a block that depends on another having run first is green one way and red
     # the other -- and because the interruption has to be deterministic: the covering suite
-    # sleeps 900ms and the budget is 1s, so the run always stops partway rather than sometimes.
+    # sleeps 900ms and the budget is 1s, and the mutants of the first file are recorded when those of
+    # the second are still to do, so the run always stops partway rather than sometimes.
     BeforeAll {
         $script:rProj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-resume-e2e-$([System.Guid]::NewGuid().ToString('N'))"
         New-Item -ItemType Directory -Path (Join-Path $script:rProj 'src') -Force | Out-Null
@@ -1991,12 +1997,17 @@ Describe 'Get-Band' {
     It 'is low otherwise' { Get-Band 1 | Should -Be 'low' }
 }
 '@ | Set-Content (Join-Path $script:rProj 'tests/band.Tests.ps1') -Encoding utf8
+        'function Get-Next { param($n) return $n + 1 }' | Set-Content (Join-Path $script:rProj 'src/next.ps1') -Encoding utf8
+        @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src' 'next.ps1') }
+Describe 'Get-Next' { It 'adds one' { Get-Next 5 | Should -Be 6 } }
+'@ | Set-Content (Join-Path $script:rProj 'tests/next.Tests.ps1') -Encoding utf8
 
         function script:WriteResumeConfig {
             param([string]$Name, $RunTimeout)
             $cfg = [ordered]@{
-                mutate     = @('src/band.ps1')
-                tests      = @{ 'src/band.ps1' = @('tests/band.Tests.ps1') }
+                mutate     = @('src/band.ps1', 'src/next.ps1')
+                tests      = @{ 'src/band.ps1' = @('tests/band.Tests.ps1'); 'src/next.ps1' = @('tests/next.Tests.ps1') }
                 operators  = @('BinaryOperator', 'NumberLiteral', 'ConditionalBoundary')
                 reportPath = "reports/$Name.json"
             }

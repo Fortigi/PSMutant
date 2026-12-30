@@ -1350,7 +1350,7 @@ Describe 'Get-PSMutationWorkerSandboxCount' {
 }
 
 Describe 'Get-PSMutationRunDeadlineBudget' {
-    It 'derives a bound no correct run can exceed' {
+    It 'derives the bound that can be known before the run' {
         # Baseline plus three times one per-mutant budget for every mutant: one is for a second run
         # after a timeout. The x2 of the first run covers per-mutant
         # work outside the bounded child -- reading and splicing the file, restoring it -- and a

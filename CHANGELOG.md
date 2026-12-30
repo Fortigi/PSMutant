@@ -1,11 +1,12 @@
-## [0.11.1] - 2026-12-29
+## [0.11.1] - 2026-12-30
 
 ### For consumers
 
 **What a failed test leaves behind no longer makes later mutants count as killed.** A test that fails skips its
 own clean-up. A global function, a static property or a file in the temp folder that it left then failed
 the tests of every later mutant, and the score came out too good. PSMutant now also runs your tests
-without a mutant during the run, and a kill counts only when those pass. A score can go down where a wrong
+without a mutant during the run, and a kill counts only when those pass. The console therefore lists killed
+mutants in batches. A score can go down where a wrong
 kill disappears, and a run takes longer: about 5 to 10 percent for a project with fast tests, and up to about 25
 percent when tests are slow and each test file covers only a few mutants. Reports
 from before this version can still hold such kills, so run the full set once instead of resuming or
@@ -14,6 +15,16 @@ merging one.
 **A run stops when a test leaves something that stays, such as a file at a fixed path in the temp folder.** The
 message names the test that fails on it. Until now every later mutant counted as killed. Clean up in
 `AfterEach` or `AfterAll`, which also run after a failure.
+
+**A run with tests that hang before the first mutant stops sooner with several workers.** PSMutant waited for one
+worker after another, so their time limits added up, and a worker that ended was noticed late. A worker that was
+not the first also got extra time that way. When your tests need almost their whole limit, a run can now stop with
+"did not finish within the per-mutant timeout". Raise `timeoutFloorSeconds` or `timeoutFactor` then.
+
+**A small project on a slow machine is no longer stopped as if it hangs.** The limit for a whole run did not count
+the time for new workers after a mutant ran out of time, and with a low `timeoutFloorSeconds` that could be
+enough to pass it, even when every mutant had its verdict. The limit now grows with that work. One that you set yourself
+with `runTimeoutSeconds` stays as it is, but no longer stops a run in which every mutant has its verdict.
 
 **A run no longer deletes the files of another run after the system clock was set back.** Every run first cleans up
 what runs that were killed left behind. When the clock had been set back by more than two seconds, or summer
@@ -66,6 +77,7 @@ had this.
 **`-ChangedFile` no longer misses a file behind a link with `..` in its target.** On Linux and macOS that happened
 when the target went through another link first, such as `hop/../deep`. On Windows it happened for such a
 link in a folder that is reached through a junction. The run then said that there was nothing to mutate, and passed.
+When PSMutant cannot tell where a link leads, the run now stops and says so.
 
 **On Windows, a changed file behind a junction that names its volume by an id is no longer passed over.** Such a
 target starts with `\\?\Volume{`, and a drive mounted in a folder always has one. When the path and the changed
