@@ -535,7 +535,9 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **One check for at most 25 mutants.** A check costs a whole run of the tests, where a killed mutant stops at
     the first failure. PSComplexity, 443 mutants with 3 workers: 68 s without checks, 73 s with, the same
     verdicts. The worst case is slow tests with few mutants each, because a worker also checks before it goes
-    on to other tests: 12 test files of 4 seconds with 2 mutants each took 134 s instead of 115 s. Single runs.
+    on to other tests: 12 test files of 4 seconds with 2 mutants each took 134 s instead of 115 s. Single runs on Linux. On
+    Windows with all 796 mutants of PSComplexity: 178 and 173 s against 155 and 159 s, and 156
+    against 124 s for the 12 slow files.
   - **A survivor is recorded at once**, unless a kill already waits: whatever was left, it failed no test.
   - **When the check fails, the mutants that waited run one by one**, each right after a check that passed. Which
     of them left something is not known, and the ones before it could be told apart only by running them
@@ -547,14 +549,20 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **A worker that is lost takes no verdicts with it.** The mutants that waited in it go back in the list. The one
     that ended it gets a run of its own, or it would end the next worker with the same others waiting.
   - **A worker is not renewed while mutants wait in it**, because its check has to run in the same process.
+  - **Its process can still end while it is idle**, and a new one then starts without a word. A check in the new
+    one passes whatever was left in the old one. In a trial a leftover ended its process later, while the worker
+    waited for another mutant that ran alone, and 5 or 6 of 9 survivors counted as killed. So a worker whose
+    process ended is replaced like any lost one. The process can also end just after that look, so the shell of
+    each run is compared with the one in which the waiting mutants ran.
   - **Letting a worker stay with its own tests was tried and dropped.** It saves checks between test files, but
     only 4 of the 134 seconds above. And it runs different test files side by side all the time: in a project
     where two of them share a file in the temp folder, 3 or 4 of 4 survivors counted as killed in each of
     4 runs, against 0 or 1 in the ordinary order.
   - **What it cannot see** is something that is gone again when the check runs. Tests of two workers that share a
-    fixed path outside the sandbox can fail each other for a moment. And a mutant that fails on what the one
+    fixed path outside the sandbox can fail each other for a moment. On Windows, with 2 workers and a file in
+    the temp folder that the next test removes, 1 or 2 of 4 survivors counted as killed in every run. And a mutant that fails on what the one
     before it left can also remove it, mostly with `recordAllKillers`, where the tests after the first failure run
-    too.
+    too. A leftover that makes tests pass or skip gives a wrong survivor. That makes the score too low, never too high.
 
 - **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
   `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`

@@ -302,6 +302,34 @@ Describe 'a worker that is gone before its check' {
         Again $s | Should-Be '1@0'
     }
 
+    It 'starts its mutants over when the next run is in another shell than theirs' {
+        # Else the check of a clean new process approves what they did in the old one.
+        $s = NewSchedule 'aaaaa'
+        $old, $new = [object]::new(), [object]::new()
+        foreach ($n in 1, 2) { Register-PSMutationShell -Schedule $s -WorkerId 0 -Shell $old; Run $s }
+        # The same shell, and a mutant that is decided without one.
+        Register-PSMutationShell -Schedule $s -WorkerId 0 -Shell $old
+        Register-PSMutationShell -Schedule $s -WorkerId 0 -Shell $null
+        $s.Worker[0].Open.Count | Should-Be 2
+        Register-PSMutationShell -Schedule $s -WorkerId 0 -Shell $new
+        $s.Worker[0].Open.Count | Should-Be 0
+        $s.Pending | Should-BeCollection @(0, 2, 3, 4)
+        # The last one runs by itself, so each such loss leaves fewer to run together.
+        Again $s | Should-Be '1@0'
+        $s.Worker[0].New | Should-BeTrue
+        [object]::ReferenceEquals($s.Worker[0].Shell, $new) | Should-BeTrue
+    }
+
+    It 'takes another shell as it is when no mutant waited' {
+        $s = NewSchedule
+        Register-PSMutationShell -Schedule $s -WorkerId 0 -Shell ([object]::new())
+        $s.Worker[0].New | Should-BeFalse
+        # One that waits is enough.
+        Run $s
+        Register-PSMutationShell -Schedule $s -WorkerId 0 -Shell ([object]::new())
+        Again $s | Should-Be '0@0'
+    }
+
     It 'has nothing to give back when no mutant waited' {
         $s = NewSchedule 'aa'
         Undo-PSMutationUnconfirmed -Schedule $s -WorkerId 0 -LastEndedIt

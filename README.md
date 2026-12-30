@@ -737,9 +737,13 @@ When they fail in a new worker too, with nothing beside them, something was left
 in the temp folder. The run then stops and names the failing test. Clean up in `AfterEach` or `AfterAll`,
 which run after a failure too, and not in the last lines of the test.
 
-Two things can still cause a wrong kill. One is what is there for a short time only: with several workers,
-tests that use the same fixed path can fail each other's mutants. The other is something left by one
-mutant that the next one cleans up while it fails on it, which happens mostly with `recordAllKillers`.
+**Use a unique file name in the temp folder when you run several workers.** The workers share that folder.
+When tests use the same fixed name there, a file that one worker's test left can fail the tests of another
+worker, and a later test can remove it before the check. Those mutants count as killed, without a message.
+
+Something left by one mutant can also be cleaned up by the next one while it fails on it. That is a wrong
+kill too, and happens mostly with `recordAllKillers`. And something left behind that makes a test pass or
+skip gives a wrong survivor, which makes the score too low and never too high.
 
 ## Operators
 

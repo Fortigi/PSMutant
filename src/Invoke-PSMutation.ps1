@@ -416,7 +416,7 @@ function Invoke-PSMutationRun {
                             -ChangedLines $ctx.ChangedLines -ReportLeaf (Split-Path $ctx.ReportPath -Leaf)))
         }
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Detail' `
-                -Text "  Mutants to evaluate: $($cands.Count)`n")
+                -Text "  Mutants to evaluate: $($cands.Count) (the killed ones are listed in batches, after a check)`n")
 
         # FINALLY, not catch, and the difference is the whole feature. Ctrl-C and a cancelled CI
         # job raise a pipeline STOP, which a catch block never sees -- measured: a catch beside

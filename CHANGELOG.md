@@ -6,7 +6,8 @@
 own clean-up. A global function, a static property or a file in the temp folder that it left then failed
 the tests of every later mutant, and the score came out too good. PSMutant now also runs your tests
 without a mutant during the run, and a kill counts only when those pass. A score can go down where a wrong
-kill disappears, and a run takes a little longer: 73 instead of 68 seconds for 443 mutants. Reports
+kill disappears, and a run takes longer: about 5 to 10 percent for a project with fast tests, and up to about 25
+percent when tests are slow and each test file covers only a few mutants. Reports
 from before this version can still hold such kills, so run the full set once instead of resuming or
 merging one.
 

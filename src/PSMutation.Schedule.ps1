@@ -50,6 +50,8 @@ function New-PSMutationSchedule {
                     Last = -1
                     # The suite whose check passed here with no mutant after it, or $null.
                     Green = $null
+                    # The shell of its last run, which tells one process or runspace from the next.
+                    Shell = $null
                     # Replaced, and no mutant ran in it since.
                     New = $false
                     # The mutant whose tests failed here unmutated while it was new, or -1. They run once
@@ -223,6 +225,24 @@ function Undo-PSMutationUnconfirmed {
     foreach ($o in $open) { $Schedule.Pending.Add($o.Index) }
     $Schedule.Pending.Sort()
     $open.Clear()
+}
+
+function Register-PSMutationShell {
+    # Note the shell in which this worker starts a run. When it is another one than the waiting mutants ran
+    # in, the process ended at the last moment and a new one took its place. A check there passes
+    # whatever they left behind, so they start over.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] [int]$WorkerId,
+        # $null for a mutant that is decided without a run.
+        [AllowNull()] $Shell)
+    if ($null -eq $Shell) { return }
+    $me = $Schedule.Worker[$WorkerId]
+    if ($me.Open.Count -gt 0 -and -not [object]::ReferenceEquals($me.Shell, $Shell)) {
+        Undo-PSMutationUnconfirmed -Schedule $Schedule -WorkerId $WorkerId -LastEndedIt
+        Register-PSMutationReplaced -Schedule $Schedule -WorkerId $WorkerId
+    }
+    $me.Shell = $Shell
 }
 
 function New-PSMutationAgain {

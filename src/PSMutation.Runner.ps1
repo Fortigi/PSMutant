@@ -599,11 +599,13 @@ function Reset-PSMutationWorker {
 
 function Initialize-PSMutationWorker {
     # Make one worker ready for its next run, which starts from the same files whatever the one before
-    # it left behind. False when that took a new process and a new copy of the sandbox.
+    # it left behind. False when that took a new process and a new copy of the sandbox. A process can also
+    # end while its worker is idle, and what the mutants before left in it is gone then.
     [OutputType([bool])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Context, [Parameter(Mandatory)] [int]$WorkerId)
-    if (-not $Context.Worn.Remove($WorkerId) -and (Restore-PSMutationSandbox -SandboxRoot $Context.Roots[$WorkerId] -Spare $Context.Spare)) { return $true }
+    $replace = $Context.Worn.Remove($WorkerId) -or (Test-PSMutationWorkerExited -WorkerId $WorkerId)
+    if (-not $replace -and (Restore-PSMutationSandbox -SandboxRoot $Context.Roots[$WorkerId] -Spare $Context.Spare)) { return $true }
     Reset-PSMutationWorker -Context $Context -WorkerId $WorkerId
     return $false
 }
@@ -740,9 +742,11 @@ function Start-PSMutationStep {
     $start = @{ Context = $Context; Index = $step.Index; WorkerId = $WorkerId; Keep = $Schedule.Worker[$WorkerId].Open.Count -gt 0 }
     if ($step.Kind -eq 'Check') {
         $Schedule.InFlight[$WorkerId] = Start-PSMutationCheckJob @start
+        Register-PSMutationShell -Schedule $Schedule -WorkerId $WorkerId -Shell $Schedule.InFlight[$WorkerId].Shell
         return
     }
     $job = Start-PSMutationWorkerJob @start
+    Register-PSMutationShell -Schedule $Schedule -WorkerId $WorkerId -Shell $job.Shell
     $job | Add-Member -NotePropertyName Proven -NotePropertyValue (Register-PSMutationStart -Schedule $Schedule -WorkerId $WorkerId -Index $step.Index -Decided:($null -ne $job.PSObject.Properties['Verdict'])) -Force
     $Schedule.InFlight[$WorkerId] = $job
 }
@@ -841,7 +845,8 @@ function Get-PSMutationCheckText {
     return ("The unmutated tests $tests passed before the first mutant and fail now, also in a new worker with nothing beside them.$failed " +
         'So something changed outside the sandbox and the worker process. Most often a test that fails on a mutant skips its own ' +
         'clean-up and leaves a file, for example in the temp folder. Every later mutant would count as killed by that, so the run stops here. ' +
-        'Remove what was left, and clean up in an AfterEach or AfterAll block, which also runs after a failed test.')
+        'Remove what was left, and clean up in an AfterEach or AfterAll block, which also runs after a failed test. ' +
+        'It can also be a test that fails now and then, or that is sometimes too slow.')
 }
 
 function Complete-PSMutationCheck {

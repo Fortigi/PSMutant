@@ -447,7 +447,7 @@ Describe 'the check of the unmutated tests' {
             $Lines.Text -eq '  The unmutated tests tests/t.Tests.ps1 also fail in a new worker, so they run once more with nothing beside them. Failed: T.a.'
         }
         { Complete-PSMutationCheck -Schedule $s -Context $context -Job (CheckJob) -State 'Complete' } |
-            Should-Throw -ExceptionMessage 'The unmutated tests tests/t.Tests.ps1 passed before the first mutant and fail now, also in a new worker with nothing beside them. Failed: T.a. So something changed outside*AfterEach or AfterAll block, which also runs after a failed test.'
+            Should-Throw -ExceptionMessage 'The unmutated tests tests/t.Tests.ps1 passed before the first mutant and fail now, also in a new worker with nothing beside them. Failed: T.a. So something changed outside*AfterEach or AfterAll block, which also runs after a failed test. It can also be a test that fails now and then, or that is sometimes too slow.'
     }
 
     It 'names <Why>, and only what there is to name' -ForEach @(
@@ -528,6 +528,36 @@ Describe 'what a worker starts' {
         Should-Invoke Start-PSMutationCheckJob -Exactly 1 -ParameterFilter { $Index -eq 1 -and -not $Keep }
         $s.Pending[0] | Should-Be 0
         $s.Worker[0].New | Should-BeTrue
+    }
+
+    It 'is decided again when its process ended while it was idle, and never checked in the next one' {
+        Mock Restore-PSMutationSandbox { $true }
+        Mock Test-PSMutationWorkerExited { $WorkerId -eq 0 }
+        $s = NewSchedule -InFlight @($null)
+        Killed $s
+        Killed $s
+        $s.Pending.Clear()
+        Start-PSMutationDispatch -Schedule $s -Context $script:stContext
+        Should-Invoke Reset-PSMutationWorker -Exactly 1
+        $s.Pending | Should-BeCollection @(0)
+        @($s.Again.Index) | Should-BeCollection @(1)
+        $s.Worker[0].Open.Count | Should-Be 0
+    }
+
+    It 'gives the <Kind> no waiting mutants when its shell is a new one after all' -ForEach @(@{ Kind = 'check' }, @{ Kind = 'mutant' }) {
+        # The process ends between the look at it and the start of the run.
+        Mock Restore-PSMutationSandbox { $true }
+        $shell = [object]::new()
+        Mock Start-PSMutationCheckJob { $j = StubJob -Source $null -Index $Index -WorkerId $WorkerId; $j.Shell = $shell; $j | Add-Member IsCheck $true -PassThru }
+        Mock Start-PSMutationWorkerJob { $j = StubJob -Source $null -Index $Index -WorkerId $WorkerId; $j.Shell = $shell; $j }
+        $s = NewSchedule -InFlight @($null)
+        $s.Worker[0].Shell = [object]::new()
+        Killed $s
+        if ($Kind -eq 'check') { $s.Pending.Clear() }
+        Start-PSMutationDispatch -Schedule $s -Context $script:stContext
+        [bool]$s.InFlight[0].PSObject.Properties['IsCheck'] | Should-Be ($Kind -eq 'check')
+        $s.Worker[0].Open.Count | Should-Be 0
+        @($s.Again.Index) | Should-BeCollection @(0)
     }
 
     It 'is nothing for a worker with nothing to do, which is not made ready either' {
@@ -1760,10 +1790,14 @@ Describe 'a kill that names no failed test' {
 
     It 'is decided by the third run after a crash and then a timeout, each in a worker of its own' {
         [System.IO.File]::WriteAllText($script:stubFile, 'x')
-        Mock Reset-PSMutationWorker { }; Mock Copy-PSMutationSpareSandbox { $From }; Mock Restore-PSMutationSandbox { $true }; StubCheck
+        $script:dead = $false
+        Mock Reset-PSMutationWorker { $script:dead = $false }; Mock Copy-PSMutationSpareSandbox { $From }; Mock Restore-PSMutationSandbox { $true }; StubCheck
         $script:run = 0
-        Mock Start-PSMutantEvaluation { $script:run++; StubJob -Source $Source -Index $Index -WorkerId $WorkerId -Completed ($script:run -gt 2) -Seconds ($script:run -eq 2 ? 99 : 0) }
-        Mock Test-PSMutationWorkerExited { $script:run -eq 1 }
+        Mock Start-PSMutantEvaluation {
+            $script:dead = ++$script:run -eq 1
+            StubJob -Source $Source -Index $Index -WorkerId $WorkerId -Completed ($script:run -gt 2) -Seconds ($script:run -eq 2 ? 99 : 0)
+        }
+        Mock Test-PSMutationWorkerExited { $script:dead }
         Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = ($Expired ? 'TimedOut' : $Crashed ? 'Killed' : 'Survived'); Killers = @() } }
         $r = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -TestsByFile @{} `
             -AllTests @((Join-Path $script:box 't.ps1')) -Candidates @((AgainCand 1), (AgainCand 2)) -TimeoutSeconds 5 -Quiet -SandboxRoot $script:box
