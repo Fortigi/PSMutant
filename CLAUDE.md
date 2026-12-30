@@ -263,8 +263,9 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
 
 - Every gate is a committed script in `tools/`. Its pass or fail decision is a pure, tested function in
   `tools/GateDecisions.ps1` or `tools/shared/`, nowhere else. The scripts around them are not mutated.
-- `tools/shared/` is the same, byte for byte, in PSComplexity. Change a file there in both. Its names
-  start with `Gate`, and it calls nothing outside the folder.
+- `tools/shared/`, `src/shared/` and `tests/<name>.Tests.ps1` of each file in `src/shared/` are the same, byte
+  for byte, in PSComplexity. Change one there too. Names start with `Gate` in `tools/shared/` and with `Shared`
+  in `src/shared/`; both folders call nothing outside themselves.
 - Versions and lint paths come from `.github/pins.env`, never inline. Action SHAs are pinned per
   workflow. Install a pinned module only if missing, assert it is there, and
   import it with `-RequiredVersion`.
@@ -320,6 +321,7 @@ More: [writing tests](docs/decisions/writing-tests.md).
 | File in `src/` | Holds |
 |---|---|
 | `Invoke-PSMutation` | the public command; wiring only |
+| `shared/Link`, `shared/Document` | where a path leads; writing a document, and a name as SARIF's URI. The same in PSComplexity |
 | `PSMutation.Operators` | syntax tree to candidates. Pure |
 | `PSMutation.Config`, `.Glob`, `.Inline` | config, path patterns, equivalents written in the code |
 | `PSMutation.Sandbox` | create, map, sweep |

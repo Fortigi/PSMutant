@@ -10,6 +10,7 @@ BeforeAll {
     $script:tag = [System.Guid]::NewGuid().ToString('N')
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     . (Join-Path $src 'PSMutation.Output.ps1')
+    . (Join-Path $src 'shared/Document.ps1')
     . (Join-Path $src 'PSMutation.Report.ps1')
 
     $script:mixed = @(
@@ -694,17 +695,6 @@ Describe 'a report that cannot be written must fail the run' {
                 Should-Throw
         }
         finally { Remove-Item -LiteralPath $blocker -Force }
-    }
-
-    It 'writes to the current location, for <Name>' -ForEach @(
-        @{ Name = 'a file name without a folder'; Path = 'alone.json' }
-        @{ Name = 'a folder that is not there yet'; Path = 'new/below.json' }
-    ) {
-        # .NET resolves a relative path against the folder the process started in.
-        Push-Location -LiteralPath $TestDrive
-        try { Save-PSMutationReportDocument -Document ([pscustomobject]@{ a = 1 }) -ReportPath $Path }
-        finally { Pop-Location }
-        (Get-Content -LiteralPath (Join-Path $TestDrive $Path) -Raw | ConvertFrom-Json).a | Should-Be 1
     }
 
     It 'writes a report whose path contains a bracket' {

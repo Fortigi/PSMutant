@@ -6,6 +6,7 @@
 
 BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
+    . (Join-Path $src 'shared/Link.ps1')
     . (Join-Path $src 'PSMutation.Config.ps1')
     . (Join-Path $src 'PSMutation.Glob.ps1')
 

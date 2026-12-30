@@ -51,7 +51,7 @@ $cfg.Output.Verbosity = 'None'
 $cfg.Should.DisableV5 = $true
 $cfg.CodeCoverage.Enabled = $true
 $cfg.CodeCoverage.UseBreakpoints = $true
-$cfg.CodeCoverage.Path = (Get-ChildItem (Join-Path $root 'src') -Filter *.ps1).FullName
+$cfg.CodeCoverage.Path = (Get-ChildItem (Join-Path $root 'src') -Filter *.ps1 -Recurse).FullName
 # Steer the XML out of the working tree -- Pester's default would drop a coverage.xml there on
 # every local run -- and then DELETE IT, which the previous version did not.
 #

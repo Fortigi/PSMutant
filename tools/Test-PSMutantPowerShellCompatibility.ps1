@@ -220,29 +220,6 @@ function Install-PSMutantRuntime {
     return $exe
 }
 
-function Copy-PSMutantPesterForOlderHost {
-    <#
-    .SYNOPSIS
-        A copy of an installed Pester that PowerShell 7.0 to 7.3 can load. Returns its manifest's path.
-    #>
-    [OutputType([string])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [string]$ModuleBase,
-        [Parameter(Mandatory)] [string]$Destination
-    )
-    Copy-Item -LiteralPath $ModuleBase -Destination $Destination -Recurse
-    $build = @{}
-    foreach ($name in 'net8.0', 'net462') {
-        $build[$name] = Join-Path $Destination "bin/$name/Pester.dll"
-        if (-not (Test-Path -LiteralPath $build[$name])) {
-            throw "Pester at $ModuleBase has no $name build, so the tests cannot run on PowerShell 7.0 to 7.3 in this way. Look at which builds that version ships."
-        }
-    }
-    Copy-Item -LiteralPath $build['net462'] -Destination $build['net8.0'] -Force
-    return (Join-Path $Destination 'Pester.psd1')
-}
-
 if ($Child -and $SuitePester) {
     # Test files of this project on one host. Exit 2 says that Pester did not work, exit 1 that a test failed.
     Write-Output "STARTED $($PSVersionTable.PSVersion)"
@@ -404,7 +381,7 @@ try {
     }
     if ($exeOf.Count -gt 0) {
         # Older than 7.4 is .NET 7 or lower, where the installed Pester does not load.
-        $olderPester = Copy-PSMutantPesterForOlderHost -ModuleBase $installed.ModuleBase -Destination (Join-Path $root 'pester')
+        $olderPester = Copy-GatePesterForOlderHost -ModuleBase $installed.ModuleBase -Destination (Join-Path $root 'pester')
         $suitePester = Join-Path $installed.ModuleBase 'Pester.psd1'
         # The largest first, so that no long one is left for the end.
         $files = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*.Tests.ps1' -File | Sort-Object Length -Descending)

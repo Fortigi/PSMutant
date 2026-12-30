@@ -44,6 +44,8 @@
 
 - -ChangedFile no longer misses a file that mutate reaches through a link to another drive for the same project.
 - The line about changed files that are not on disk is shown with -Quiet too.
+- In the SARIF log, a file with a space, a # or a % in its name is found again.
+- A report that PowerShell would cut off is refused.
 - A file named twice in mutate, once through a folder link, is refused.
 - On Linux, a pattern no longer leaves out a file whose path differs from another only in capitals.
 - A link to a whole drive in sandboxSubtrees is refused.

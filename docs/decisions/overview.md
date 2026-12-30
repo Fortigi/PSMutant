@@ -26,16 +26,19 @@ them have already turned out to describe something other than what was really go
 ## Layout
 
 ```
+src/shared/Link.ps1            where a path leads: every link in it followed as the system does it.
+src/shared/Document.ps1        writing a document, and a file name as SARIF's URI. Both files are the
+                               same, byte for byte, in PSComplexity.
 src/PSMutation.Operators.ps1   AST walk -> mutation candidates; the operator set. Pure.
 src/PSMutation.Sandbox.ps1     temp sandbox: create, path-map, sweep. Side-effects.
 src/PSMutation.Pester.ps1      the boundary with Pester: which one, its path, the child's contract.
 src/PSMutation.Config.ps1      config resolution: subtrees, timeout, the sandbox plan. Pure.
 src/PSMutation.Output.ps1      the console seam: what a line is, and the ONE Write-Host.
 src/PSMutation.Report.ps1      scoring, thresholds, equivalents, the report document, the
-                               summary lines, run result. Pure except for writing the JSON.
+                               summary lines, run result. Pure except for having the JSON written.
 src/PSMutation.Sarif.ps1       the SARIF log: survivors as code-scanning results, one rule per
                                operator, fingerprinted by the equivalence key. Pure except for
-                               writing the file.
+                               having the file written.
 src/PSMutation.Recheck.ps1     -RecheckFrom, whole: compatibility, selection, the run.
 src/PSMutation.Coverage.ps1    covered lines, the candidates on them, the covering suite of a file.
 src/PSMutation.Verdict.ps1     what an outcome says about a mutant, and its row in the report. Pure.

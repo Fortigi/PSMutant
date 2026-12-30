@@ -165,8 +165,8 @@ function Get-PSMutationLinkedTwin {
         [Parameter(Mandatory)] [string]$Root
     )
     $known = [System.Collections.Generic.Dictionary[string, object]]::new()
-    $realRoot = Get-PSMutationRealPath -Path $Root -Known $known
-    $real = [string[]]@(foreach ($f in $File) { Get-PSMutationRealPath -Path ([System.IO.Path]::GetFullPath($f, $realRoot)) -Known $known })
+    $realRoot = Get-SharedRealPath -Path $Root -Known $known
+    $real = [string[]]@(foreach ($f in $File) { Get-SharedRealPath -Path ([System.IO.Path]::GetFullPath($f, $realRoot)) -Known $known })
     $one = Get-PSMutationOneDrivePath -Real $real
     $all = @(for ($i = 0; $i -lt $File.Count; $i++) {
             $linked = $real[$i] -ne [System.IO.Path]::GetFullPath($File[$i], $realRoot)

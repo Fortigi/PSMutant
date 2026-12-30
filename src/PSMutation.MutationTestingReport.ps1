@@ -13,8 +13,8 @@
 # column, start and end, with the replacement text. The candidates carry the offsets and the
 # replacement; the files carry the text the offsets index into.
 #
-# Pure except for Save-PSMutationMutationTestingDocument, which is the one function that touches a
-# file, and Get-PSMutationMutationTestingFile, which reads the mutated sources.
+# Pure except for Export-PSMutationMutationTestingReport, which has the document written, and
+# Get-PSMutationMutationTestingFile, which reads the mutated sources.
 
 function Get-PSMutationLineStart {
     # The offset each line of a text starts at, line 1 first. A line starts after every `n, so a
@@ -180,20 +180,6 @@ function Get-PSMutationMutationTestingDocument {
     }
 }
 
-function Save-PSMutationMutationTestingDocument {
-    # Write the document, failing the run when it cannot be written: the SARIF writer's guards, for
-    # its reasons. -Depth 6, measured: a position's line and column sit under root, files, file,
-    # mutants, mutant, location and start, and at -Depth 5 ConvertTo-Json drops them SILENTLY,
-    # writing the start as a type name. The suite reads a column back, so 5 cannot pass it.
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [object]$Document,
-        [Parameter(Mandatory)] [string]$Path
-    )
-    [System.IO.Directory]::CreateDirectory((Split-Path -Parent $Path)) | Out-Null
-    $Document | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Path -ErrorAction Stop
-}
-
 function Export-PSMutationMutationTestingReport {
     # Write the report when the config asked for one, and return the line that says so. An empty
     # -Path is the config saying "none", and returns no line -- the decision lives here, as the
@@ -213,7 +199,7 @@ function Export-PSMutationMutationTestingReport {
     if ([string]::IsNullOrEmpty($Path)) { return }
     $doc = Get-PSMutationMutationTestingDocument -Results $Results -Candidates $Candidates -SandboxRoot $SandboxRoot `
         -Equivalents $Equivalents -High $High -Low $Low -ModuleVersion $ModuleVersion
-    Save-PSMutationMutationTestingDocument -Document $doc -Path $Path
+    Save-SharedDocument -Document $doc -Path $Path
     $count = 0
     foreach ($f in $doc.files.Values) { $count += $f.mutants.Count }
     return New-PSMutationLine -Role 'Muted' -Text ("  Mutation testing report: {0} ({1} mutant(s))" -f $Path, $count)

@@ -5,7 +5,7 @@
 # narrower question a reviewer has on a pull request -- where is a fault my tests would not
 # notice -- in the shape GitHub code scanning and Azure DevOps Advanced Security render as alerts.
 #
-# Pure except for Save-PSMutationSarifDocument, which is the one function that touches a file.
+# Pure except for Export-PSMutationSarif, which has the document written.
 
 # What each operator does, in the words a reviewer reading an alert needs. One entry per operator
 # the module knows, and tests/Sarif.Tests.ps1 closes the list against Get-PSMutationKnownOperator
@@ -144,7 +144,7 @@ function Get-PSMutationSarifResult {
                         # Repo-relative with forward slashes already -- the row's File is the path
                         # the report publishes, and it is what a code-scanning service matches
                         # against the checkout.
-                        artifactLocation = [ordered]@{ uri = [string]$r.File }
+                        artifactLocation = [ordered]@{ uri = Get-SharedSarifUri -File $r.File }
                         region           = [ordered]@{ startLine = [int]$r.Line }
                     }
                 }
@@ -211,31 +211,6 @@ function Get-PSMutationSarifDocument {
     }
 }
 
-function Save-PSMutationSarifDocument {
-    <#
-    .SYNOPSIS
-        Write a SARIF document to disk, failing the run when it cannot be written.
-    .DESCRIPTION
-        The same two guards the report writer has, for the same reasons: .NET creates the
-        directory because New-Item reads a bracket as a wildcard, and -LiteralPath with
-        -ErrorAction Stop so an unwritable path stops the run instead of printing a path nothing
-        was written to.
-
-        -Depth 10, where the report needs 6. A SARIF result nests nine levels down -- root, runs,
-        run, results, result, locations, location, physicalLocation, artifactLocation -- and
-        ConvertTo-Json truncates past its depth SILENTLY, writing the .NET type name where a value
-        belongs. The sibling module shipped exactly that once: every location read
-        `System.Collections.Specialized.OrderedDictionary`.
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [object]$Document,
-        [Parameter(Mandatory)] [string]$Path
-    )
-    [System.IO.Directory]::CreateDirectory((Split-Path -Parent $Path)) | Out-Null
-    $Document | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Path -ErrorAction Stop
-}
-
 function Export-PSMutationSarif {
     <#
     .SYNOPSIS
@@ -261,6 +236,6 @@ function Export-PSMutationSarif {
     if ([string]::IsNullOrEmpty($Path)) { return }
     $doc = Get-PSMutationSarifDocument -Results $Results -Operators $Operators -Equivalents $Equivalents `
         -Summary $Summary -ModuleVersion $ModuleVersion
-    Save-PSMutationSarifDocument -Document $doc -Path $Path
+    Save-SharedDocument -Document $doc -Path $Path
     return New-PSMutationLine -Role 'Muted' -Text ("  SARIF: {0} ({1} finding(s))" -f $Path, @($doc.runs[0].results).Count)
 }

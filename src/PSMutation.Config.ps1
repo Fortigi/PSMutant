@@ -842,7 +842,7 @@ function Get-PSMutationStamp {
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path)
-    if (-not (Test-PSMutationEntryExist -Path $Path)) { return '' }
+    if (-not (Test-SharedEntryExist -Path $Path)) { return '' }
     return "$([System.IO.File]::GetCreationTimeUtc($Path).Ticks) $([System.IO.File]::GetLastWriteTimeUtc($Path).Ticks)"
 }
 
@@ -979,7 +979,7 @@ function Get-PSMutationChangedRoot {
     param([Parameter(Mandatory)] [string]$SourceRoot)
     $known = [System.Collections.Generic.Dictionary[string, object]]::new()
     $base = [System.Collections.Generic.List[string]]::new()
-    foreach ($root in $SourceRoot, (Get-PSMutationRealPath -Path $SourceRoot -Known $known)) {
+    foreach ($root in $SourceRoot, (Get-SharedRealPath -Path $SourceRoot -Known $known)) {
         $base.Add($root)
         $current = $root
         while ($current) {
@@ -988,124 +988,6 @@ function Get-PSMutationChangedRoot {
         }
     }
     return @{ Base = [string[]]@($base | Select-Object -Unique); Known = $known }
-}
-
-function Get-PSMutationLink {
-    # A symbolic link or junction: Target, where it points as the link writes it, and Junction, which of
-    # the two it is. Nothing for anything else.
-    [OutputType([pscustomobject])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [string]$Path)
-    $attributes = [int][System.IO.FileInfo]::new($Path).Attributes
-    # -1 for a path that is not there, which has every flag set. A deleted file is an ordinary entry
-    # in a diff, and asking Get-Item about it would be an error of its own.
-    if ($attributes -eq -1 -or -not ($attributes -band [int][System.IO.FileAttributes]::ReparsePoint)) { return }
-    $item = Get-Item -LiteralPath $Path -Force
-    # Target rather than .NET's ResolveLinkTarget, which PowerShell 7.0 and 7.1 do not have. Empty for
-    # a reparse point that is no link, such as a file kept in the cloud.
-    $target = [string]$item.Target
-    if ($target) { return [pscustomobject]@{ Target = $target; Junction = $item.LinkType -eq 'Junction' } }
-}
-
-function Get-PSMutationRealPath {
-    # A full path, without `..` in it, with every link in it followed.
-    [OutputType([string])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [string]$Path,
-        # Answers already worked out, shared across a list: the files of one directory ask the same
-        # question about it. A Dictionary, because it compares exactly.
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.Dictionary[string, object]]$Known
-    )
-    $real = (Get-PSMutationPlace -Path $Path -Known $Known).Real
-    # A file that is there cannot really be somewhere that is not. Then a link was read wrong here, and
-    # passing over the file would hide it.
-    if (-not (Test-PSMutationEntryExist -Path $real) -and (Test-PSMutationEntryExist -Path $Path)) {
-        throw "Cannot tell where '$Path' really is. A link in it seems to lead to '$real', which is not there. Name the file by its real path."
-    }
-    return $real
-}
-
-function Resolve-PSMutationVolumeTarget {
-    # A link target on Windows as a path. One that names a volume by its id (mountvol shows them) comes from
-    # Get-Item without the \\?\ in front, and so looks like a relative path. It gets its drive letter, because
-    # that is how every other path names the volume; one without a letter keeps the id.
-    # Only a real id counts: a relative target can lead to a folder that is called Volume{old}.
-    [OutputType([string])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [string]$Target)
-    if ($Target -notmatch '^(?:\\\\\?\\)?(Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}\\)(.*)$') { return $Target }
-    $volume, $rest = ('\\?\' + $Matches[1]), $Matches[2]
-    $letter = Get-PSMutationVolumeLetter -Volume $volume
-    return ($letter ? "$letter\" : $volume) + $rest
-}
-
-function Get-PSMutationVolumeLetter {
-    # The drive letter (C:) of a volume id, or nothing for a volume without one.
-    [OutputType([string])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [string]$Volume)
-    try { $all = Get-CimInstance -ClassName Win32_Volume -Property DeviceID, DriveLetter -ErrorAction Stop }
-    catch {
-        throw "Cannot ask Windows which drive letter '$Volume' has. A link names that volume by its id. Name the project and the changed files by their real path, not through the link. Windows says: $($_.Exception.Message)"
-    }
-    foreach ($v in $all) {
-        if ($v.DeviceID -eq $Volume) { return $v.DriveLetter }
-    }
-}
-
-function Get-PSMutationPlace {
-    # Where a full path leads, one directory at a time from the top: Real, with every link followed, and
-    # Named, with symbolic links followed and junctions kept.
-    #
-    # Both, because the systems read `..` in a symbolic link's target differently:
-    #   * Linux and macOS follow the links in front of it first. `hop/../x` is beside what hop points to.
-    #   * Windows takes `..` out of the text first. `hop\..\x` is beside hop itself. And it reads the
-    #     target from the directory by the name it was reached under, in which a junction still stands
-    #     and a symbolic link does not. So one link leads to two places when a junction leads to it too.
-    # Without junctions Named and Real are the same, so only the reading of `..` needs a choice.
-    [OutputType([pscustomobject])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [string]$Path,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.Dictionary[string, object]]$Known,
-        # Windows' reading. A parameter, so both are testable on either system.
-        [bool]$ByText = $IsWindows
-    )
-    if ($Known[$Path]) { return $Known[$Path] }
-    $parent = [System.IO.Path]::GetDirectoryName($Path)
-    # The top: a drive, a share or /.
-    if (-not $parent) { return [pscustomobject]@{ Named = $Path; Real = $Path } }
-    $directory = Get-PSMutationPlace -Path $parent -Known $Known -ByText $ByText
-    $name = [System.IO.Path]::GetFileName($Path)
-    if ($name -in '', '.') { return $directory }
-    if ($name -eq '..') {
-        $above = [System.IO.Path]::GetDirectoryName($directory.Real) ?? $directory.Real
-        return Get-PSMutationPlace -Path $above -Known $Known -ByText $ByText
-    }
-    $place = [pscustomobject]@{
-        Named = [System.IO.Path]::Combine($directory.Named, $name)
-        Real  = [System.IO.Path]::Combine($directory.Real, $name)
-    }
-    # Known before the link is followed, so links that lead round in a circle come back to a name
-    # instead of going round for ever.
-    $Known[$Path] = $place
-    # By Named, because PowerShell 7.0 to 7.2 cannot look in a folder whose volume is named by its id.
-    $link = Get-PSMutationLink -Path $place.Named
-    if (-not $link) { return $place }
-    $target = $ByText ? [System.IO.Path]::GetFullPath((Resolve-PSMutationVolumeTarget -Target $link.Target), $directory.Named) :
-        [System.IO.Path]::Combine($directory.Named, $link.Target)
-    $end = Get-PSMutationPlace -Path $target -Known $Known -ByText $ByText
-    $Known[$Path] = [pscustomobject]@{ Named = $link.Junction ? $place.Named : $end.Named; Real = $end.Real }
-    return $Known[$Path]
-}
-
-function Test-PSMutationEntryExist {
-    # Whether a path leads to a file or a folder.
-    [OutputType([bool])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [string]$Path)
-    return [System.IO.File]::Exists($Path) -or [System.IO.Directory]::Exists($Path)
 }
 
 function Get-PSMutationChangedCandidate {
@@ -1172,7 +1054,7 @@ function ConvertTo-PSMutationChangedKey {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.Dictionary[string, object]]$Known
     )
     $name = Resolve-PSMutationChangedName -Path $Path -Base $Base
-    foreach ($full in Get-PSMutationChangedCandidate -Name $name -Base $Base) { Get-PSMutationRealPath -Path $full -Known $Known }
+    foreach ($full in Get-PSMutationChangedCandidate -Name $name -Base $Base) { Get-SharedRealPath -Path $full -Known $Known }
 }
 
 function Get-PSMutationMutateKey {
@@ -1187,7 +1069,7 @@ function Get-PSMutationMutateKey {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.Dictionary[string, object]]$Known
     )
     $relative = ConvertFrom-PSMutationSandboxPath -Path $File -SandboxRoot $SandboxRoot
-    return Get-PSMutationRealPath -Path ([System.IO.Path]::GetFullPath($relative, $SourceRoot)) -Known $Known
+    return Get-SharedRealPath -Path ([System.IO.Path]::GetFullPath($relative, $SourceRoot)) -Known $Known
 }
 
 function Get-PSMutationMissingNameText {
@@ -1946,9 +1828,9 @@ function Get-PSMutationLinkAboveFault {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Subtree, [Parameter(Mandatory)] [string]$SourceRoot)
     $known = [System.Collections.Generic.Dictionary[string, object]]::new()
-    $root = Get-PSMutationRealPath -Path ([System.IO.Path]::GetFullPath($SourceRoot)) -Known $known
+    $root = Get-SharedRealPath -Path ([System.IO.Path]::GetFullPath($SourceRoot)) -Known $known
     $named = [System.IO.Path]::GetFullPath($Subtree, $root)
-    $real = Get-PSMutationRealPath -Path $named -Known $known
+    $real = Get-SharedRealPath -Path $named -Known $known
     if ($real -eq [System.IO.Path]::TrimEndingDirectorySeparator($named)) { return '' }
     # A drive letter, or the id of a volume without one. The top of a network share is as likely an ordinary folder.
     $wide = $real -match '^(?:[a-z]:|\\\\\?\\Volume\{[^\\]+\})\\?$' -or -not (Test-PSMutationPathOutsideRoot -Path $root -Root $real)
@@ -1959,7 +1841,7 @@ function Get-PSMutationLinkAboveFault {
     }
     # The other way round, the project is on such a drive, and the folders above the drive's own are not in its path.
     if (-not $wide) {
-        $behind = Get-PSMutationRealPath -Path (Get-PSMutationSubstPath -Path $root) -Known $known
+        $behind = Get-SharedRealPath -Path (Get-PSMutationSubstPath -Path $root) -Known $known
         $wide = -not (Test-PSMutationPathOutsideRoot -Path $behind -Root $real)
     }
     if (-not $wide) { return '' }
