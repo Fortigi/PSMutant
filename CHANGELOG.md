@@ -12,6 +12,11 @@ a damaged name or a submodule it is the only sign that nothing was checked.
 
 **A file named twice in `mutate`, once through a folder link, is refused.** It was mutated twice and counted double in
 the score. When a pattern such as `**/*.ps1` finds a file twice that way, it is taken once, and the run says so.
+A key in `tests` that uses the name left out stops the run, with a message that gives the name to use.
+
+**On Linux, a pattern no longer leaves out a file whose path differs from another only in capitals.** With `src/a.ps1`
+and `Src/a.ps1`, a pattern took one and said nothing about the other. In `mutate` the run now stops and names
+both. In a list of tests both are run.
 
 **A link to a whole drive in `sandboxSubtrees` is refused.** Everything behind the link was copied to the temp folder
 without a word. The same goes for a link to the project itself or to a folder above it. Let the link lead to
