@@ -20,18 +20,28 @@
     Percentage the run must reach. Defaults to 100: this is a testing tool, so its own
     numbers are the product (see CLAUDE.md).
 
+.PARAMETER Configuration
+    The Pester run to measure, when it is not the plain one over tests/. Coverage is added to it.
+    Test-PSMutantOrderIndependence.ps1 gives its reversed run here.
+
+.PARAMETER PassThru
+    Return Pester's result, for a caller that judges more than the coverage.
+
 .EXAMPLE
     ./tools/Measure-PSMutantCoverage.ps1
 #>
 [CmdletBinding()]
-param([double]$Minimum = 100)
+param([double]$Minimum = 100, $Configuration, [switch]$PassThru)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path -Path $PSScriptRoot -ChildPath 'GateDecisions.ps1')
 $root = Split-Path -Parent $PSScriptRoot
 
-$cfg = New-PesterConfiguration
-$cfg.Run.Path = Join-Path $root 'tests'
+$cfg = $Configuration
+if (-not $cfg) {
+    $cfg = New-PesterConfiguration
+    $cfg.Run.Path = Join-Path $root 'tests'
+}
 $cfg.Run.PassThru = $true
 $cfg.Output.Verbosity = 'None'
 # The suite is fully on the v6 Should-* commands, so make the classic syntax an error
@@ -93,3 +103,4 @@ if ($unrun) { throw "$unrun Coverage over a suite that did not fully run means n
 
 $why = Get-PSMutantCoverageFailure -Percent $percent -Minimum $Minimum -FailedTestCount $result.FailedCount
 if ($why) { throw $why }
+if ($PassThru) { return $result }

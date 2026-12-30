@@ -1254,7 +1254,7 @@ $script:PSMutantJobStep = @{
         'Complexity gate (PSComplexity)'
         'Pester compatibility guard (runs under the version the suite does not use)'
     )
-    suite      = @('*checkout', '*pins', '*module-cache', '*modules', 'Order independence (the suite, reversed)', 'Coverage gate (100%)')
+    suite      = @('*checkout', '*pins', '*module-cache', '*modules', 'Order independence and coverage (the suite reversed, 100% of src)')
     powershell = @('*checkout', '*plan', '*pins', '*module-cache', '*modules', 'Cache downloaded PowerShell runtimes',
         'PowerShell compatibility (every supported PowerShell, one leg per minor)')
     mutation   = @('*checkout', '*plan', '*pins', '*module-cache', '*modules', "Main's self-mutation report, for reuse",

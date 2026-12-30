@@ -41,7 +41,11 @@
 #   would be an allowlist that grows with the tests it is supposed to be watching. Those three are
 #   not read as ambient input by anything today, which is the difference between untidy and broken.
 [CmdletBinding()]
-param()
+param(
+    # Measure the coverage of src/ in the same run, and fail below 100%. Which lines the tests reach does
+    # not depend on their order, so CI needs no run of its own for it.
+    [switch]$WithCoverage
+)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -68,7 +72,12 @@ $cfg.Output.Verbosity = 'None'
 # Match the gates: the classic `Should -Be` form is an error here too, so the reversed run cannot
 # pass over a suite the ordinary run would reject.
 $cfg.Should.DisableV5 = $true
-$result = Invoke-Pester -Configuration $cfg
+if ($WithCoverage) {
+    # That script throws by itself when a test fails, so this has to stand in the log before it.
+    Write-Output 'The suite in REVERSE file order. A test that fails here and passes alphabetically depends on what ran before it.'
+    $result = & (Join-Path $PSScriptRoot 'Measure-PSMutantCoverage.ps1') -Configuration $cfg -PassThru
+}
+else { $result = Invoke-Pester -Configuration $cfg }
 . (Join-Path $PSScriptRoot 'GateDecisions.ps1')
 # Pester itself is silent here, and these tests pass in the normal order, so the log has to name them.
 Get-PSMutantTestFailureLine -Result $result | ForEach-Object { Write-Output "  FAILED $_" }

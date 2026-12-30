@@ -7,7 +7,7 @@
 BeforeAll {
     $script:repo = Split-Path -Parent $PSScriptRoot
     . (Join-Path $script:repo 'tools/MutationParts.ps1')
-    $script:partNames = @('runner', 'preparation', 'pester', 'report-config-operators', 'other-files')
+    $script:partNames = @('runner-report', 'preparation', 'pester', 'config-operators', 'other-files')
     $script:work = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-parts-$([guid]::NewGuid().ToString('N'))"
 
     function Write-PartProject {
@@ -107,7 +107,7 @@ Describe 'Invoke-PSMutantMutationPart.ps1 beside a whole run' {
         }
         $script:run = @{}
         # Only the parts a broken project says something about; each one costs a process.
-        $wanted = @{ Good = $script:partNames; Ambiguous = @('runner', 'other-files'); Elsewhere = @('runner') }
+        $wanted = @{ Good = $script:partNames; Ambiguous = @('runner-report', 'other-files'); Elsewhere = @('runner-report') }
         $jobs = foreach ($p in $script:project.Keys) {
             foreach ($part in @('whole') + $wanted[$p]) { [pscustomobject]@{ Key = "$p/$part"; Root = $script:project[$p]; Part = $part } }
         }
@@ -171,15 +171,15 @@ Describe 'Invoke-PSMutantMutationPart.ps1 beside a whole run' {
         $script:run['Ambiguous/whole'].ExitCode | Should-Be 1
         $whole = Get-Content -LiteralPath (Join-Path $script:project.Ambiguous 'reports/whole.json') -Raw | ConvertFrom-Json
         ($whole.staleEquivalents -join ',') | Should-MatchString 'matches 2'
-        $script:run['Ambiguous/runner'].ExitCode | Should-Be 1
-        $script:run['Ambiguous/runner'].Text | Should-MatchString 'Get-Twin'
-        $script:run['Ambiguous/runner'].Text | Should-MatchString 'matches 2'
+        $script:run['Ambiguous/runner-report'].ExitCode | Should-Be 1
+        $script:run['Ambiguous/runner-report'].Text | Should-MatchString 'Get-Twin'
+        $script:run['Ambiguous/runner-report'].Text | Should-MatchString 'matches 2'
         $script:run['Ambiguous/other-files'].ExitCode | Should-Be 0 -Because $script:run['Ambiguous/other-files'].Text
     }
 
     It 'refuses a mutant that only the tests of another file run' {
         $script:run['Elsewhere/whole'].ExitCode | Should-Be 1
-        $script:run['Elsewhere/runner'].ExitCode | Should-Be 1
-        $script:run['Elsewhere/runner'].Text | Should-MatchString '2 mutant\(s\) were left out because'
+        $script:run['Elsewhere/runner-report'].ExitCode | Should-Be 1
+        $script:run['Elsewhere/runner-report'].Text | Should-MatchString '2 mutant\(s\) were left out because'
     }
 }

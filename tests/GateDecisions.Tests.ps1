@@ -1313,7 +1313,7 @@ Describe 'Get-PSMutantMissingCheckFault' {
 
     It 'catches a step that is gone from the job <Job>: <Step>' -ForEach @(
         @{ Job = 'gates'; Step = 'Unit tests'; Line = '      - name: Unit tests' }
-        @{ Job = 'suite'; Step = 'Coverage gate (100%)'; Line = '      - name: Coverage gate (100%)' }
+        @{ Job = 'suite'; Step = 'Order independence and coverage (the suite reversed, 100% of src)'; Line = '      - name: Order independence and coverage (the suite reversed, 100% of src)' }
         @{ Job = 'mutation'; Step = 'Keep the self-mutation report'; Line = '      - name: Keep the self-mutation report' }
         @{ Job = 'test'; Step = 'Every job passed'; Line = '      - name: Every job passed' }
     ) {
