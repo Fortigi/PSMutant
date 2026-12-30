@@ -1196,9 +1196,12 @@ Describe 'a worker in a process of its own (#256)' {
             $script:PSMutationWarmShell.ContainsKey(32) | Should-BeFalse
         }
 
-        It 'says how the process of a failed start ended, and what it wrote' {
+        It 'says how the process of a failed start ended, and what it wrote<Name>' -ForEach @(
+            @{ Name = ''; Complete = $true; Wrote = 'wrote' }
+            @{ Name = ' until then, when something still holds its error stream'; Complete = $false; Wrote = 'wrote so far' }
+        ) {
             # The one lead on a worker that dies at every start: its files are removed with it.
-            $dir = Join-Path $TestDrive 'wrote'
+            $dir = Join-Path $TestDrive "wrote-$Complete"
             $null = New-Item -ItemType Directory -Path $dir
             $file = [System.IO.File]::Open((Join-Path $dir 'stderr'), 'CreateNew', 'Write', 'ReadWrite')
             # Its last words can still be on their way to the file when the process has ended.
@@ -1207,13 +1210,14 @@ Describe 'a worker in a process of its own (#256)' {
                 param($Limit)
                 if ($Limit -ne 2000) { throw 'No limit.' }
                 $file.Write([System.Text.Encoding]::ASCII.GetBytes('Out of memory.'))
+                $Complete
             }.GetNewClosure()
             $script:PSMutationWarmProcess[34] = [pscustomobject]@{
                 Process = [pscustomobject]@{ ExitCode = 137 }; Directory = $dir; ErrorFile = $file; ErrorCopy = $copy
             }
             try {
                 Get-PSMutationWorkerEndText -WorkerId 34 -Ended $true |
-                    Should-Be 'Its process had ended with exit code 137 and wrote: Out of memory.'
+                    Should-Be "Its process had ended with exit code 137 and ${Wrote}: Out of memory."
             }
             finally { $script:PSMutationWarmProcess.Remove(34); $file.Dispose() }
         }

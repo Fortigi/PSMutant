@@ -742,9 +742,9 @@ which run after a failure too, and not in the last lines of the test.
 several workers. It starts empty and goes with the worker. A test that needs a file which is already in your
 temp folder must make it. This covers `TMPDIR`, `TMP`, `TEMP`, `[System.IO.Path]::GetTempPath()`, `Temp:` and
 Pester's `TestDrive`. With one worker the tests start in your own temp folder, until that worker is replaced.
-The path is about 30 characters longer than your own. That matters only on macOS, where the path of a named pipe
-or socket has at most 104 bytes: a test that makes one with a long name, such as a whole GUID, can fail in a
-worker. The run then stops before the first mutant; use a shorter name.
+The path is about 30 characters longer than your own. On macOS and Linux the path of a named pipe or
+socket has at most 104 and 108 bytes. So on macOS, or where `TMPDIR` is long, a test that makes one with a long
+name, such as a whole GUID, can fail in a worker. The run then stops before the first mutant; use a shorter name.
 
 A fixed path anywhere else, such as `/tmp/x` written out, is still shared. A file that one worker's test
 left there can fail the tests of another worker, and a later test can remove it before the check. Those mutants

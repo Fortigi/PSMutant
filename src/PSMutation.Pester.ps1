@@ -540,10 +540,10 @@ function Get-PSMutationWorkerEndText {
     $worker = $script:PSMutationWarmProcess[$WorkerId]
     # Its last words are often the only cause given, and they may still be on their way to the file. Not
     # without a limit: a process that a test started can hold the stream open.
-    $null = $worker.ErrorCopy.Wait($script:PSMutationWorkerEndWaitMs)
+    $complete = $worker.ErrorCopy.Wait($script:PSMutationWorkerEndWaitMs)
     $worker.ErrorFile.Flush()
     $wrote = Get-Content -LiteralPath (Join-Path $worker.Directory 'stderr') -Raw -ErrorAction Ignore
-    return "Its process had ended with exit code $($worker.Process.ExitCode) and wrote: $($wrote ? $wrote.Trim() : 'nothing')"
+    return "Its process had ended with exit code $($worker.Process.ExitCode) and wrote$($complete ? '' : ' so far'): $($wrote ? $wrote.Trim() : 'nothing')"
 }
 
 function Test-PSMutationWorkerEnded {
@@ -722,7 +722,9 @@ function Start-PSMutationWorkerProcess {
     # .exe on Windows, and one name for every platform leaves no branch that only one CI leg could judge.
     $pwsh = $ExecutionContext.InvokeCommand.GetCommand((Join-Path $PSHOME 'pwsh'), 'Application').Source
     $start = [System.Diagnostics.ProcessStartInfo]::new($pwsh)
-    $watch = "while (Get-Process -Id $PID -ErrorAction Ignore) { Start-Sleep -Seconds 1 }"
+    # HasExited, because 7.0 and 7.1 on Windows also return a process that has ended, for as long as anything
+    # holds a handle to it. The worker of a killed run holds one itself, and would never end.
+    $watch = "while (Get-Process -Id $PID -ErrorAction Ignore | Where-Object { -not `$_.HasExited }) { Start-Sleep -Seconds 1 }"
     foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', $watch) {
         $start.ArgumentList.Add($argument)
     }
