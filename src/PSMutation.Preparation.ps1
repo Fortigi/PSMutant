@@ -956,9 +956,9 @@ function Assert-PSMutationWorkerGreen {
     # The suites that mutants of a class or enum run. Timed in a new process, as those run, where
     # nothing is compiled yet: a limit from a process that already ran them can be too short, and a
     # mutant that runs out of time counts as killed.
-    $ofType = @{}
+    $ofType = [System.Collections.Generic.HashSet[string]]::new()
     foreach ($file in (Get-PSMutationTypeFile -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique))) {
-        $ofType[(Get-PSMutationCoveringSuite -File $file -TestsByFile $TestsByFile -AllTests $AllTests) -join "`n"] = $true
+        [void]$ofType.Add((Get-PSMutationCoveringSuite -File $file -TestsByFile $TestsByFile -AllTests $AllTests) -join "`n")
     }
     $bySuite = @{}
     foreach ($suite in $suites) {
@@ -966,7 +966,7 @@ function Assert-PSMutationWorkerGreen {
         # job. Measured under the same parallel load the mutants will run under, which is what makes
         # it the right basis for their deadlines.
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
-        $fault = Invoke-PSMutationGreenRound @round -OwnProcess:$ofType.ContainsKey($suite -join "`n") -Suite @(foreach ($r in $roots) { , $suite })
+        $fault = Invoke-PSMutationGreenRound @round -OwnProcess:$ofType.Contains($suite -join "`n") -Suite @(foreach ($r in $roots) { , $suite })
         if ($fault) { throw $fault }
         $bySuite[$suite -join "`n"] = $clock.Elapsed.TotalSeconds
     }

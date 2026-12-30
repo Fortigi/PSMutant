@@ -472,10 +472,10 @@ function Test-PSMutationWarmShellUsable {
     [OutputType([bool])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [int]$WorkerId, [switch]$Process, [switch]$Keep)
-    if (-not $script:PSMutationWarmShell.ContainsKey($WorkerId)) { return $false }
     $lifetime = $Process ? $script:PSMutationWarmProcessLifetime : $script:PSMutationWarmRunspaceLifetime
+    # $null for a worker without a shell, which is not above zero either.
     $uses = $script:PSMutationWarmUses[$WorkerId]
-    return $uses -ge 0 -and ($Keep -or $uses -lt $lifetime) -and
+    return $uses -gt 0 -and ($Keep -or $uses -lt $lifetime) -and
         $script:PSMutationWarmProcess.ContainsKey($WorkerId) -eq [bool]$Process -and
         -not (Test-PSMutationWorkerExited -WorkerId $WorkerId)
 }
@@ -535,8 +535,8 @@ function Get-PSMutationWarmShell {
     }
     $script:PSMutationWarmRunspace[$WorkerId] = $shell.Runspace
     $script:PSMutationWarmShell[$WorkerId] = $shell
-    # Below zero is never used again, whatever -Keep asks.
-    $script:PSMutationWarmUses[$WorkerId] = $OwnProcess ? -1 : 1
+    # Zero is never used again, whatever -Keep asks.
+    $script:PSMutationWarmUses[$WorkerId] = $OwnProcess ? 0 : 1
     return $shell
 }
 

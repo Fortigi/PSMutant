@@ -921,6 +921,9 @@ Describe 'kls' { It 'v' { [Kls]::new().V(5) | Should -Be 1; [Kls]::new().V(-5) |
                 sandboxSubtrees = @('src', 'tests')
                 mutate          = @('src/reach/reach.ps1')
                 tests           = @{ 'src/reach/reach.ps1' = @('tests/reach.Tests.ps1') }
+                # The baseline runs in this process, where the second run finds the class of the first. Its
+                # lines then look as if no test runs them.
+                coveredLinesOnly = $false
                 reportPath      = 'reports/reach.json'
             } | ConvertTo-Json -Depth 6 | Set-Content $p -Encoding utf8
             $load + "Describe 'r' { It 'twice' { Get-Twice 4 | Should -Be 8 } }" | Set-Content $test -Encoding utf8
