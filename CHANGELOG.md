@@ -2,16 +2,13 @@
 
 ### For consumers
 
-**Mutants in a class or enum get the right verdict when the tests reach it through another script.** PowerShell
-kept the original class in every script that did not change, and PSMutant had only the test files compiled
-again. Good tests then missed mutants they catch, and a function that takes an object of the class failed for
-mutants that nobody checks, so these counted as killed. The score of a project with classes can go up or
-down. Now every script in the sandbox that uses the class is compiled again for each mutant, which makes such
-a run somewhat slower.
+**Mutants in a class or enum get the right verdict when the tests reach it through another script.** PowerShell remembers the original
+class for the life of a process. When a function in another script used the class, or a script had a `using
+namespace` line, good tests missed mutants they catch. A function that takes an object of the class failed
+for mutants that nobody checks, so these counted as killed. The score of a project with classes can go up or down.
 
-**A script that loads a class under test with `using module` is refused, also when it is no test.** PowerShell keeps
-such a class for the life of the process, so every mutant was judged against the original one. The message names the
-file and the line. Load the module with `Import-Module`, or dot-source it.
+**Mutants in a file with a class or enum take longer.** Each now runs in a PowerShell process of its own, which costs
+about two seconds per mutant. Mutants in other files take as long as before.
 
 ## [0.11.2] - 2026-12-30
 

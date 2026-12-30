@@ -430,6 +430,33 @@ Describe 'the warm mutant runspace pool' {
         [object]::ReferenceEquals($shells[0], $shells[$n]) | Should-BeFalse
     }
 
+    It 'gives a run that asks for it a process that nothing else runs in, before it or after it' {
+        # With the type names the last run found, PowerShell judges a mutant of a class by another class.
+        $script:made = [System.Collections.Generic.List[string]]::new()
+        Mock New-PSMutationWarmShell {
+            $script:made.Add("$([bool]$Process)")
+            if ($Process) { $script:PSMutationWarmProcess[$WorkerId] = 'worker' }
+            [pscustomobject]@{ Runspace = 'none' }
+        }
+        Mock Close-PSMutationWarmRunspace { $script:PSMutationWarmProcess.Remove($WorkerId) }
+        Mock Test-PSMutationWorkerExited { $false }
+        $id = 41
+        try {
+            $shared = Get-PSMutationWarmShell -WorkerId $id -Process
+            $own = Get-PSMutationWarmShell -WorkerId $id -OwnProcess -Keep
+            [object]::ReferenceEquals($shared, $own) | Should-BeFalse
+            [object]::ReferenceEquals($own, (Get-PSMutationWarmShell -WorkerId $id -OwnProcess)) | Should-BeFalse
+            # Not even for a run that asks to stay where it was.
+            $after = Get-PSMutationWarmShell -WorkerId $id -Process -Keep
+            [object]::ReferenceEquals($after, (Get-PSMutationWarmShell -WorkerId $id -Process)) | Should-BeTrue
+            # In a process though nobody asked for one: a new runspace here shares what this one found.
+            $script:made | Should-BeCollection @('True', 'True', 'True', 'True')
+        }
+        finally {
+            foreach ($table in $script:PSMutationWarmShell, $script:PSMutationWarmRunspace, $script:PSMutationWarmUses, $script:PSMutationWarmProcess) { $table.Remove($id) }
+        }
+    }
+
     It 'is kept past its lifetime while mutants wait for a check in it' {
         # What they left behind would go with it, and the check would pass without having seen it.
         Close-PSMutationWarmRunspacePool

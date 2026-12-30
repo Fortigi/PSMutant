@@ -894,8 +894,8 @@ Describe 'kls' { It 'v' { [Kls]::new().V(5) | Should -Be 1; [Kls]::new().V(-5) |
             } | ConvertTo-Json -Depth 6 | Set-Content $p -Encoding utf8
             $r = Invoke-PSMutation -ConfigFile $p -SourceRoot $script:proj -Quiet
             # 4 mutants, 3 killed. The fourth, -gt 0 -> -gt 1, survives honestly: 5 and -5 are on
-            # the same side of both. Before the test files were marked per mutant, PowerShell bound
-            # [Kls] in the unchanged test file to the original class and all four survived.
+            # the same side of both. In a process that has seen the original class, PowerShell
+            # binds [Kls] in the unchanged test file to that one and all four survive.
             $r.Total | Should-Be 4
             $r.Killed | Should-Be 3
         }
@@ -909,7 +909,8 @@ Describe 'kls' { It 'v' { [Kls]::new().V(5) | Should -Be 1; [Kls]::new().V(-5) |
         $dir = Join-Path $script:proj 'src/reach'
         New-Item -ItemType Directory -Path $dir | Out-Null
         'class Reach { [int] Twice([int]$n) { return $n * 2 } }' | Set-Content "$dir/reach.ps1" -Encoding utf8
-        'class Holder : Reach { }' | Set-Content "$dir/holder.ps1" -Encoding utf8
+        # The kind of line under which PowerShell remembers type names by themselves.
+        "using namespace System.Text`nclass Holder : Reach { }" | Set-Content "$dir/holder.ps1" -Encoding utf8
         "function Get-Twice([int]`$n) { [Holder]::new().Twice(`$n) }`nfunction Show-Reach([Reach]`$r) { 'shown' }" |
             Set-Content "$dir/use.ps1" -Encoding utf8
         $load = "BeforeAll { foreach (`$n in 'reach', 'holder', 'use') { . `"`$PSScriptRoot/../src/reach/`$n.ps1`" } }`n"
@@ -2775,7 +2776,7 @@ Describe 'a test that leaves a hard link to the original in place of a file of t
         try {
             foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
             'function Get-A { return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
-            # A class, so that the test files are marked for every mutant.
+            # A class, whose mutants each get a new process.
             'class PSMutHardB { [int] Get($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 } }' | Set-Content -LiteralPath "$proj/src/b.ps1"
             @"
 BeforeAll { . "`$PSScriptRoot/../src/a.ps1" }

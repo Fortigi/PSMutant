@@ -465,6 +465,21 @@ function Close-PSMutationWarmRunspacePool {
     Clear-PSMutationRetiredRunspace
 }
 
+function Test-PSMutationWarmShellUsable {
+    # Whether a worker's shell can serve another run: only where it lives where it was asked for -- a
+    # run cannot be handed the other kind -- never once its process has died, because its runspace
+    # would wait on it forever, and never after a run that was to have the process for itself.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [int]$WorkerId, [switch]$Process, [switch]$Keep)
+    if (-not $script:PSMutationWarmShell.ContainsKey($WorkerId)) { return $false }
+    $lifetime = $Process ? $script:PSMutationWarmProcessLifetime : $script:PSMutationWarmRunspaceLifetime
+    $uses = $script:PSMutationWarmUses[$WorkerId]
+    return $uses -ge 0 -and ($Keep -or $uses -lt $lifetime) -and
+        $script:PSMutationWarmProcess.ContainsKey($WorkerId) -eq [bool]$Process -and
+        -not (Test-PSMutationWorkerExited -WorkerId $WorkerId)
+}
+
 function Get-PSMutationWarmShell {
     # A PowerShell instance on a runspace that already has Pester loaded, belonging to one worker.
     [OutputType([powershell])]
@@ -475,18 +490,22 @@ function Get-PSMutationWarmShell {
         [switch]$Process,
         # Not renewed for its number of uses. For a worker in which mutants wait for a check: what they
         # left behind would go with it, and the check would pass without having looked at it.
-        [switch]$Keep
+        [switch]$Keep,
+        # In a process that ran nothing before and is not used again, for a mutant in a class or enum.
+        #
+        # PowerShell keeps the types a script text was bound to for the life of the process, and also
+        # the type each name was found as under a set of `using namespace` lines. In a process that has
+        # seen the original class, the tests and the scripts they call can go on using that one. The
+        # mutant then survives tests that catch it. Or an object of the new class is refused where the
+        # old one is asked for, and it counts as killed though nobody checks it. Changing the text of
+        # those scripts for each mutant reaches the first cause only.
+        [switch]$OwnProcess
     )
+    $Process = $Process -or $OwnProcess
     # Opportunistic: a retired runspace whose stop has since finished is disposed here, so a long
     # run with many timeouts does not hold them all until the end.
     Clear-PSMutationRetiredRunspace
-    # Reused only where it lives where it was asked for -- a run cannot be handed the other kind --
-    # and never once its process has died: its runspace would wait on it forever.
-    $lifetime = $Process ? $script:PSMutationWarmProcessLifetime : $script:PSMutationWarmRunspaceLifetime
-    if ($script:PSMutationWarmShell.ContainsKey($WorkerId) -and
-        ($Keep -or $script:PSMutationWarmUses[$WorkerId] -lt $lifetime) -and
-        $script:PSMutationWarmProcess.ContainsKey($WorkerId) -eq [bool]$Process -and
-        -not (Test-PSMutationWorkerExited -WorkerId $WorkerId)) {
+    if (-not $OwnProcess -and (Test-PSMutationWarmShellUsable -WorkerId $WorkerId -Process:$Process -Keep:$Keep)) {
         $script:PSMutationWarmUses[$WorkerId]++
         return $script:PSMutationWarmShell[$WorkerId]
     }
@@ -516,7 +535,8 @@ function Get-PSMutationWarmShell {
     }
     $script:PSMutationWarmRunspace[$WorkerId] = $shell.Runspace
     $script:PSMutationWarmShell[$WorkerId] = $shell
-    $script:PSMutationWarmUses[$WorkerId] = 1
+    # Below zero is never used again, whatever -Keep asks.
+    $script:PSMutationWarmUses[$WorkerId] = $OwnProcess ? -1 : 1
     return $shell
 }
 

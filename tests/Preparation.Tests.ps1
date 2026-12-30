@@ -1343,7 +1343,7 @@ Describe 'the schedule of the unmutated check' {
             $script:log.Add("ready $name$WorkerId $(Split-Path $WorkerRoot -Leaf)")
             $shell = [pscustomobject]@{ Name = "$name$WorkerId" }
             $shell | Add-Member -MemberType ScriptMethod -Name BeginInvoke -Value { $script:log.Add("start $($this.Name)"); 'started' }
-            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $shell; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null; TestOriginals = @() }
+            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $shell; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
         }
         # Suite b is the slowest, so the second pass starts with it.
         Mock Wait-PSMutationGreenJob {
@@ -1504,7 +1504,7 @@ Describe 'the unmutated suite, in every worker, before any mutant' {
         $script:greenProcess = @()
         Mock New-PSMutationGreenJob {
             $script:greenProcess += [bool]$Process
-            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = [powershell]::Create().AddScript('1'); Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null; TestOriginals = @() }
+            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = [powershell]::Create().AddScript('1'); Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
         }
         Mock Wait-PSMutationGreenJob { foreach ($j in $Job) { $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } } }
         $null = Invoke-GreenForTest
@@ -1514,30 +1514,23 @@ Describe 'the unmutated suite, in every worker, before any mutant' {
         @($script:greenProcess | Sort-Object -Unique) | Should-BeCollection @($false)
     }
 
-    It 'marks the scripts bound to a class while each suite runs, twice, and puts them back' {
-        # A mutant compiles these again. Checked without that, a suite looks faster than any mutant can
-        # be, and a mutant that runs out of time counts as killed.
-        foreach ($root in $script:primary, $script:second) {
-            New-Item -ItemType Directory -Path (Join-Path $root 'src') -Force | Out-Null
-            Set-Content -LiteralPath (Join-Path $root 'src/a.ps1') -Value 'class GreenK { }' -NoNewline
-            Set-Content -LiteralPath (Join-Path $root 'src/user.ps1') -Value '[GreenK]' -NoNewline
-            foreach ($n in 'a', 'b') { Set-Content -LiteralPath (Join-Path $root "tests/$n.Tests.ps1") -Value 'x' -NoNewline }
+    It 'times the tests of a file with a class in a process of their own, and only those' {
+        # In a process that ran them before, everything is compiled already. The limit is then too short
+        # for the mutants, and one that runs out of time counts as killed.
+        $src = New-Item -ItemType Directory -Path (Join-Path $script:primary 'src')
+        Set-Content -LiteralPath (Join-Path $src 'a.ps1') -Value 'function F { 1 }'
+        Set-Content -LiteralPath (Join-Path $src 'b.ps1') -Value 'class GreenK { }'
+        $script:rounds = [System.Collections.Generic.List[string]]::new()
+        Mock New-PSMutationGreenJob {
+            $script:rounds.Add("$((Split-Path $Suite[0] -Leaf)[0]) $([bool]$OwnProcess)")
+            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = [powershell]::Create().AddScript('1'); Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
         }
-        # The child counts the files that carry the marker, and passes only with all three of its own.
-        Mock Get-PSMutationWarmPesterScript {
-            'param($tests, $recordAllKillers)
-            $src = Join-Path (Split-Path (Split-Path $tests[0])) "src"
-            $n = @(foreach ($f in $tests[0], "$src/a.ps1", "$src/user.ps1") { if ((Get-Content -LiteralPath $f -Raw) -like "*# psmutant mutant none *") { 1 } }).Count
-            [pscustomobject]@{ Result = ($n -eq 3 ? "Passed" : "Failed"); Ran = 1; KillerError = @([pscustomobject]@{ Name = "marked $n"; Message = "" }) }'
-        }
-        try {
-            (Invoke-GreenForTest).Count | Should-Be 2
-            foreach ($root in $script:primary, $script:second) {
-                Get-Content -LiteralPath (Join-Path $root 'src/user.ps1') -Raw | Should-Be '[GreenK]'
-                Get-Content -LiteralPath (Join-Path $root 'tests/b.Tests.ps1') -Raw | Should-Be 'x'
-            }
-        }
-        finally { foreach ($root in $script:primary, $script:second) { Remove-Item -LiteralPath (Join-Path $root 'src') -Recurse } }
+        Mock Wait-PSMutationGreenJob { foreach ($j in $Job) { $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } } }
+        try { $null = Invoke-GreenForTest -OneWorker }
+        finally { Remove-Item -LiteralPath $src -Recurse }
+        @($script:rounds | Select-Object -First 2) | Should-BeCollection @('a False', 'b True')
+        # The second pass looks at what one suite leaves behind for another, so they share a process.
+        @($script:rounds | Select-Object -Skip 2 | Sort-Object) | Should-BeCollection @('a False', 'b False')
     }
 
     It 'runs nothing for no candidates' {
@@ -1658,18 +1651,6 @@ Describe 'Get-PSMutationReloadFault (#249)' {
         $m = Put 'src/user.ps1' 'using module ./M.psm1'
         (Get-PSMutationReloadFault -MutateFiles @($m) -TestFiles @() -Candidates @() -SandboxRoot $script:box) |
             Should-BeLikeString '*src/user.ps1:1 loads*'
-    }
-
-    It 'checks a helper that can be bound to a class under test, and leaves another helper alone' {
-        # Neither is a mutate file nor a test. The first keeps the original class for every mutant.
-        $null = Put 'src/helper.ps1' "using module ./M.psm1`nfunction Get-It { [K]::new() }"
-        $null = Put 'src/other.ps1' "using module ./M.psm1`nfunction Get-That { 1 }"
-        try {
-            $f = Get-PSMutationReloadFault -MutateFiles @($script:mod) -TestFiles @() -Candidates @() -SandboxRoot $script:box
-            $f | Should-BeLikeString '*src/helper.ps1:1 loads the code under test with*'
-            $f | Should-NotBeLikeString '*other.ps1*'
-        }
-        finally { Remove-Item -LiteralPath "$($script:box)/src/helper.ps1", "$($script:box)/src/other.ps1" }
     }
 
     It 'refuses a mutant INSIDE an Add-Type call, and only that one' {

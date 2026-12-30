@@ -43,7 +43,7 @@
             ReleaseNotes = 'PSMutant 0.11.3
 
 - Mutants in a class or enum get the right verdict when the tests reach it through another script.
-- A script that loads a class under test with using module is refused, also when it is no test.
+- Mutants in a file with a class or enum take longer.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.3'
         }
