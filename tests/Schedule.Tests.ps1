@@ -441,7 +441,8 @@ Describe 'what a worker remembers' {
     }
 
     It 'tells tests apart whose paths differ only in case' {
-        $s = NewSchedule 'aA'
+        # Not through NewSchedule, where a capital says something else.
+        $s = New-PSMutationSchedule -Workers 1 -Suite @('a', 'A') -OwnProcess @($false, $false)
         Run $s
         Next $s | Should-Be 'Check 0'
         $null = Check $s $true
