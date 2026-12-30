@@ -251,7 +251,7 @@ $script:PSMutationWarmUses = @{}
 # 16, with equal times at one worker. A process also gives each worker its own environment block
 # and its own $PID, which removes both documented parallel-safety hazards.
 #
-# worker id -> { Process; PipeName; Directory } from Start-PSMutationWorkerProcess; absent for an
+# worker id -> { Process; PipeName; Directory; Temp } from Start-PSMutationWorkerProcess; absent for an
 # in-process runspace. A runspace in another process cannot be trusted to notice that its process
 # died -- measured on Windows and Linux for the stdio transport before #309: killed, or ended by
 # [Environment]::Exit, the pipeline stayed Running and disposing the runspace hung -- so the runner
@@ -342,12 +342,10 @@ function Close-PSMutationWorkerProcess {
     # and on 7.0 and 7.1 that throws for a process that has ended, so a mutant that ends its worker would
     # stop the whole run.
     Stop-Process -InputObject ([System.Diagnostics.Process[]]$worker.Process) -Force -ErrorAction Ignore
-    # Best effort, and not waited for. On Unix an open file can be removed anyway; on Windows
-    # Start-Process keeps the redirected files open in THIS process until a garbage collection
-    # releases them -- measured -- so waiting for the worker to exit would not make them removable.
-    # The directory's name carries this process's id, and Clear-PSMutationStaleSandbox reclaims
-    # what stays once this process has ended.
-    Remove-Item -LiteralPath $worker.Directory -Recurse -Force -ErrorAction Ignore
+    # As a sandbox is removed, because the tests' temp folder is in it: a link that a test left there may
+    # lead to the user's own files. Not waited for. On Windows Start-Process keeps the redirected files
+    # open in THIS process until a garbage collection, so what stays is tried again at the end of the run.
+    Remove-PSMutationSandbox -SandboxRoot $worker.Directory
     # On Unix the pipe is a socket file, which a killed server never removes.
     Remove-Item -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) "CoreFxPipe_$($worker.PipeName)") -Force -ErrorAction Ignore
 }
@@ -524,6 +522,32 @@ function Test-PSMutationWorkerEnded {
         $script:PSMutationWarmProcess[$WorkerId].Process.WaitForExit($script:PSMutationWorkerEndWaitMs)
 }
 
+function Set-PSMutationTempFolder {
+    # Make -Path the temp folder of the process this runs in. Its TEXT runs in a worker process, once its
+    # runspace is open, so it calls nothing of this module.
+    #
+    # Not given to the process at its start: on Unix its pipe is a socket file in the temp folder, and
+    # this process looks for that file in its own.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Changes only the worker process it runs in, which this module started.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Path,
+        # Whether TMPDIR is what names the temp folder here. A parameter, so a test can ask for both.
+        [bool]$OnUnix = -not $IsWindows
+    )
+    # A name that is not set stays that way, or a test that asks for it finds another machine.
+    foreach ($name in 'TMPDIR', 'TMP', 'TEMP') {
+        if ([System.Environment]::GetEnvironmentVariable($name) -or ($OnUnix -and $name -eq 'TMPDIR')) {
+            [System.Environment]::SetEnvironmentVariable($name, $Path)
+        }
+    }
+    # PowerShell gave the drive its folder when the runspace opened, which was before this.
+    Remove-PSDrive -Name Temp -Force -ErrorAction Ignore
+    $null = New-PSDrive -Name Temp -PSProvider FileSystem -Root $Path -Scope Global
+}
+
 function New-PSMutationWarmShell {
     # One attempt at a worker's shell, with Pester imported. On a throw, the caller ends the
     # worker's process.
@@ -561,6 +585,12 @@ function New-PSMutationWarmShell {
     }
     $shell = [PowerShell]::Create()
     $shell.Runspace = $rs
+    # A temp folder of its own for a worker process. Shared, a file at a fixed name there that a test in
+    # one worker leaves for a moment fails a test in another, and that mutant counts as killed.
+    if ($Process) {
+        [void]$shell.AddScript(${function:Set-PSMutationTempFolder}.ToString()).
+            AddParameter('Path', $script:PSMutationWarmProcess[$WorkerId].Temp).AddStatement()
+    }
     # Started where an in-process runspace starts: the process's current directory. A worker
     # process starts in the user's home instead, measured, and a suite reading a relative path
     # would read it from there.
@@ -624,7 +654,7 @@ function Start-PSMutationWorkerProcess {
         Start one worker's pwsh process, serving a runspace on a named pipe of its own (#309).
     .DESCRIPTION
         Its standard input is an empty file and its outputs are files, all in a directory of its
-        own that Close-PSMutationWorkerProcess removes. The process ends by itself once the process
+        own that Close-PSMutationWorkerProcess removes. The temp folder of its tests is in there too. The process ends by itself once the process
         that started it is gone, so a run that is killed does not leave its workers behind -- which
         a PowerShellProcessInstance's worker did on its own, by losing its standard input.
 
@@ -641,7 +671,8 @@ function Start-PSMutationWorkerProcess {
     # gives at most ten digits.
     $name = 'psmut-worker-{0}-{1}-{2}' -f $PID, $WorkerId, (Get-Random)
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) $name
-    $null = New-Item -ItemType Directory -Path $dir
+    $temp = Join-Path $dir 'temp'
+    $null = New-Item -ItemType Directory -Path $dir, $temp -ErrorAction Stop
     $stdin = Join-Path $dir 'stdin'
     $null = New-Item -ItemType File -Path $stdin
     # The pwsh running this one, so the same PowerShell version -- and not this process's own path,
@@ -679,7 +710,7 @@ function Start-PSMutationWorkerProcess {
     # Asked for while the process runs, which keeps it known to Windows after its end. Without that, 7.0 to
     # 7.3 give no exit code there, and the message about a worker that ended says nothing of the cause.
     $null = $proc.Handle
-    return [pscustomobject]@{ Process = $proc; PipeName = $name; Directory = $dir }
+    return [pscustomobject]@{ Process = $proc; PipeName = $name; Directory = $dir; Temp = $temp }
 }
 
 function Get-PSMutationWarmPesterScript {

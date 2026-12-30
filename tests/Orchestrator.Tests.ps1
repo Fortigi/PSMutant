@@ -305,7 +305,10 @@ Describe 'Invoke-PSMutation' {
         # developer temp directory fills up, and the startup sweep only reclaims
         # sandboxes whose owning process has already exited.
         Mock Invoke-PSMutationLoop { $Spare.Made.Add('a copy the loop made'); throw 'mutation exploded' }
+        Mock Remove-PSMutationDoneSandbox { }
         { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } | Should-Throw
+        # What could not be removed at once is tried again before the run ends.
+        Should-Invoke Remove-PSMutationDoneSandbox -Exactly 1 -ParameterFilter { $Attempts -ne 1 }
         Should-Invoke Remove-PSMutationSandbox -Exactly 2
         Should-Invoke Remove-PSMutationSandbox -Exactly 1 -ParameterFilter { $SandboxRoot -eq 'a copy the loop made' }
     }

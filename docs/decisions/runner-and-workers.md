@@ -576,10 +576,33 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     where two of them share a file in the temp folder, 3 or 4 of 4 survivors counted as killed in each of
     4 runs, against 0 or 1 in the ordinary order.
   - **What it cannot see** is something that is gone again when the check runs. Tests of two workers that share a
-    fixed path outside the sandbox can fail each other for a moment. On Windows, with 2 workers and a file in
-    the temp folder that the next test removes, 1 or 2 of 4 survivors counted as killed in every run. And a mutant that fails on what the one
+    fixed path can fail each other for a moment. On Windows, with 2 workers and a file in the temp folder that
+    the next test removes, 1 or 2 of 4 survivors counted as killed in every run. The temp folder is no longer
+    shared, see the next point; a path written out in full is. And a mutant that fails on what the one
     before it left can also remove it, mostly with `recordAllKillers`, where the tests after the first failure run
     too. A leftover that makes tests pass or skip gives a wrong survivor. That makes the score too low, never too high.
+
+- **A worker process has a temp folder of its own** (#431), because the check above cannot see a file that was
+  there for a moment, and tests with a fixed name in the temp folder are common. It is a folder in the worker's
+  own one, so it goes with the worker, together with what a failed test left there.
+
+  - **Set in the process once its runspace is open, not given to it at its start.** On Unix the worker's pipe is a
+    socket file in the temp folder, and this process looks for it in its own. PowerShell has made the `Temp:`
+    drive by then, so that one is made again.
+  - **`TMP` and `TEMP` only where they are set.** Code on Linux may ask for them to learn where it runs.
+  - **A single worker keeps the user's temp folder**, because it runs in the user's own process. When it is
+    replaced it goes on in a process, with an empty one. Tests that need a file that was there before then
+    fail unmutated, and the run stops with that as a possible reason. A warning on every such run was not
+    worth it.
+  - **It costs a few percent where tests use many files there.** PowerShell looks at each folder of a path, and
+    these paths are two folders deeper. PSComplexity, 359 mutants with 3 workers on Linux: 199 and 221 s against
+    193 and 212 s, with the same verdicts.
+  - **It is not emptied between mutants.** A module that stays loaded may have put a file there. What a mutant
+    leaves is found by the check.
+  - **The folder is removed as a sandbox is**: links first, since a test can leave one that leads to the user's
+    files. On Windows this process keeps the files of a worker's input and output open until a garbage
+    collection (#442), so the end of the run asks for one and tries again for at most two seconds. Its next
+    run in the same session tries once more.
 
 - **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
   `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`

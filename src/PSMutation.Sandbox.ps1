@@ -467,10 +467,37 @@ function Remove-PSMutationFolder {
     Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# The sandboxes this process is done with, for its next run to remove what is still there. On Windows a test
-# that was cut off can hold a file open for longer than its run. The sweep cannot find them: this process is
-# alive, and only this list tells them from the sandbox of a run beside this one.
+# The sandboxes and worker folders this process is done with, for the end of the run and for its next run to
+# remove what is still there. On Windows a test that was cut off can hold a file open for longer than its run.
+# The sweep cannot find them: this process is alive, and only this list tells them from the sandbox of a run
+# beside this one.
 $script:PSMutationDoneSandbox = [System.Collections.Generic.HashSet[string]]::new()
+
+# How often the end of a run tries to remove what is still there, and the pause between two times. Together two
+# seconds: a process that was just ended lets go of its files well within that, and what stays longer waits for
+# the next run.
+$script:PSMutationRemoveAttempts = 20
+$script:PSMutationRemovePauseMs = 100
+
+function Remove-PSMutationDoneSandbox {
+    # Try again to remove every folder this process is done with that is still there.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Removes only folders whose removal Remove-PSMutationSandbox was allowed.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([int]$Attempts = $script:PSMutationRemoveAttempts)
+    for ($i = 1; $i -le $Attempts; $i++) {
+        $left = [string[]]@($script:PSMutationDoneSandbox | Where-Object { Test-Path -LiteralPath $_ })
+        $script:PSMutationDoneSandbox.Clear()
+        if (-not $left) { return }
+        # On Windows Start-Process holds the files of a worker's input and output open in this process until
+        # the objects behind them are finalized.
+        [System.GC]::Collect()
+        [System.GC]::WaitForPendingFinalizers()
+        foreach ($d in $left) { Remove-PSMutationSandbox -SandboxRoot $d }
+        if ($i -lt $Attempts) { Start-Sleep -Milliseconds $script:PSMutationRemovePauseMs }
+    }
+}
 
 function Remove-PSMutationSandbox {
     # Delete a sandbox. Best-effort -- a leftover temp dir is harmless, never tracked.
@@ -508,9 +535,8 @@ function Get-PSMutationSandboxOwnerId {
     # has any.
     if ($Name -match '^psmut-coverage-(\d+)\.xml$') { return [int]$Matches[1] }
     # A worker process's directory (#309), "psmut-worker-<pid>-<worker>-<random>", and on Unix the
-    # socket file of its pipe beside it. Closing a worker removes both, but on Windows Start-Process
-    # holds the redirected files open until the garbage collector releases them -- measured -- so
-    # the directory can outlive the close, and is reclaimed here once its run has ended.
+    # socket file of its pipe beside it. Closing a worker removes both, but a process that a test
+    # started can hold a file there open, and a run can be killed before it closes anything.
     if ($Name -match '^(CoreFxPipe_)?psmut-worker-(\d+)-\d+-[0-9a-f]+$') { return [int]$Matches[2] }
     return          # emits nothing, so the caller's variable is $null
 }
@@ -608,10 +634,7 @@ function Clear-PSMutationStaleSandbox {
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
     param()
     if ($PSCmdlet.ShouldProcess('temp', 'Clear stale mutation sandboxes')) {
-        # Only those still there, and the list emptied first, because the removal puts each back in it.
-        $left = [string[]]@($script:PSMutationDoneSandbox | Where-Object { Test-Path -LiteralPath $_ })
-        $script:PSMutationDoneSandbox.Clear()
-        foreach ($d in $left) { Remove-PSMutationSandbox -SandboxRoot $d }
+        Remove-PSMutationDoneSandbox -Attempts 1
         # Directories AND files. The coverage XML older versions left in temp is a file, and a
         # sweep restricted to directories is what let 67 of them pile up on the machine this was
         # found on. Both shapes are named after the process that made them, so one ownership test

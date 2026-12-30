@@ -871,9 +871,9 @@ function Get-PSMutationCheckText {
     }
     return ("The unmutated tests $tests passed before the first mutant and fail now, also in a new worker with nothing beside them.$failed " +
         'So something changed outside the sandbox and the worker process. Most often a test that fails on a mutant skips its own ' +
-        'clean-up and leaves a file, for example in the temp folder. Every later mutant would count as killed by that, so the run stops here. ' +
+        'clean-up and leaves something, such as a file at a fixed path. Every later mutant would count as killed by that, so the run stops here. ' +
         'Remove what was left, and clean up in an AfterEach or AfterAll block, which also runs after a failed test. ' +
-        'It can also be a test that fails now and then, or that is sometimes too slow.')
+        'It can also be a test that fails now and then, that is sometimes too slow, or that needs a file in the temp folder: a new worker has an empty one of its own.')
 }
 
 function Complete-PSMutationCheck {

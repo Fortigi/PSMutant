@@ -661,8 +661,7 @@ reasoning about.
 **It is opt-in, and the default is 1.** Your covering suite runs N times concurrently, and file
 isolation is complete. Two hazards that bit PSMutant's own suite are gone since 0.8.0, because each
 worker is a process: **an environment variable a test writes** is written in that worker's own
-environment, and **a temp file named after `$PID`** is named per worker, since each has its own
-process id. What no process isolates is anything outside it -- a fixed path outside the sandbox, a
+environment, and **a file in the temp folder** is written in that worker's own temp folder. What no process isolates is anything outside it -- a fixed path outside the sandbox, a
 network port, a database, a registry key -- and a suite that writes one races itself.
 
 The symptom is a **verdict**, not an error: a flipped value fails an assertion that should have
@@ -734,12 +733,17 @@ by one, each right after unmutated tests that passed. The line of a killed mutan
 check, so the log grows in batches; the progress bar counts every mutant that ran.
 
 When they fail in a new worker too, with nothing beside them, something was left outside it, such as a file
-in the temp folder. The run then stops and names the failing test. Clean up in `AfterEach` or `AfterAll`,
+at a fixed path. The run then stops and names the failing test. Clean up in `AfterEach` or `AfterAll`,
 which run after a failure too, and not in the last lines of the test.
 
-**Use a unique file name in the temp folder when you run several workers.** The workers share that folder.
-When tests use the same fixed name there, a file that one worker's test left can fail the tests of another
-worker, and a later test can remove it before the check. Those mutants count as killed, without a message.
+**A worker process has a temp folder of its own** (since 0.11.2), so tests may use the same file name there with
+several workers. It starts empty and goes with the worker. A test that needs a file which is already in your
+temp folder must make it. This covers `TMPDIR`, `TMP`, `TEMP`, `[System.IO.Path]::GetTempPath()`, `Temp:` and
+Pester's `TestDrive`. With one worker the tests start in your own temp folder, until that worker is replaced.
+
+A fixed path anywhere else, such as `/tmp/x` written out, is still shared. A file that one worker's test
+left there can fail the tests of another worker, and a later test can remove it before the check. Those mutants
+count as killed, without a message.
 
 Something left by one mutant can also be cleaned up by the next one while it fails on it. That is a wrong
 kill too, and happens mostly with `recordAllKillers`. And something left behind that makes a test pass or

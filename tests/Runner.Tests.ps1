@@ -447,7 +447,7 @@ Describe 'the check of the unmutated tests' {
             $Lines.Text -eq '  The unmutated tests tests/t.Tests.ps1 also fail in a new worker, so they run once more with nothing beside them. Failed: T.a.'
         }
         { Complete-PSMutationCheck -Schedule $s -Context $context -Job (CheckJob) -State 'Complete' } |
-            Should-Throw -ExceptionMessage 'The unmutated tests tests/t.Tests.ps1 passed before the first mutant and fail now, also in a new worker with nothing beside them. Failed: T.a. So something changed outside*AfterEach or AfterAll block, which also runs after a failed test. It can also be a test that fails now and then, or that is sometimes too slow.'
+            Should-Throw -ExceptionMessage 'The unmutated tests tests/t.Tests.ps1 passed before the first mutant and fail now, also in a new worker with nothing beside them. Failed: T.a. So something changed outside*AfterEach or AfterAll block, which also runs after a failed test. It can also be a test that fails now and then, that is sometimes too slow, or that needs a file in the temp folder: a new worker has an empty one of its own.'
     }
 
     It 'names <Why>, and only what there is to name' -ForEach @(

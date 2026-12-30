@@ -1,3 +1,15 @@
+## [0.11.2] - 2026-12-30
+
+### For consumers
+
+**With several workers, tests that use the same file in the temp folder no longer cause wrong kills.** The
+workers shared that folder, so a file that a test in one worker had there for a moment failed a test in another.
+Each worker process now has a temp folder of its own. It starts empty, so a test that needs a file that is already in your temp
+folder must make it. A fixed path elsewhere is still shared.
+
+**On Windows a run with several workers no longer leaves small folders in the temp folder.** They stayed until the
+next run.
+
 ## [0.11.1] - 2026-12-30
 
 ### For consumers

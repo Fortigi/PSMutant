@@ -2644,6 +2644,67 @@ Describe 'b' {
     }
 }
 
+Describe 'tests that use the same file name in the temp folder' {
+    # Every mutant survives its own tests, so each kill here is one that a file in the temp folder made.
+    It 'do not meet each other, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        $id = [System.Guid]::NewGuid().ToString('N')
+        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-shared-$id"
+        try {
+            foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+            foreach ($n in 'a', 'b') {
+                "function Get-$n(`$x) { if (`$x -gt 1) { return 5 + 1 } return 7 + 2 }" | Set-Content -LiteralPath "$proj/src/$n.ps1"
+                @"
+BeforeAll { . "`$PSScriptRoot/../src/$n.ps1" }
+Describe '$n' { It 'has the file to itself' {
+    `$file = Join-Path ([System.IO.Path]::GetTempPath()) 'psmut-fixed-$id'
+    `$file | Should -Not -Exist
+    'x' > `$file; `$null = Get-$n 3; Start-Sleep -Milliseconds 300; Remove-Item `$file
+} }
+"@ | Set-Content -LiteralPath "$proj/tests/$n.Tests.ps1"
+            }
+            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
+                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '0 killed, 6 survived'
+        }
+        finally { Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore }
+    }
+
+    It 'do not stop the run when a failed test leaves the file, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        $id = [System.Guid]::NewGuid().ToString('N')
+        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-shared-$id"
+        try {
+            foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+            'function Get-A { return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
+            'function Get-B($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 }' | Set-Content -LiteralPath "$proj/src/b.ps1"
+            @"
+BeforeAll { . "`$PSScriptRoot/../src/a.ps1" }
+Describe 'a' { It 'counts' {
+    `$file = Join-Path ([System.IO.Path]::GetTempPath()) 'psmut-fixed-$id'
+    'x' > `$file; Get-A | Should -Be 2; Remove-Item `$file
+} }
+"@ | Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            @"
+BeforeAll { . "`$PSScriptRoot/../src/b.ps1" }
+Describe 'b' { It 'finds no file' {
+    `$null = Get-B 3; Join-Path ([System.IO.Path]::GetTempPath()) 'psmut-fixed-$id' | Should -Not -Exist
+} }
+"@ | Set-Content -LiteralPath "$proj/tests/b.Tests.ps1"
+            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
+                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '1 killed, 3 survived'
+            @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-*").Count | Should-Be 0
+        }
+        finally {
+            Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore
+            Remove-Item -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) "psmut-fixed-$id") -ErrorAction Ignore
+        }
+    }
+}
+
 Describe 'a test that leaves a link in place of a folder of the sandbox' {
     # Everything behind the link is the user's own. The mutant makes the test fail before it takes the link
     # away, and what PSMutant then puts back or removes must stay inside the sandbox.
