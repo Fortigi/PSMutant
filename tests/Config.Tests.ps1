@@ -936,6 +936,9 @@ Describe 'a config path answers for itself before anything uses it' {
 
     It 'judges a link that leads to <Real>' -ForEach @(
         @{ Real = 'P:\'; Refused = $true }
+        # What a link to a volume without a drive letter leads to.
+        @{ Real = '\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\'; Refused = $true }
+        @{ Real = '\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\lib'; Refused = $false }
         # An ordinary shared folder can be a share of its own.
         @{ Real = '\\server\lib'; Refused = $false }
         @{ Real = 'P:\lib'; Refused = $false }
@@ -946,6 +949,23 @@ Describe 'a config path answers for itself before anything uses it' {
         Mock Get-PSMutationRealPath { $Path }
         Mock Get-PSMutationRealPath { $script:leadsTo } -ParameterFilter { $Path -like '*lnk' }
         [bool](Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot $root) | Should-Be $Refused
+    }
+
+    It 'refuses a link to <Case> through a drive made with subst' -ForEach @(
+        @{ Case = 'the project'; Same = 'w/proj'; Other = 'X:'; Refused = $true }
+        @{ Case = 'a folder above it'; Same = 'w'; Other = 'X:'; Refused = $true }
+        @{ Case = 'neither'; Same = 'none'; Other = 'X:'; Refused = $false }
+        # On one drive a folder has one path, so there equal times are chance.
+        @{ Case = 'neither, with equal times,'; Same = 'w'; Other = 'C:'; Refused = $false }
+    ) {
+        # Mocked, because subst exists on Windows only.
+        $script:base = [System.IO.Path]::GetFullPath($TestDrive)
+        $script:sameAs, $script:drive = [System.IO.Path]::GetFullPath($Same, $script:base), $Other
+        Mock Get-PSMutationRealPath { $Path }
+        Mock Get-PSMutationRealPath { 'X:\proj' } -ParameterFilter { $Path -like '*lnk' }
+        Mock Get-PSMutationPathRoot { $Path -eq 'X:\proj' ? $script:drive : 'C:' }
+        Mock Get-PSMutationStamp { $Path -in 'X:\proj', $script:sameAs ? 'equal' : $Path }
+        [bool](Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $script:base 'w/proj')) | Should-Be $Refused
     }
 
     It 'takes a subtree that is <Case>' -ForEach @(
@@ -1133,6 +1153,26 @@ Describe 'the mutate list answers for itself' {
         { Get-PSMutationSandboxPlan -Cfg $cfg -SourceRoot $root -SandboxRoot $sb } | Should-Throw -ExceptionMessage '*more than once: src/a.ps1 and link/a.ps1.*'
         $cfg.mutate = @('src/a.ps1', 'link/b.ps1')
         (Get-PSMutationSandboxPlan -Cfg $cfg -SourceRoot $root -SandboxRoot $sb).Mutate.Count | Should-Be 2
+    }
+
+    It 'refuses a file named through two drives' {
+        # A hard link is one file under two paths, as a file on a drive made with subst is.
+        $root = [System.IO.Path]::GetFullPath((Join-Path $TestDrive "drives-$([System.Guid]::NewGuid().ToString('N'))"))
+        New-Item -ItemType Directory -Path (Join-Path $root 'src'), (Join-Path $root 'sub') | Out-Null
+        Set-Content -LiteralPath (Join-Path $root 'src/a.ps1') -Value '1'
+        New-Item -ItemType HardLink -Path (Join-Path $root 'sub/a.ps1') -Target (Join-Path $root 'src/a.ps1') | Out-Null
+        Mock Get-PSMutationPathRoot { $Path -like '*sub*' ? 'X:' : 'C:' }
+        $cfg = [pscustomobject]@{ mutate = @('src/a.ps1', 'sub/a.ps1'); tests = [pscustomobject]@{} }
+        { Get-PSMutationSandboxPlan -Cfg $cfg -SourceRoot $root -SandboxRoot (Join-Path $root 'sb') } |
+            Should-Throw -ExceptionMessage '*more than once: src/a.ps1 and sub/a.ps1.*'
+    }
+
+    It 'says that two files differ only in capitals, and what to do' -Skip:$IsWindows {
+        $root = [System.IO.Path]::GetFullPath((Join-Path $TestDrive "case-$([System.Guid]::NewGuid().ToString('N'))"))
+        New-Item -ItemType Directory -Path (Join-Path $root 'src'), (Join-Path $root 'Src') | Out-Null
+        foreach ($f in 'src/a.ps1', 'Src/a.ps1') { Set-Content -LiteralPath (Join-Path $root $f) -Value '1' }
+        Get-PSMutationDuplicateMutateFault -Name 'b.ps1', 'src/a.ps1', 'Src/a.ps1' -Real "$root/b.ps1", "$root/src/a.ps1", "$root/Src/a.ps1" |
+            Should-BeLikeString "'mutate' has src/a.ps1 and Src/a.ps1, two files whose paths differ only in capitals. PSMutant compares*mix up*Rename one*which finds both."
     }
 
     It 'says nothing when every file appears once' {
@@ -1755,6 +1795,75 @@ Describe 'Select-PSMutationScopedMutateFile' {
             -ChangedFile @('README.md') -SourceRoot $script:srcRootScope -SandboxRoot $script:sbRootScope
         $out -is [array] | Should-BeTrue
         @($out).Count | Should-Be 0
+    }
+}
+
+Describe 'Get-PSMutationOneDrivePath' {
+    BeforeAll {
+        $script:oneRoot = [System.IO.Path]::GetFullPath((Join-Path $TestDrive 'one'))
+        New-Item -ItemType Directory -Path (Join-Path $script:oneRoot 'c'), (Join-Path $script:oneRoot 'x') | Out-Null
+        foreach ($f in 'c/a.ps1', 'c/b.ps1') { Set-Content -LiteralPath (Join-Path $script:oneRoot $f) -Value '1' }
+        foreach ($f in 'x/a.ps1', 'x/other.ps1') {
+            New-Item -ItemType HardLink -Path (Join-Path $script:oneRoot $f) -Target (Join-Path $script:oneRoot 'c/a.ps1') | Out-Null
+        }
+        # The name and the content of c/b.ps1, made at another moment.
+        Set-Content -LiteralPath (Join-Path $script:oneRoot 'x/b.ps1') -Value '1'
+        [System.IO.File]::SetLastWriteTimeUtc((Join-Path $script:oneRoot 'x/b.ps1'), [datetime]::UnixEpoch)
+        function script:OnOne {
+            param([string[]]$Name)
+            $one = Get-PSMutationOneDrivePath -Real @(foreach ($n in $Name) { Join-Path $script:oneRoot $n })
+            [string[]]@(foreach ($p in $one) { [System.IO.Path]::GetRelativePath($script:oneRoot, $p).Replace('\', '/') })
+        }
+    }
+    BeforeEach { Mock Get-PSMutationPathRoot { [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($Path)) } }
+
+    It 'gives a file on two drives its first path, and leaves the others' {
+        OnOne -Name 'c/a.ps1', 'c/b.ps1', 'x/a.ps1', 'x/b.ps1', 'x/other.ps1' |
+            Should-BeCollection @('c/a.ps1', 'c/b.ps1', 'c/a.ps1', 'x/b.ps1', 'x/other.ps1')
+    }
+
+    It 'keeps both when only the times and the name agree' {
+        Mock Get-PSMutationStamp { 'equal' }
+        Set-Content -LiteralPath (Join-Path $script:oneRoot 'x/c.ps1') -Value '2'
+        Set-Content -LiteralPath (Join-Path $script:oneRoot 'c/c.ps1') -Value '3'
+        OnOne -Name 'c/c.ps1', 'x/c.ps1' | Should-BeCollection @('c/c.ps1', 'x/c.ps1')
+    }
+
+    It 'gives an empty array for an empty list' {
+        $none = Get-PSMutationOneDrivePath -Real @()
+        Should-HaveType -Actual $none -Expected ([string[]])
+    }
+}
+
+Describe 'Test-PSMutationCaseTwin' {
+    BeforeAll {
+        $script:caseRoot = [System.IO.Path]::GetFullPath((Join-Path $TestDrive 'capitals'))
+        New-Item -ItemType Directory -Path (Join-Path $script:caseRoot 'one') | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:caseRoot 'one/a.ps1') -Value '1'
+        function script:Twin { param([string]$A, [string]$B) Test-PSMutationCaseTwin -Path (Join-Path $script:caseRoot $A) -Other (Join-Path $script:caseRoot $B) }
+    }
+
+    It 'says no for one file written in two ways: <A> and <B>' -ForEach @(
+        @{ A = 'one/a.ps1'; B = 'one/a.ps1' }
+        @{ A = 'one/a.ps1'; B = 'ONE/a.ps1' }
+        @{ A = 'ONE/A.ps1'; B = 'one/a.ps1' }
+    ) {
+        Twin $A $B | Should-BeFalse
+    }
+
+    It 'says no for one drive written in two ways' {
+        # Up to the top, where no folder is left to look in.
+        Test-PSMutationCaseTwin -Path '/no-such-folder/a.ps1' -Other '/NO-such-folder/a.ps1' | Should-BeFalse
+    }
+
+    It 'says yes for two files: <A> and <B>' -Skip:$IsWindows -ForEach @(
+        @{ A = 'two/a.ps1'; B = 'Two/a.ps1' }
+        @{ A = 'Two/A.ps1'; B = 'Two/a.ps1' }
+        @{ A = 'Two/deep/a.ps1'; B = 'two/deep/a.ps1' }
+    ) {
+        foreach ($f in $A, $B) { New-Item -ItemType File -Path (Join-Path $script:caseRoot $f) -Force | Out-Null }
+        Twin $A $B | Should-BeTrue
+        Twin $B $A | Should-BeTrue
     }
 }
 

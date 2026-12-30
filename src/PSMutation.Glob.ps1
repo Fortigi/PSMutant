@@ -66,7 +66,8 @@ function Expand-PSMutationGlob {
             if ($regex.IsMatch($relative)) { $relative }
         }
     }
-    return , [string[]]@($found | Sort-Object -Unique)
+    # By case, because Src/a.ps1 and src/a.ps1 are two files on Linux and one would be left out in silence.
+    return , [string[]]@($found | Sort-Object -Unique -CaseSensitive)
 }
 
 function Get-PSMutationGlobStart {
@@ -89,6 +90,25 @@ function Get-PSMutationGlobStart {
     return [string[]]$dirs
 }
 
+function Select-PSMutationNewFile {
+    # The matched files that are not in the list yet, noted in Seen and First as they pass.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string[]]$File,
+        # Every name in the list, as written.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.HashSet[string]]$Seen,
+        # The first name of each path when capitals do not count.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.Dictionary[string, string]]$First,
+        [Parameter(Mandatory)] [string]$Root
+    )
+    foreach ($f in $File) {
+        if (-not $Seen.Add($f)) { continue }
+        # A listed path may spell a folder with other capitals than the disk has. That is one file on Windows.
+        if ($First.TryAdd($f, $f) -or (Test-PSMutationCaseTwin -Path (Join-Path $Root $f) -Other (Join-Path $Root $First[$f]))) { $f }
+    }
+}
+
 function Expand-PSMutationPathList {
     # A config list with every pattern replaced by the files it matches: [pscustomobject]@{ Files;
     # Faults; Expanded; Listed }, the last being how many of the files are paths. A path is kept as written, so the checks that already refuse a missing or
@@ -103,18 +123,20 @@ function Expand-PSMutationPathList {
         [Parameter(Mandatory)] [string]$Key
     )
     $files = [System.Collections.Generic.List[string]]::new()
-    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
+    $first = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $faults = [System.Collections.Generic.List[string]]::new()
     $expanded = [System.Collections.Generic.List[object]]::new()
+    $patterns = @(foreach ($e in $Entry) { if ($e -is [string] -and (Test-PSMutationGlob -Value $e)) { $e } })
     # Paths first, so a file both listed and matched keeps the place its explicit entry gives it.
-    foreach ($e in $Entry) {
-        if ($e -is [string] -and (Test-PSMutationGlob -Value $e)) { continue }
+    foreach ($e in @($Entry | Where-Object { $_ -cnotin $patterns })) {
         $files.Add($e)
-        [void]$seen.Add((ConvertTo-PSMutationRootRelative -Path ([string]$e) -Root $Root))
+        $name = ConvertTo-PSMutationRootRelative -Path ([string]$e) -Root $Root
+        [void]$seen.Add($name)
+        [void]$first.TryAdd($name, $name)
     }
     $listed = $files.Count
-    foreach ($e in $Entry) {
-        if (-not ($e -is [string] -and (Test-PSMutationGlob -Value $e))) { continue }
+    foreach ($e in $patterns) {
         # Assigned, not wrapped: the comma-wrapped return would nest inside @().
         $matched = Expand-PSMutationGlob -Pattern $e -Root $Root
         if ($matched.Count -eq 0) {
@@ -122,18 +144,19 @@ function Expand-PSMutationPathList {
             continue
         }
         $expanded.Add([pscustomobject]@{ Pattern = $e; Files = $matched })
-        foreach ($m in $matched) { if ($seen.Add($m)) { $files.Add($m) } }
+        $files.AddRange([string[]]@(Select-PSMutationNewFile -File $matched -Seen $seen -First $first -Root $Root))
     }
     return [pscustomobject]@{ Files = $files.ToArray(); Faults = $faults.ToArray(); Expanded = $expanded.ToArray(); Listed = $listed }
 }
 
 function Get-PSMutationLinkedTwin {
-    # The files a pattern added to `mutate` that are in the list already under another name, through a link.
+    # The files a pattern added to `mutate`, as Name and the Kept name of the same file, that are in the list already under another name, through a link.
     # A pattern also finds what is behind a link, so one that covers a folder and a link to it finds each file
     # twice. Kept is a listed path, then the name without a link in it, because equivalents and baselines use that.
     #
     # Only what a pattern added. A path listed twice is refused later, because its author can take one out.
-    [OutputType([string])]
+    # Two files whose paths differ only in capitals are refused there too, so neither is left out here.
+    [OutputType([pscustomobject])]
     [CmdletBinding()]
     param(
         # The names in `mutate`, relative to Root, the listed ones first.
@@ -143,14 +166,40 @@ function Get-PSMutationLinkedTwin {
     )
     $known = [System.Collections.Generic.Dictionary[string, object]]::new()
     $realRoot = Get-PSMutationRealPath -Path $Root -Known $known
+    $real = [string[]]@(foreach ($f in $File) { Get-PSMutationRealPath -Path ([System.IO.Path]::GetFullPath($f, $realRoot)) -Known $known })
+    $one = Get-PSMutationOneDrivePath -Real $real
     $all = @(for ($i = 0; $i -lt $File.Count; $i++) {
-            $real = Get-PSMutationRealPath -Path ([System.IO.Path]::GetFullPath($File[$i], $realRoot)) -Known $known
-            $rank = $i -lt $Listed ? 0 : ($real -eq [System.IO.Path]::GetFullPath($File[$i], $realRoot) ? 1 : 2)
-            [pscustomobject]@{ Name = $File[$i]; Real = $real; Rank = $rank }
+            $linked = $real[$i] -ne [System.IO.Path]::GetFullPath($File[$i], $realRoot)
+            [pscustomobject]@{ Name = $File[$i]; Real = $one[$i]; Added = $i -ge $Listed; Linked = $linked }
         })
-    $taken = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($rank in 0, 1, 2) {
-        foreach ($f in $all) { if ($f.Rank -eq $rank -and -not $taken.Add($f.Real) -and $rank -gt 0) { $f.Name } }
+    $taken = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($f in @($all | Sort-Object -Property Added, Linked -Stable)) {
+        if ($taken.TryAdd($f.Real, $f) -or -not $f.Added) { continue }
+        $kept = $taken[$f.Real]
+        if (-not (Test-PSMutationCaseTwin -Path $f.Real -Other $kept.Real)) { [pscustomobject]@{ Name = $f.Name; Kept = $kept.Name } }
+    }
+}
+
+function Get-PSMutationLeftOutKeyFault {
+    # The message for a `tests` key that uses the name of a file `mutate` has under another one, or nothing.
+    #
+    # Apart from the check for keys that name no file: that one does not know which name was left out, and
+    # with -Quiet the line about it is not shown.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Key,
+        # What Get-PSMutationLinkedTwin gave.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Twin,
+        [Parameter(Mandatory)] [string]$Root
+    )
+    foreach ($k in $Key) {
+        $name = ConvertTo-PSMutationRootRelative -Path $k -Root $Root
+        foreach ($t in $Twin) {
+            if ($t.Name -ne $name) { continue }
+            return ("'tests' has the key '$k', but 'mutate' has that file as '$($t.Kept)'. A pattern found it under both paths, through a link. " +
+                "Use '$($t.Kept)' as the key, or name '$($t.Name)' in 'mutate' itself.")
+        }
     }
 }
 
@@ -196,8 +245,8 @@ function Resolve-PSMutationConfigPattern {
     # A foreach STATEMENT: a pipeline over an empty list runs its body once, with $null.
     $names = [string[]]@(foreach ($f in $mutate.Files) { ConvertTo-PSMutationRootRelative -Path $f -Root $Root })
     $twins = @(Get-PSMutationLinkedTwin -File $names -Listed $mutate.Listed -Root $Root)
-    if ($twins) { $lines.Add("  mutate leaves out, as another path to a file it already has: $($twins -join ', ')") }
-    $copy.mutate = [string[]]@(foreach ($n in $names) { if ($n -notin $twins) { $n } })
+    if ($twins) { $lines.Add("  mutate leaves out, as another path to a file it already has: $($twins.Name -join ', ')") }
+    $copy.mutate = [string[]]@(foreach ($n in $names) { if ($n -cnotin $twins.Name) { $n } })
     $tests = [ordered]@{}
     foreach ($p in @($Cfg.tests.PSObject.Properties | Where-Object { $_ })) {
         $list = Expand-PSMutationPathList -Entry @($p.Value) -Root $Root -Key "tests['$($p.Name)']"
@@ -206,6 +255,8 @@ function Resolve-PSMutationConfigPattern {
         $tests[$p.Name] = [string[]]$list.Files
     }
     if ($faults.Count -gt 0) { throw (($faults -join '; ') + '. A pattern is a claim about files; one that matches none is a typo or a moved directory.') }
+    $fault = Get-PSMutationLeftOutKeyFault -Key @($tests.Keys) -Twin $twins -Root $Root
+    if ($fault) { throw $fault }
     if ([bool]$Cfg.testsByConvention) { $lines.AddRange([string[]]@(Add-PSMutationConventionTest -Tests $tests -Mutate $copy.mutate -Root $Root)) }
     $copy | Add-Member -NotePropertyName tests -NotePropertyValue ([pscustomobject]$tests) -Force
     return [pscustomobject]@{ Cfg = $copy; Lines = $lines.ToArray() }

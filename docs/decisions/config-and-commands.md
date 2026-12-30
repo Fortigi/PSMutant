@@ -130,12 +130,22 @@
 
 - **A file twice in `mutate`, once through a folder link, is refused when both are paths and left out when a
   pattern found it** (#436). A path can be taken out of the config; a pattern cannot skip a link.
+  A drive made with `subst` is no link, so there a file counts as the same one when it is on another drive and
+  its name, both its times and its content are equal (#445). Content alone would leave out a file of a
+  project with two equal copies. A `tests` key with the name left out is refused, not moved to the kept name:
+  both names can have a key.
+
+- **Two files whose paths differ only in capitals are refused in `mutate`** (#447). Settings, equivalents and reports
+  compare paths without looking at capitals, so a config means the same on Windows and Linux. Two such files would
+  share one entry. A pattern used to take one of them in silence. In a list of tests both work, so both run.
+  Whether they are two is asked of the disk, because a folder on Windows can tell capitals apart too.
 
 - **A subtree that is a link to the top of a drive, or to the project or above, is refused** (#437). One copied
   384 GB to the temp folder before it was stopped. A limit on the size was considered: counting first costs
   time on every run, and any limit is wrong for some project. Links deeper in a subtree are not judged,
   because a package manager may put a link to the project there. The top of a network share is allowed: it
-  is often an ordinary folder.
+  is often an ordinary folder. Through a `subst` drive, the project and the folders above it are known by
+  their two times (#445).
 
 - **`-ChangedFile`, never `-ChangedSince <ref>`.** A diff is not a fact this module can compute:
   it needs a base, and every failure -- shallow clone, detached HEAD, wrong merge base -- happens

@@ -45,6 +45,7 @@
 - -ChangedFile no longer misses a file that mutate reaches through a link to another drive for the same project.
 - The line about changed files that are not on disk is shown with -Quiet too.
 - A file named twice in mutate, once through a folder link, is refused.
+- On Linux, a pattern no longer leaves out a file whose path differs from another only in capitals.
 - A link to a whole drive in sandboxSubtrees is refused.
 - A run stops when coverage of a file with [ ] in its name cannot be trusted.
 - A folder whose name starts with two dots and an invisible character is no longer refused as outside the project.
