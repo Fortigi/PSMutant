@@ -958,14 +958,21 @@ Describe 'Get-PSMutationWorkerEnvironment' {
     AfterEach { Set-TempVariable $script:tempWas }
 
     It 'gives the temp folder on <System> as TMPDIR where that names it, and as what is set, and nothing else' -ForEach @(
-        @{ System = 'Linux'; OnUnix = $true; Set = @{ TEMP = 'x' }; Given = 'TEMP,TMPDIR' }
-        @{ System = 'Windows'; OnUnix = $false; Set = @{ TMP = 'x' }; Given = 'TMP' }
+        @{ System = 'Linux'; OnWindows = $false; Set = @{ TEMP = 'x' }; Given = 'TEMP,TMPDIR' }
+        @{ System = 'Windows'; OnWindows = $true; Set = @{ TMP = 'x' }; Given = 'TMP' }
     ) {
         Set-TempVariable $Set
-        $variables = Get-PSMutationWorkerEnvironment -Temp 'own' -OnUnix $OnUnix
+        $variables = Get-PSMutationWorkerEnvironment -Temp 'own' -OnWindows $OnWindows
         @($variables.Keys | Where-Object { $variables[$_] -eq 'own' } | Sort-Object) -join ',' | Should-Be $Given
         # The two that keep it from PowerShell's startup profile.
         $variables.Count | Should-Be ($Given.Split(',').Count + 2)
+    }
+}
+
+Describe 'Get-PSMutationPipeAddress' {
+    It 'is the file in the other temp folder on Unix, and the name on Windows' {
+        Get-PSMutationPipeAddress -Name 'p' -Temp $TestDrive -OnWindows $false | Should-Be (Join-Path $TestDrive 'CoreFxPipe_p')
+        Get-PSMutationPipeAddress -Name 'p' -Temp $TestDrive -OnWindows $true | Should-Be 'p'
     }
 }
 

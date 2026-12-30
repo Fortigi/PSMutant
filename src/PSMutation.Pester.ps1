@@ -665,16 +665,26 @@ function Get-PSMutationWorkerEnvironment {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string]$Temp,
-        # Whether TMPDIR is what names the temp folder here. A parameter, so a test can ask for both.
-        [bool]$OnUnix = -not $IsWindows
+        # Elsewhere TMPDIR names the temp folder, set or not. A parameter, so a test can ask for both.
+        [bool]$OnWindows = $IsWindows
     )
     $variables = @{ COMPlus_MultiCoreJitMinNumCpus = 'FFFF'; DOTNET_MultiCoreJitMinNumCpus = 'FFFF' }
-    if ($OnUnix) { $variables['TMPDIR'] = $Temp }
+    if (-not $OnWindows) { $variables['TMPDIR'] = $Temp }
     # A name that is not set stays that way, or a test that asks for it finds another machine.
     foreach ($name in 'TMPDIR', 'TMP', 'TEMP') {
         if ([System.Environment]::GetEnvironmentVariable($name)) { $variables[$name] = $Temp }
     }
     return $variables
+}
+
+function Get-PSMutationPipeAddress {
+    # What this process asks for to reach the pipe -Name of a process whose temp folder is -Temp. On Unix a
+    # whole path: a pipe is a file in the temp folder there, and .NET looks in that of the process that asks.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Name, [Parameter(Mandatory)] [string]$Temp, [bool]$OnWindows = $IsWindows)
+    if ($OnWindows) { return $Name }
+    return Join-Path $Temp "CoreFxPipe_$Name"
 }
 
 function Start-PSMutationWorkerProcess {
@@ -734,9 +744,7 @@ function Start-PSMutationWorkerProcess {
     # Asked for while the process runs, which keeps it known to Windows after its end. Without that, 7.0 to
     # 7.3 give no exit code there, and the message about a worker that ended says nothing of the cause.
     $null = $proc.Handle
-    # On Unix with its whole path, because .NET looks for a pipe in the temp folder of the process that asks.
-    $address = $IsWindows ? $pipe : (Join-Path $temp "CoreFxPipe_$pipe")
-    return [pscustomobject]@{ Process = $proc; PipeName = $address; Directory = $dir; Temp = $temp }
+    return [pscustomobject]@{ Process = $proc; PipeName = (Get-PSMutationPipeAddress -Name $pipe -Temp $temp); Directory = $dir; Temp = $temp }
 }
 
 function Get-PSMutationWarmPesterScript {
