@@ -301,7 +301,8 @@ function Test-PSMutationBehindLink {
         back. A hard link counts too: a write to it changes the other file.
 
         Asked from the path up to the sandbox itself, because a link above that, such as the temp folder
-        of macOS, is there before any test runs. $false for a path that is in no sandbox.
+        of macOS, is there before any test runs. $false for a path that is in no sandbox. The folder of a
+        worker process is none, though the sweep knows its owner too.
     #>
     [OutputType([bool])]
     [CmdletBinding()]
@@ -309,7 +310,8 @@ function Test-PSMutationBehindLink {
     $linked = $false
     for ($p = $Path; $p; $p = Split-Path $p -Parent) {
         if ((Get-Item -LiteralPath $p -Force -ErrorAction Ignore).LinkType) { $linked = $true }
-        if ($null -ne (Get-PSMutationSandboxOwnerId -Name (Split-Path $p -Leaf))) { return $linked }
+        $name = Split-Path $p -Leaf
+        if ($name -like 'psmut-sandbox-*' -and $null -ne (Get-PSMutationSandboxOwnerId -Name $name)) { return $linked }
     }
     return $false
 }
