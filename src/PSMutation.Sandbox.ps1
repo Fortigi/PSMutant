@@ -534,9 +534,9 @@ function Get-PSMutationSandboxOwnerId {
     # reclaim what earlier versions left behind, and can be deleted once no machine plausibly still
     # has any.
     if ($Name -match '^psmut-coverage-(\d+)\.xml$') { return [int]$Matches[1] }
-    # A worker process's directory (#309), "psmut-worker-<pid>-<worker>-<random>", and on Unix the
-    # socket file of its pipe beside it. Closing a worker removes both, but a process that a test
-    # started can hold a file there open, and a run can be killed before it closes anything.
+    # A worker process's directory (#309), "psmut-worker-<pid>-<worker>-<random>". Closing a worker removes
+    # it, but a process that a test started can hold a file there open, and a run can be killed before it
+    # closes anything. With CoreFxPipe_ in front it is the socket file that older versions left beside it.
     if ($Name -match '^(CoreFxPipe_)?psmut-worker-(\d+)-\d+-[0-9a-f]+$') { return [int]$Matches[2] }
     return          # emits nothing, so the caller's variable is $null
 }

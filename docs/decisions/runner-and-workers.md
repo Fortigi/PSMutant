@@ -590,9 +590,13 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   there for a moment, and tests with a fixed name in the temp folder are common. It is a folder in the worker's
   own one, so it goes with the worker, together with what a failed test left there.
 
-  - **Set in the process once its runspace is open, not given to it at its start.** On Unix the worker's pipe is a
-    socket file in the temp folder, and this process looks for it in its own. PowerShell has made the `Temp:`
-    drive by then, so that one is made again.
+  - **Given to the process at its start, not set in it later.** Later was tried first. On Unix .NET reads the
+    folder of named pipes once, so tests in the worker could not reach the pipe of a process they started, and
+    waited until they ran out of time. The worker's own pipe is a socket file in that folder too, so this
+    process asks for it by its whole path. Such a path has a length limit, 104 bytes on macOS, which is why
+    the names are short.
+  - **What .NET leaves in the temp folder goes with it.** On Linux each worker that was ended left four files in
+    the user's: two debugger pipes, a diagnostics socket and PowerShell's own pipe.
   - **`TMP` and `TEMP` only where they are set.** Code on Linux may ask for them to learn where it runs.
   - **A single worker keeps the user's temp folder**, because it runs in the user's own process. When it is
     replaced it goes on in a process, with an empty one. Tests that need a file that was there before then

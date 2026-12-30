@@ -8,8 +8,8 @@ Each worker process now has a temp folder of its own. It starts empty, so a test
 in your temp folder must make it. A fixed path elsewhere is still shared. Tests that use many files there can take
 a few percent longer.
 
-**On Windows a run with several workers no longer leaves small folders in the temp folder.** They stayed until the
-next run.
+**A run with several workers no longer leaves files in the temp folder.** On Windows small folders stayed until the
+next run, and on Linux four small files for each worker stayed for good.
 
 **`-ChangedFile` no longer misses a file that `mutate` reaches through a link to another drive for the same project.**
 On Windows a folder in the project can be a link to a drive made with `subst`. The changed file then matched

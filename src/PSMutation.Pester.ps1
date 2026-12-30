@@ -376,8 +376,6 @@ function Close-PSMutationWorkerProcess {
     # lead to the user's own files. Not waited for. On Windows Start-Process keeps the redirected files
     # open in THIS process until a garbage collection, so what stays is tried again at the end of the run.
     Remove-PSMutationSandbox -SandboxRoot $worker.Directory
-    # On Unix the pipe is a socket file, which a killed server never removes.
-    Remove-Item -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) "CoreFxPipe_$($worker.PipeName)") -Force -ErrorAction Ignore
 }
 
 function Resume-PSMutationWorkerBreakpoint {
@@ -552,32 +550,6 @@ function Test-PSMutationWorkerEnded {
         $script:PSMutationWarmProcess[$WorkerId].Process.WaitForExit($script:PSMutationWorkerEndWaitMs)
 }
 
-function Set-PSMutationTempFolder {
-    # Make -Path the temp folder of the process this runs in. Its TEXT runs in a worker process, once its
-    # runspace is open, so it calls nothing of this module.
-    #
-    # Not given to the process at its start: on Unix its pipe is a socket file in the temp folder, and
-    # this process looks for that file in its own.
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
-        Justification = 'Changes only the worker process it runs in, which this module started.')]
-    [OutputType([void])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [string]$Path,
-        # Whether TMPDIR is what names the temp folder here. A parameter, so a test can ask for both.
-        [bool]$OnUnix = -not $IsWindows
-    )
-    # A name that is not set stays that way, or a test that asks for it finds another machine.
-    foreach ($name in 'TMPDIR', 'TMP', 'TEMP') {
-        if ([System.Environment]::GetEnvironmentVariable($name) -or ($OnUnix -and $name -eq 'TMPDIR')) {
-            [System.Environment]::SetEnvironmentVariable($name, $Path)
-        }
-    }
-    # PowerShell gave the drive its folder when the runspace opened, which was before this.
-    Remove-PSDrive -Name Temp -Force -ErrorAction Ignore
-    $null = New-PSDrive -Name Temp -PSProvider FileSystem -Root $Path -Scope Global
-}
-
 function New-PSMutationWarmShell {
     # One attempt at a worker's shell, with Pester imported. On a throw, the caller ends the
     # worker's process.
@@ -618,12 +590,6 @@ function New-PSMutationWarmShell {
     }
     $shell = [PowerShell]::Create()
     $shell.Runspace = $rs
-    # A temp folder of its own for a worker process. Shared, a file at a fixed name there that a test in
-    # one worker leaves for a moment fails a test in another, and that mutant counts as killed.
-    if ($Process) {
-        [void]$shell.AddScript(${function:Set-PSMutationTempFolder}.ToString()).
-            AddParameter('Path', $script:PSMutationWarmProcess[$WorkerId].Temp).AddStatement()
-    }
     # Started where an in-process runspace starts: the process's current directory. A worker
     # process starts in the user's home instead, measured, and a suite reading a relative path
     # would read it from there.
@@ -681,6 +647,36 @@ function New-PSMutationWorkerRunspace {
 $script:PSMutationWorkerOpenTimeoutMs = 60000
 
 
+function Get-PSMutationWorkerEnvironment {
+    # The environment variables a worker process starts with, beside those of this process: name -> value.
+    #
+    # Its temp folder is its own. Shared, a file at a fixed name there that a test in one worker has for a
+    # moment fails a test in another, and that mutant counts as killed. Given at the start and not set later:
+    # on Unix .NET reads the folder of named pipes once, so a process that got it later could not reach the
+    # pipe of one it starts, and PowerShell makes its Temp: drive when a runspace opens.
+    #
+    # Without PowerShell's startup profile, a file in the user's cache that every pwsh reads
+    # and rewrites in place. On Linux a damaged one aborts each new process while it starts --
+    # measured: an assembly name cut short in it gives exit code 134 -- so starting another worker
+    # cannot help. .NET leaves the profile alone on a machine with fewer processors than this
+    # setting, a hexadecimal number. Both spellings: .NET Core 3.1 and 5 (PowerShell 7.0 and 7.1)
+    # know only COMPlus_, and a DOTNET_ value of the user's own wins over it from .NET 6.
+    [OutputType([hashtable])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Temp,
+        # Whether TMPDIR is what names the temp folder here. A parameter, so a test can ask for both.
+        [bool]$OnUnix = -not $IsWindows
+    )
+    $variables = @{ COMPlus_MultiCoreJitMinNumCpus = 'FFFF'; DOTNET_MultiCoreJitMinNumCpus = 'FFFF' }
+    if ($OnUnix) { $variables['TMPDIR'] = $Temp }
+    # A name that is not set stays that way, or a test that asks for it finds another machine.
+    foreach ($name in 'TMPDIR', 'TMP', 'TEMP') {
+        if ([System.Environment]::GetEnvironmentVariable($name)) { $variables[$name] = $Temp }
+    }
+    return $variables
+}
+
 function Start-PSMutationWorkerProcess {
     <#
     .SYNOPSIS
@@ -691,20 +687,20 @@ function Start-PSMutationWorkerProcess {
         The process ends by itself once the process that started it is gone, so a run that is killed does not leave its workers behind -- which
         a PowerShellProcessInstance's worker did on its own, by losing its standard input.
 
-        The pipe name is unique to this process AND to this start. It stays short, because on Unix
-        the pipe is a socket file in the temp directory and its path has a length limit (104 bytes
-        on macOS).
+        The pipe name is unique to this start. It is short, and so is the name of the temp folder, because
+        on Unix the pipe is a socket file in that folder and its path has a length limit (104 bytes on
+        macOS, where the user's temp folder takes about half).
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Starts a worker process this module owns and ends; there is no user state to confirm.')]
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [int]$WorkerId)
-    # Random, so a renewed worker never meets the pipe of the one it replaces, and short: Get-Random
-    # gives at most ten digits.
-    $name = 'psmut-worker-{0}-{1}-{2}' -f $PID, $WorkerId, (Get-Random)
+    # Random, so a renewed worker never meets the pipe of the one it replaces.
+    $pipe = '{0:x8}' -f (Get-Random)
+    $name = "psmut-worker-$PID-$WorkerId-$pipe"
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) $name
-    $temp = Join-Path $dir 'temp'
+    $temp = Join-Path $dir 't'
     $null = New-Item -ItemType Directory -Path $dir, $temp -ErrorAction Stop
     $stdin = Join-Path $dir 'stdin'
     $null = New-Item -ItemType File -Path $stdin
@@ -716,21 +712,16 @@ function Start-PSMutationWorkerProcess {
     # -NoNewWindow: on Windows the process then has no console of its own; without it every worker
     # would open a window.
     #
-    # Started without PowerShell's startup profile, a file in the user's cache that every pwsh reads
-    # and rewrites in place. On Linux a damaged one aborts each new process while it starts --
-    # measured: an assembly name cut short in it gives exit code 134 -- so starting another worker
-    # cannot help. .NET leaves the profile alone on a machine with fewer processors than this
-    # setting, a hexadecimal number. Both spellings: .NET Core 3.1 and 5 (PowerShell 7.0 and 7.1)
-    # know only COMPlus_, and a DOTNET_ value of the user's own wins over it from .NET 6. Set here and
-    # put back, because Start-Process takes an environment only from PowerShell 7.4.
+    # Its environment is set here and put back, because Start-Process takes one only from PowerShell 7.4.
+    $variables = Get-PSMutationWorkerEnvironment -Temp $temp
     $before = @{}
-    foreach ($setting in 'COMPlus_MultiCoreJitMinNumCpus', 'DOTNET_MultiCoreJitMinNumCpus') {
+    foreach ($setting in $variables.Keys) {
         $before[$setting] = [System.Environment]::GetEnvironmentVariable($setting)
     }
     try {
-        foreach ($setting in $before.Keys) { [System.Environment]::SetEnvironmentVariable($setting, 'FFFF') }
+        foreach ($setting in $before.Keys) { [System.Environment]::SetEnvironmentVariable($setting, $variables[$setting]) }
         $proc = Start-Process -FilePath $pwsh -PassThru -NoNewWindow `
-            -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $name, '-Command', $watch `
+            -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', $watch `
             -RedirectStandardInput $stdin -RedirectStandardOutput (Join-Path $dir 'stdout') -RedirectStandardError (Join-Path $dir 'stderr')
     }
     # NullString, because PowerShell hands a string parameter '' for $null, and from .NET 9 that sets
@@ -743,7 +734,9 @@ function Start-PSMutationWorkerProcess {
     # Asked for while the process runs, which keeps it known to Windows after its end. Without that, 7.0 to
     # 7.3 give no exit code there, and the message about a worker that ended says nothing of the cause.
     $null = $proc.Handle
-    return [pscustomobject]@{ Process = $proc; PipeName = $name; Directory = $dir; Temp = $temp }
+    # On Unix with its whole path, because .NET looks for a pipe in the temp folder of the process that asks.
+    $address = $IsWindows ? $pipe : (Join-Path $temp "CoreFxPipe_$pipe")
+    return [pscustomobject]@{ Process = $proc; PipeName = $address; Directory = $dir; Temp = $temp }
 }
 
 function Get-PSMutationWarmPesterScript {

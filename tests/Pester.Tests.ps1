@@ -944,45 +944,28 @@ Describe 'retiring a timed-out runspace without waiting for it (#250)' {
     }
 }
 
-Describe 'Set-PSMutationTempFolder' {
-    # The variables and the drive are put back: they are those of the process that runs the tests.
+Describe 'Get-PSMutationWorkerEnvironment' {
     BeforeAll {
         $script:tempNames = 'TMPDIR', 'TMP', 'TEMP'
         $script:tempWas = @{}
         foreach ($n in $script:tempNames) { $script:tempWas[$n] = [System.Environment]::GetEnvironmentVariable($n) }
-        $script:driveWas = (Get-PSDrive -Name Temp).Root
         function Set-TempVariable {
             [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Test helper.')]
             param($Values)
             foreach ($n in $script:tempNames) { [System.Environment]::SetEnvironmentVariable($n, $Values[$n] ?? [NullString]::Value) }
         }
     }
-    AfterEach {
-        Set-TempVariable $script:tempWas
-        Remove-PSDrive -Name Temp -Force
-        $null = New-PSDrive -Name Temp -PSProvider FileSystem -Root $script:driveWas -Scope Global
-    }
+    AfterEach { Set-TempVariable $script:tempWas }
 
-    It 'changes TMPDIR and what is set on <System>, and leaves the rest unset' -ForEach @(
-        @{ System = 'Linux'; OnUnix = $true; Set = @{ TEMP = 'x' }; Changed = 'TMPDIR,TEMP' }
-        @{ System = 'Windows'; OnUnix = $false; Set = @{ TMP = 'x' }; Changed = 'TMP' }
+    It 'gives the temp folder on <System> as TMPDIR where that names it, and as what is set, and nothing else' -ForEach @(
+        @{ System = 'Linux'; OnUnix = $true; Set = @{ TEMP = 'x' }; Given = 'TEMP,TMPDIR' }
+        @{ System = 'Windows'; OnUnix = $false; Set = @{ TMP = 'x' }; Given = 'TMP' }
     ) {
-        $path = Join-Path $TestDrive "own-$System"
-        New-Item -ItemType Directory -Path $path | Out-Null
         Set-TempVariable $Set
-        Set-PSMutationTempFolder -Path $path -OnUnix $OnUnix
-        $now = foreach ($n in $script:tempNames) { if ([System.Environment]::GetEnvironmentVariable($n) -eq $path) { $n } }
-        $all = foreach ($n in $script:tempNames) { if ([System.Environment]::GetEnvironmentVariable($n)) { $n } }
-        $now -join ',' | Should-Be $Changed
-        $all -join ',' | Should-Be $Changed
-        (Get-PSDrive -Name Temp).Root.TrimEnd('\', '/') | Should-Be $path
-    }
-
-    It 'changes the temp folder that .NET uses here' {
-        $path = Join-Path $TestDrive 'own-here'
-        New-Item -ItemType Directory -Path $path | Out-Null
-        Set-PSMutationTempFolder -Path $path
-        [System.IO.Path]::GetTempPath().TrimEnd('\', '/') | Should-Be $path
+        $variables = Get-PSMutationWorkerEnvironment -Temp 'own' -OnUnix $OnUnix
+        @($variables.Keys | Where-Object { $variables[$_] -eq 'own' } | Sort-Object) -join ',' | Should-Be $Given
+        # The two that keep it from PowerShell's startup profile.
+        $variables.Count | Should-Be ($Given.Split(',').Count + 2)
     }
 }
 
@@ -1010,12 +993,14 @@ Describe 'a worker in a process of its own (#256)' {
         # and the settings that say so stay out of the caller's environment.
         $out[3] | Should-Be 'FFFF'
         $out[4] | Should-Be 'FFFF'
-        # A temp folder of its own, empty and in the folder that goes when the worker is closed.
+        # A temp folder of its own, in the folder that goes when the worker is closed.
         $mine = $script:PSMutationWarmProcess[20]
-        $temp = Join-Path $mine.Directory 'temp'
+        $temp = $mine.Temp
+        Split-Path -Parent $temp | Should-Be $mine.Directory
         $out[5].TrimEnd('\', '/') | Should-Be $temp
         $out[6].TrimEnd('\', '/') | Should-Be $temp
-        @(Get-ChildItem -LiteralPath $temp -Name) | Should-BeCollection @('left')
+        Test-Path -LiteralPath (Join-Path $temp 'left') | Should-BeTrue
+        [System.IO.Path]::GetTempPath().TrimEnd('\', '/') | Should-NotBe $temp
         [System.Environment]::GetEnvironmentVariable('COMPlus_MultiCoreJitMinNumCpus') | Should-Be $com
         [System.Environment]::GetEnvironmentVariable('DOTNET_MultiCoreJitMinNumCpus') | Should-Be $dotnet
         Should-BeFalse -Actual (Test-PSMutationWorkerExited -WorkerId 20)
@@ -1299,7 +1284,6 @@ Describe 'the standard streams of a worker process (#309)' {
         $worker = $script:PSMutationWarmProcess[31]
         Test-Path -LiteralPath $worker.Directory | Should-BeTrue
         Get-PSMutationSandboxOwnerId -Name (Split-Path -Leaf $worker.Directory) | Should-Be $PID
-        Get-PSMutationSandboxOwnerId -Name "CoreFxPipe_$($worker.PipeName)" | Should-Be $PID
         # A test can leave a link to a file of the user's own in the temp folder, which keeps its read-only
         # mark. A plain Remove-Item -Force takes that away.
         $own = Join-Path $TestDrive 'own.txt'
@@ -1311,7 +1295,6 @@ Describe 'the standard streams of a worker process (#309)' {
         Should-BeTrue -Actual $worker.Process.WaitForExit(5000)
         # Known after its end too, for the message about a worker that did not start.
         $worker.Process.ExitCode | Should-NotBeNull
-        Test-Path -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) "CoreFxPipe_$($worker.PipeName)") | Should-BeFalse
         # On Windows Start-Process holds the redirected files open until a garbage collection, so there the
         # end of the run removes the directory.
         Remove-PSMutationDoneSandbox
