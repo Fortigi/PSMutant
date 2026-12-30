@@ -10,6 +10,12 @@ that file.
 **The line about changed files that are not on disk is shown with `-Quiet` too.** It is right for a deleted file. For
 a damaged name or a submodule it is the only sign that nothing was checked.
 
+**In the SARIF log, a file with a space, a `#` or a `%` in its name is found again.** The name was written as it is,
+while the format asks for an encoded one. Code scanning then showed the finding at another file or at none.
+
+**A report that PowerShell would cut off is refused.** PowerShell's own conversion to JSON writes a type name in place
+of what lies too deep, without an error. No such report is known; the run now stops instead of writing one.
+
 **A file named twice in `mutate`, once through a folder link, is refused.** It was mutated twice and counted double in
 the score. When a pattern such as `**/*.ps1` finds a file twice that way, it is taken once, and the run says so.
 A key in `tests` that uses the name left out stops the run, with a message that gives the name to use.

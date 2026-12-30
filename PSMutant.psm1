@@ -11,6 +11,9 @@
 
 $src = Join-Path $PSScriptRoot 'src'
 foreach ($file in @(
+        # The same files as in PSComplexity: where a path leads, and writing a document.
+        'shared/Link.ps1'
+        'shared/Document.ps1'
         # Foundations: what a mutant is, where it runs, and what a run was asked to do.
         'PSMutation.Operators.ps1'
         'PSMutation.Sandbox.ps1'

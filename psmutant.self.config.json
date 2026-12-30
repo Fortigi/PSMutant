@@ -27,7 +27,9 @@
     "src/PSMutation.Runner.ps1",
     "src/PSMutation.Preparation.ps1",
     "src/Invoke-PSMutation.ps1",
-    "src/PSMutation.Sandbox.ps1"
+    "src/PSMutation.Sandbox.ps1",
+    "src/shared/Document.ps1",
+    "src/shared/Link.ps1"
   ],
   "tests": {
     "src/PSMutation.Operators.ps1": [
@@ -84,6 +86,12 @@
     "src/PSMutation.Sandbox.ps1": [
       "tests/Sandbox.Tests.ps1",
       "tests/SandboxSweep.Tests.ps1"
+    ],
+    "src/shared/Document.ps1": [
+      "tests/Document.Tests.ps1"
+    ],
+    "src/shared/Link.ps1": [
+      "tests/Link.Tests.ps1"
     ]
   },
   "coveredLinesOnly": true,
@@ -104,20 +112,16 @@
   ],
   "_equivalentsComment": "Mutants that provably cannot change behaviour, excluded from the denominator so the score means 'every catchable fault is caught'. Each needs a reason, and the run FAILS if one is ever killed or stops existing - a declaration is a checkable claim, not a mute button. Everything else here was killed by a test; nothing is listed merely because it was inconvenient. ONE DECLARATION RETIRED IN #3: `$isDeclared -> $true` in Get-PSMutationScore argued that counting undeclared keys into $matched could not be observed, because $matched is only read for keys that are declared. True when written. It stopped being true when the key became $null for an undeclared mutant -- $matched[$null] throws -- so the suite now kills all three of those mutants and the claim was removed rather than re-keyed. A declaration is a checkable claim, and this is what it looks like when one stops being needed.",
   "equivalents": {
-    "src/PSMutation.Report.ps1:Save-PSMutationReportDocument:6 -> 7": "ConvertTo-Json -Depth N and -Depth N+1 emit byte-identical output for any object graph shallower than N. Both report shapes nest 4 deep at their worst (root -> mutants[] -> row -> scalar), so 6 and 7 cannot differ. Killing this would need a fixture built for no purpose but to out-nest the serializer, which would assert nothing about the report. ONE DECLARATION, NOT TWO: this used to be declared separately against Write-PSMutationReport and Write-PSMutationRecheckReport, which held a copy each of the same write. Both went stale the moment the write moved into one function -- the run said so, naming them -- which is the function-keyed form working as intended.",
+    "src/shared/Document.ps1:Save-SharedDocument:100 -> 99": "The second text is only compared with the one cut off at depth 12: every greater depth gives the same text when nothing was cut off at 12, and another one when something was.",
     "src/PSMutation.Report.ps1:Get-PSMutationDeclaredEquivalent:$null -eq $Equivalents -> $false": "An early return, not a decision. With $Equivalents null, $null.PSObject is null and so is .Properties, so the foreach below runs zero times and returns the same empty map the guard returns directly - verified by running the loop with the guard removed. Forcing the condition false therefore cannot change the output for any input. (Forcing it TRUE is killed: it would return an empty map even when declarations exist.)",
     "src/PSMutation.Config.ps1:Get-PSMutationConfigTypeFault:10 -> 11": "ConvertTo-Json -Depth N and -Depth N+1 emit byte-identical output for any object graph shallower than N. A config nests 3 deep at its worst (root -> tests -> file -> array of strings), so 10 and 11 cannot differ. The depth is 10 rather than the default 2 because the default TRUNCATES silently, and a truncated config would validate against the schema as though the missing part were absent; killing this mutant would need a config built to out-nest the serialiser, which no real config can be.",
     "src/PSMutation.Operators.ps1:Get-PSMutationBooleanCandidate:default -> { $false }": "The default clause here assigns $null -- `default { $null }` -- which is exactly what a switch yields when NOTHING matches. Forcing the clause never to match therefore produces the same $flip for the same input, and `if (-not $flip) { continue }` takes the same branch. Exposed by 0.4.0 teaching ConditionForcing to reach `default` at all; it is this module's own source being measured by its own new operator, and the mutant is equivalent by construction rather than untested. The OTHER direction is not declared and is killed: forcing `{ $true }` makes the default match alongside the specific clause, and a switch collects every matched clause, so $flip becomes a two-element array and the emitted mutant text changes.",
     "src/PSMutation.Pester.ps1:Restore-WorkerState:\"$($now.Env[$n])\" -cne \"$($Was.Env[$n])\" -> $true": "Setting an environment variable to the value it already has changes nothing, so forcing the comparison sets every variable again and the result is the same. The comparison is there for .NET 8 and older, where setting an EMPTY value removes the variable: without it, a variable the caller has set to nothing would be gone after the first mutant. .NET 9 and later keep it, so no test can tell the two apart there.",
     "src/PSMutation.Runner.ps1:Restore-PSMutationEnvironment:\"$($now[$n])\" -cne \"$($Was[$n])\" -> $true": "The twin of Restore-WorkerState, in the process of the run itself: setting a variable to the value it already has changes nothing on .NET 9 and later, and on .NET 8 and older the comparison keeps a variable whose value is empty.",
-    "src/PSMutation.Sarif.ps1:Save-PSMutationSarifDocument:10 -> 11": "ConvertTo-Json -Depth N and -Depth N+1 emit byte-identical output for any object graph shallower than N. A SARIF log nests nine levels at its deepest (root -> runs -> run -> results -> result -> locations -> location -> physicalLocation -> artifactLocation), so 10 and 11 both serialise it whole. The value that MATTERS is the floor, and tests/Sarif.Tests.ps1 pins it by reading the deepest leaf back as a string rather than a .NET type name.",
-    "src/PSMutation.Report.ps1:Save-PSMutationReportDocument:6 -> 5": "The N-1 twin of the 6 -> 7 declaration: both report shapes nest 4 deep at their worst, so any depth from 4 up writes the same bytes, and 5 is still above it.",
-    "src/PSMutation.Sarif.ps1:Save-PSMutationSarifDocument:10 -> 9": "The N-1 twin of the 10 -> 11 declaration. Measured on this repo's own 2310-mutant run: the SARIF log is byte-identical at -Depth 8, 9, 10 and 11, and first differs at 7.",
     "src/PSMutation.Config.ps1:Get-PSMutationConfigTypeFault:10 -> 9": "The N-1 twin of the 10 -> 11 declaration: a config nests 3 deep at its worst, so 9 serialises it as completely as 10.",
     "src/PSMutation.Sarif.ps1:Export-PSMutationSarif:0 -> (-1)": "Get-PSMutationSarifDocument builds exactly one run, so runs[0] and runs[-1] are the same run.",
     "src/PSMutation.Config.ps1:Get-PSMutationSandboxPlan:0 -> (-1)": "Starting at -1 adds one pass at the last index, which writes the same pair the loop's last pass writes again. The list is never empty here: the config schema requires at least one mutate entry.",
-    "src/PSMutation.Inline.ps1:Get-PSMutationTokenIndexAt:0 -> (-1)": "BinarySearch returns the bitwise complement of the insertion point when there is no match, which is -1 only for insertion at 0. Admitting -1 as a hit returns -1, exactly what the miss arm returns.",
-    "src/PSMutation.MutationTestingReport.ps1:Save-PSMutationMutationTestingDocument:6 -> 7": "ConvertTo-Json -Depth N and N+1 write the same bytes for a graph no deeper than N, and a mutation testing report nests a position's fields exactly 6 deep. The value that matters is the floor: at 5 the positions vanish, and the suite reads a column back."
+    "src/PSMutation.Inline.ps1:Get-PSMutationTokenIndexAt:0 -> (-1)": "BinarySearch returns the bitwise complement of the insertion point when there is no match, which is -1 only for insertion at 0. Admitting -1 as a hit returns -1, exactly what the miss arm returns."
   },
   "thresholds": {
     "high": 85,

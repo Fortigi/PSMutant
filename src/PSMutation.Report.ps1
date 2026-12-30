@@ -300,8 +300,8 @@ function Invoke-PSMutationSurvivorBaseline {
         # a codebase that is already red is the whole use case, and refusing would make the first
         # run impossible -- PHPStan's --generate-baseline takes the same stance. It cannot launder
         # a regression, because the next run compares against what was recorded.
-        Save-PSMutationReportDocument -Document (Get-PSMutationUpdatedSurvivorBaseline -Results $Results) `
-            -ReportPath $BaselinePath
+        Save-SharedDocument -Document (Get-PSMutationUpdatedSurvivorBaseline -Results $Results) `
+            -Path $BaselinePath
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Muted' `
                 -Text ("  Recorded {0} accepted survivor(s) to {1}." -f `
                     @($Results | Where-Object Status -eq 'Survived').Count, $BaselinePath))
@@ -1068,33 +1068,6 @@ function Add-PSMutationReportScope {
     }
 }
 
-function Save-PSMutationReportDocument {
-    <#
-    .SYNOPSIS
-        Serialise a report document to disk, failing the run when it cannot be written.
-    #>
-    param(
-        [Parameter(Mandatory)] [object]$Document,
-        [Parameter(Mandatory)] [string]$ReportPath
-    )
-    # Both statements below are NON-TERMINATING by default, and that is the whole point of
-    # this function. A reportPath that is absolute, holds a wildcard bracket, is read-only or
-    # is locked must not print "Report: <path>" for a file nothing has written, and exit 0 --
-    # a green run with no artifact, in the one durable thing a consumer's CI reads.
-    #
-    # .NET rather than New-Item for the directory: New-Item has no -LiteralPath, so a bracket
-    # in the path is a wildcard to it, and it reports failure without stopping the run.
-    #
-    # The full path first: a file name alone has no folder to create, and .NET would create the
-    # folder of a relative path in the folder the process started in, not in the current location.
-    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
-    [System.IO.Directory]::CreateDirectory((Split-Path -Parent $full)) | Out-Null
-    # -LiteralPath so a bracket is a character rather than a character class, and
-    # -ErrorAction Stop so the run dies at the real error instead of carrying on to report a
-    # score for output that does not exist.
-    $Document | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $full -ErrorAction Stop
-}
-
 function ConvertTo-PSMutationList {
     <#
     .SYNOPSIS
@@ -1308,7 +1281,7 @@ function Write-PSMutationReport {
         $document | Add-Member -NotePropertyName incremental -NotePropertyValue $Incremental
         $document | Add-Member -NotePropertyName reused -NotePropertyValue @($Results | Where-Object { $_.PSObject.Properties['Reused'] }).Count
     }
-    Save-PSMutationReportDocument -Document $document -ReportPath $ReportPath
+    Save-SharedDocument -Document $document -Path $ReportPath
     return $summary
 }
 
@@ -1379,7 +1352,7 @@ function Write-PSMutationPartialReport {
         unnamedKillsRepeated = $true
         mutants       = $Results
     }
-    Save-PSMutationReportDocument -Document $document -ReportPath $ReportPath
+    Save-SharedDocument -Document $document -Path $ReportPath
     return $ReportPath
 }
 

@@ -510,7 +510,7 @@ function Write-PSMutationRecheckReport {
         operators          = @($Operators | Sort-Object)
         mutants            = $Results
     }
-    Save-PSMutationReportDocument -Document $document -ReportPath $ReportPath
+    Save-SharedDocument -Document $document -Path $ReportPath
     # ExitCode and FailureReason are here so the two shapes share a field a caller can branch on
     # without first knowing which mode it asked for. With no field in common,
     # `if ($result.ExitCode -ne 0) { throw }` -- the idiom this module's own README teaches --
@@ -794,7 +794,7 @@ function Invoke-PSMutationRecheckRun {
                 [Environment]::NewLine + 'A merge carries over the status of every mutant this run did ' +
                 'not evaluate. Run the full set to get a report that measured all of them.')
         }
-        Save-PSMutationReportDocument -ReportPath $RecheckFrom -Document (
+        Save-SharedDocument -Path $RecheckFrom -Document (
             Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -TestFileLength $testLength -MergedAt $made.generatedAt -Equivalents $Equivalents `
                 -IgnoredRow @($Exclusion.IgnoredRow | Where-Object { $_ }))
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Muted' `
