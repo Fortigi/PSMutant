@@ -435,10 +435,13 @@ function Invoke-PSMutationRun {
             -TimeoutSeconds $ctx.TimeoutSeconds -SandboxRoot $sandbox -WorkerSandbox $workerSandbox
         $timeoutByFile = Get-PSMutationTimeoutByFile -Cfg $cfg -FileSeconds $fileSeconds
         $provArgs.PerMutantTimeoutSeconds = Get-PSMutationLargestTimeout -TimeoutByFile $timeoutByFile -Fallback $ctx.TimeoutSeconds
+        # From the longest limit any mutant has: a suite can be slower in a worker than in the baseline.
+        $deadline = Get-PSMutationRunDeadlineBudget -Cfg $cfg -CandidateCount $cands.Count -BaselineSeconds $ctx.Baseline.DurationSeconds `
+            -TimeoutSeconds ([math]::Max($ctx.TimeoutSeconds, $provArgs.PerMutantTimeoutSeconds)) -Workers $ctx.Workers
         $partial = [System.Collections.Generic.List[object]]::new()
         $done = $false
         try {
-            $results = Invoke-PSMutationLoop @exec -TimeoutByFile $timeoutByFile -TestsByFile $t.TestsByFile -AllTests $t.AllTests -Sink $partial -RecordAllKillers:$($ctx.RecordAllKillers) -WorkerSandbox $workerSandbox -DeadlineSeconds (Get-PSMutationRunDeadlineBudget -Cfg $cfg -CandidateCount $cands.Count -TimeoutSeconds $ctx.TimeoutSeconds -BaselineSeconds $ctx.Baseline.DurationSeconds -Workers $ctx.Workers)
+            $results = Invoke-PSMutationLoop @exec -TimeoutByFile $timeoutByFile -TestsByFile $t.TestsByFile -AllTests $t.AllTests -Sink $partial -RecordAllKillers:$($ctx.RecordAllKillers) -WorkerSandbox $workerSandbox -DeadlineSeconds $deadline -DeadlineGrows:($null -eq $cfg.runTimeoutSeconds)
             $done = $true
         }
         finally {

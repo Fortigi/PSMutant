@@ -1303,11 +1303,11 @@ Describe 'Get-PSMutationWorkerGreenFault' {
     It 'says an unmutated suite that overran would time out every mutant' {
         $f = Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'TimedOut'; Killers = @() }) `
             -Suite @('a.Tests.ps1') -WorkerId 1 -TimeoutSeconds 7
-        $f | Should-Be 'The unmutated covering suite did not finish within the per-mutant timeout of 7 s: a.Tests.ps1 in worker 1. Every mutant it covers would time out, and a timeout scores with the kills.'
+        $f | Should-Be 'The unmutated covering suite did not finish within the per-mutant timeout of 7 s: a.Tests.ps1 in worker 1. Every mutant it covers would time out, and a timeout scores with the kills. When it is only slow here, raise timeoutFloorSeconds or timeoutFactor.'
     }
 
     It 'says of a <Result> suite that passed before that something may have been left behind' -ForEach @(
-        @{ Result = 'TimedOut'; End = 'a timeout scores with the kills.' }
+        @{ Result = 'TimedOut'; End = 'raise timeoutFloorSeconds or timeoutFactor.' }
         @{ Result = 'Crashed'; End = 'scored Killed by that rather than by a test.' }
     ) {
         # Without it the reader looks for a limit that is too short, or for an exit call.

@@ -17,7 +17,14 @@ message names the test that fails on it. Until now every later mutant counted as
 `AfterEach` or `AfterAll`, which also run after a failure.
 
 **A run with tests that hang before the first mutant stops sooner with several workers.** PSMutant waited for one
-worker after another, so their time limits added up, and a worker that ended was noticed late.
+worker after another, so their time limits added up, and a worker that ended was noticed late. A worker that was
+not the first also got extra time that way. When your tests need almost their whole limit, a run can now stop with
+"did not finish within the per-mutant timeout". Raise `timeoutFloorSeconds` or `timeoutFactor` then.
+
+**A small project on a slow machine is no longer stopped as if it hangs.** The limit for a whole run did not count
+the time for new workers after a mutant ran out of time, and with a low `timeoutFloorSeconds` that could be
+enough to pass it, even when every mutant had its verdict. The limit now grows with that work. One that you set yourself
+with `runTimeoutSeconds` stays as it is, but no longer stops a run whose last mutant is done.
 
 **A run no longer deletes the files of another run after the system clock was set back.** Every run first cleans up
 what runs that were killed left behind. When the clock had been set back by more than two seconds, or summer

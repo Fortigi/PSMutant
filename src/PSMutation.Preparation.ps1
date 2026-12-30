@@ -802,7 +802,7 @@ function Get-PSMutationWorkerGreenFault {
     $left = $Again ? (' It passed there before, so a test file may leave something behind that causes this, such as a ' +
         'process, a lock or a file -- this suite itself or another one.') : ''
     if ($Run.Result -eq 'TimedOut') {
-        return "The unmutated covering suite did not finish within the per-mutant timeout of $TimeoutSeconds s: $where. Every mutant it covers would time out, and a timeout scores with the kills.$left"
+        return "The unmutated covering suite did not finish within the per-mutant timeout of $TimeoutSeconds s: $where. Every mutant it covers would time out, and a timeout scores with the kills. When it is only slow here, raise timeoutFloorSeconds or timeoutFactor.$left"
     }
     if ($Run.Result -eq 'Crashed') {
         return "The unmutated covering suite ended the worker process running it: $where. Something in it calls [Environment]::Exit or overflows the stack, and every mutant it covers would be scored Killed by that rather than by a test.$left"

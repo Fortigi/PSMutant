@@ -660,7 +660,9 @@ Describe 'Invoke-PSMutation' {
         Mock Assert-PSMutationWorkerGreen { @{ 'x.ps1' = 10.0; 'y.ps1' = 0.1 } }
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet | Out-Null
         Should-Invoke Invoke-PSMutationLoop -Exactly 1 -ParameterFilter {
-            $TimeoutByFile['x.ps1'] -eq 40 -and $TimeoutByFile['y.ps1'] -eq 15 -and $TimeoutSeconds -eq 15
+            $TimeoutByFile['x.ps1'] -eq 40 -and $TimeoutByFile['y.ps1'] -eq 15 -and $TimeoutSeconds -eq 15 -and
+            # The limit of the whole run follows the longest one: 2 + 2 mutants x 40 x 3.
+            $DeadlineSeconds -eq 242 -and $DeadlineGrows
         }
         (Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json).durations.perMutantTimeoutSeconds |
             Should-Be 40
@@ -676,6 +678,19 @@ Describe 'Invoke-PSMutation' {
         Mock Assert-PSMutationWorkerGreen { @{ 'x.ps1' = 10.0 } }
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet | Out-Null
         Should-Invoke Invoke-PSMutationLoop -Exactly 1 -ParameterFilter { $TimeoutByFile['x.ps1'] -eq 40 -and $TimeoutSeconds -eq 16 }
+    }
+
+    It 'takes the longer limit for the whole run when the files have shorter ones, and lets one of the config stand' {
+        # Factor 4: 10s in the baseline gives 40, 0.1s in a worker the floor of 15. 10 + 2 x 40 x 3 = 250.
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 10.0; WallSeconds = 10.0; CoveredLines = @{} } }
+        Mock Assert-PSMutationWorkerGreen { @{ 'x.ps1' = 0.1 } }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet | Out-Null
+        Should-Invoke Invoke-PSMutationLoop -Exactly 1 -ParameterFilter { $DeadlineSeconds -eq 250 -and $DeadlineGrows }
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg | Add-Member -NotePropertyName runTimeoutSeconds -NotePropertyValue 0
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet | Out-Null
+        Should-Invoke Invoke-PSMutationLoop -Exactly 1 -ParameterFilter { $DeadlineSeconds -eq 0 -and -not $DeadlineGrows }
     }
 
     It 'passes the resolved operator list and timeout down to the mutation loop' {

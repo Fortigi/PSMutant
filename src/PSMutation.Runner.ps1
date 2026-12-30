@@ -354,6 +354,8 @@ function Get-PSMutationOverBudgetFault {
     # so nothing could tell -gt from -ge and self-mutation said so.
     if ($DeadlineSeconds -le 0) { return $null }
     if ($ElapsedSeconds -le $DeadlineSeconds) { return $null }
+    # Every mutant has its verdict, so there is nothing left to stop, only a result to lose.
+    if ($Index -eq $Total) { return $null }
     return ("This run passed its wall-clock budget of ${DeadlineSeconds}s after $Index of " +
         "$Total mutant(s). Every mutant is bounded and the run was not, so a suspended or wedged " +
         'run used to sit there indefinitely and look exactly like a slow one. Raise ' +
@@ -761,8 +763,30 @@ function Start-PSMutationDispatch {
     # Everyone twice. A worker can wait for the check of a later one that turns out to need replacing
     # instead, and then nothing is in flight after one round.
     foreach ($w in $Schedule.Worker + $Schedule.Worker) {
-        if ($null -eq $Schedule.InFlight[$w.Id]) { Start-PSMutationStep -Schedule $Schedule -Context $Context -WorkerId $w.Id }
+        if ($null -ne $Schedule.InFlight[$w.Id]) { continue }
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        Start-PSMutationStep -Schedule $Schedule -Context $Context -WorkerId $w.Id
+        Add-PSMutationRunTime -Context $Context -Job $Schedule.InFlight[$w.Id] -StartSeconds $clock.Elapsed.TotalSeconds
     }
+}
+
+function Add-PSMutationRunTime {
+    # Give the run the time that its derived limit cannot foresee, as it is spent: what it took to start a
+    # step, most of it a new worker, and the time limit of every check and of every run of a mutant after its
+    # first. Without it a small project on a slow machine is stopped as hung while nothing hangs. A hang
+    # adds nothing here, because then nothing starts.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Context,
+        # What was started, or $null when the worker has nothing to do.
+        [AllowNull()] $Job,
+        [Parameter(Mandatory)] [double]$StartSeconds
+    )
+    if (-not $Context.DeadlineGrows) { return }
+    $Context.DeadlineSeconds += $StartSeconds
+    if ($null -eq $Job) { return }
+    if ($Job.IsCheck -or -not $Context.Begun.Add($Job.Index)) { $Context.DeadlineSeconds += $Job.TimeoutSeconds }
 }
 
 function Get-PSMutationFinishedMutant {
@@ -1040,7 +1064,9 @@ function Invoke-PSMutationLoop {
         # never inside one, so the mutant it stops after has already had its file restored. Other
         # workers may still be mid-flight with a file spliced -- their sandboxes are removed by
         # the run's own finally, which is the same guarantee that covers a Ctrl-C.
-        [int]$DeadlineSeconds = 0
+        [int]$DeadlineSeconds = 0,
+        # The limit is derived and not the caller's own, so it grows with the work it cannot foresee.
+        [switch]$DeadlineGrows
     )
     $roots = [string[]]@(@($SandboxRoot) + @($WorkerSandbox))
     # Made HERE, after the unmutated check: a test file may need what another one left in the sandbox,
@@ -1051,7 +1077,9 @@ function Invoke-PSMutationLoop {
         Candidates = $Candidates; Total = $Candidates.Count; Roots = $roots; SandboxRoot = $SandboxRoot
         TestsByFile = $TestsByFile; AllTests = $AllTests; TimeoutSeconds = $TimeoutSeconds; TimeoutByFile = $TimeoutByFile
         RecordAllKillers = [bool]$RecordAllKillers; Quiet = [bool]$Quiet
-        DeadlineSeconds = $DeadlineSeconds; Originals = @{}; Sink = $Sink
+        DeadlineSeconds = $DeadlineSeconds; DeadlineGrows = [bool]$DeadlineGrows; Originals = @{}; Sink = $Sink
+        # The mutants that were started at least once.
+        Begun = [System.Collections.Generic.HashSet[int]]::new()
         RunClock = [System.Diagnostics.Stopwatch]::StartNew()
         MarkTests = Test-PSMutationDefinesType -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique)
         # More than one worker runs each in a pwsh process of its own (#256); one runs in this process,

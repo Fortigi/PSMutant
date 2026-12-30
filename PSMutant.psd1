@@ -45,6 +45,7 @@
 - What a failed test leaves behind no longer makes later mutants count as killed.
 - A run stops when a test leaves something that stays, such as a file at a fixed path in the temp folder.
 - A run with tests that hang before the first mutant stops sooner with several workers.
+- A small project on a slow machine is no longer stopped as if it hangs.
 - A run no longer deletes the files of another run after the system clock was set back.
 - Removing the sandbox no longer changes a file of yours that a test linked to.
 - A project with read-only source files can be mutated on Windows.

@@ -1021,6 +1021,11 @@ Describe 'the run bounds at their boundaries' {
         Should-NotBeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 100.5 -DeadlineSeconds 100 -Index 1 -Total 2)
     }
 
+    It 'does not stop a run whose last mutant is done' {
+        Should-BeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 200 -DeadlineSeconds 100 -Index 9 -Total 9)
+        Should-NotBeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 200 -DeadlineSeconds 100 -Index 8 -Total 9)
+    }
+
     It 'never fires when the budget is zero or negative' {
         # Zero is "disabled". Without this arm a disabled budget would read as a budget of zero
         # seconds, which every run exceeds immediately.
@@ -1525,6 +1530,52 @@ Describe 'Wait-PSMutationWorker wakes for the soonest OWN deadline (#253)' {
             -Context ([pscustomobject]@{ TimeoutSeconds = 30; Process = $true })
         $sw.Elapsed.TotalSeconds | Should-BeGreaterThan 0.9
         $sw.Elapsed.TotalSeconds | Should-BeLessThan 2
+    }
+}
+
+Describe 'the derived limit of a whole run' {
+    BeforeAll {
+        function LimitContext([bool]$Grows = $true) {
+            [pscustomobject]@{ DeadlineSeconds = 100; DeadlineGrows = $Grows; Begun = [System.Collections.Generic.HashSet[int]]::new() }
+        }
+    }
+
+    It 'grows with every start, every check and every run of a mutant after its first' {
+        $c = LimitContext
+        $mutant = [pscustomobject]@{ Index = 0; TimeoutSeconds = 5 }
+        # A worker that was replaced and then had nothing to do. That starts no mutant, so the next line
+        # is still the first run of mutant 0.
+        Add-PSMutationRunTime -Context $c -Job $null -StartSeconds 0.25
+        Add-PSMutationRunTime -Context $c -Job $mutant -StartSeconds 0.25
+        $c.DeadlineSeconds | Should-Be 100.5
+        Add-PSMutationRunTime -Context $c -Job $mutant -StartSeconds 0
+        $c.DeadlineSeconds | Should-Be 105.5
+        # Of a mutant that did not run yet, so only the check itself can be what counts.
+        Add-PSMutationRunTime -Context $c -Job ([pscustomobject]@{ IsCheck = $true; Index = 1; TimeoutSeconds = 7 }) -StartSeconds 0
+        $c.DeadlineSeconds | Should-Be 112.5
+        Add-PSMutationRunTime -Context $c -Job ([pscustomobject]@{ Index = 1; TimeoutSeconds = 5 }) -StartSeconds 0
+        $c.DeadlineSeconds | Should-Be 112.5
+    }
+
+    It 'stays as it is when the caller set it' {
+        $c = LimitContext $false
+        Add-PSMutationRunTime -Context $c -Job ([pscustomobject]@{ IsCheck = $true; Index = 0; TimeoutSeconds = 5 }) -StartSeconds 3
+        $c.DeadlineSeconds | Should-Be 100
+    }
+
+    It 'lets a run with slow starts end, and stops the same run under a limit of the caller' -ForEach @(@{ Grows = $true }, @{ Grows = $false }) {
+        Mock Copy-PSMutationSpareSandbox { $From }; Mock Restore-PSMutationSandbox { $true }; StubCheck
+        $file = Join-Path $TestDrive 'g.ps1'
+        Set-Content -LiteralPath $file -Value 'x'
+        $cand = [pscustomobject]@{ Id = 1; File = $file; Line = 1; Operator = 'BinaryOperator'; Description = 'x'; StartOffset = 0; EndOffset = 1; Mutated = ' '; Function = 'F' }
+        # Survivors, which are recorded one by one.
+        Mock Start-PSMutantEvaluation { Start-Sleep -Milliseconds 600; StubJob -Source $Source -Index $Index -WorkerId $WorkerId }
+        Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = 'Survived'; Killers = @() } }
+        $sink = [System.Collections.Generic.List[object]]::new()
+        $run = { Invoke-PSMutationLoop -Spare (NewSpare) -Sink $sink -Candidates @($cand, $cand, $cand) -TestsByFile @{} -AllTests @('t.ps1') `
+                -TimeoutSeconds 5 -SandboxRoot $TestDrive -Quiet -DeadlineSeconds 1 -DeadlineGrows:$Grows }
+        if ($Grows) { $null = & $run; $sink.Count | Should-Be 3 }
+        else { $run | Should-Throw -ExceptionMessage '*passed its wall-clock budget*'; $sink.Count | Should-BeLessThan 3 }
     }
 }
 
