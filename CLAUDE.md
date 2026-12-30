@@ -118,8 +118,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 - Results are recorded in candidate order into a list the caller owns. The partial report is written
   from a `finally` (`catch` misses Ctrl-C) and never has a score.
 - Close a worker by **removing** its key, over a snapshot of the keys. A timeout discards only that
-  worker, without waiting. A process worker, dead or alive, is released through its process, never
-  by disposing its runspace.
+  worker, without waiting. A process worker, dead or alive, is ended through its process; its
+  runspace is disposed only once it knows that the process is gone.
 - The renewal counts (50 per runspace, 500 per process) are decisions; don't raise them.
 - The baseline gives each test file its own Pester run, never in this module's scope: one after another in a
   clean runspace, or **side by side only in separate processes**, each with its own sandbox copy. Side by side
@@ -274,6 +274,9 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
   in a sandboxed folder reuses nothing. Skip with `if:` in the job, never with `paths:`.
 - The order gate runs the suite reversed **and** compares the environment before and after.
 - Failure messages name environment variables, never their values.
+- `src/` and the tests of the module must work on PowerShell 7.0 and later: use the form that means the same on
+  all, never a branch on the version. A test may not be skipped on an older one,
+  except with the tag `NeedsPowerShell7.4` when its tool (`Test-Json`) cannot do it there.
 - A compatibility leg is the newest patch of its minor. An exemption carries a reason that is checked.
 - GitHub release lists are paged, `@(Invoke-RestMethod ...)` nests, and `Find-Module` versions are
   strings.
