@@ -6,6 +6,7 @@
 
 BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
+    . (Join-Path $src 'PSMutation.Config.ps1')
     . (Join-Path $src 'PSMutation.Glob.ps1')
 
     $script:root = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-glob-$([System.Guid]::NewGuid().ToString('N'))"
@@ -202,5 +203,46 @@ Describe 'Test-PSMutationTestsEntry' {
         Test-PSMutationTestsEntry -Tests $tests -File 'src/a.ps1' -Root $script:root | Should-BeTrue
         Test-PSMutationTestsEntry -Tests $tests -File 'src/b.ps1' -Root $script:root | Should-BeFalse
         Test-PSMutationTestsEntry -Tests ([ordered]@{}) -File 'src/a.ps1' -Root $script:root | Should-BeFalse
+    }
+}
+
+Describe 'a pattern in mutate that finds a file twice, through a folder link' {
+    BeforeAll {
+        $script:twin = [System.IO.Path]::GetFullPath((Join-Path $TestDrive 'twin'))
+        New-Item -ItemType Directory -Path (Join-Path $script:twin 'src') -Force | Out-Null
+        foreach ($f in 'a.ps1', 'b.ps1') { Set-Content -LiteralPath (Join-Path $script:twin "src/$f") -Value '1' }
+        # Sorted before and after src.
+        foreach ($l in 'link', 'zlink') {
+            New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $script:twin $l) -Target (Join-Path $script:twin 'src') | Out-Null
+        }
+        function script:Resolved {
+            param([string[]]$Mutate, [string]$Root = $script:twin)
+            Resolve-PSMutationConfigPattern -Cfg ([pscustomobject]@{ mutate = $Mutate; tests = [pscustomobject]@{} }) -Root $Root
+        }
+    }
+
+    It 'keeps the name without a link in it, and says what it left out' {
+        $r = Resolved -Mutate '**/*.ps1'
+        $r.Cfg.mutate | Should-BeCollection @('src/a.ps1', 'src/b.ps1')
+        $r.Lines[-1] | Should-Be '  mutate leaves out, as another path to a file it already has: link/a.ps1, link/b.ps1, zlink/a.ps1, zlink/b.ps1'
+    }
+
+    It 'keeps a path that is listed, also one through a link' {
+        (Resolved -Mutate 'src/*.ps1', 'link/b.ps1').Cfg.mutate | Should-BeCollection @('link/b.ps1', 'src/a.ps1')
+    }
+
+    It 'keeps the first of two links when nothing names the file itself' {
+        $r = Resolved -Mutate 'link/*.ps1', 'zlink/*.ps1'
+        $r.Cfg.mutate | Should-BeCollection @('link/a.ps1', 'link/b.ps1')
+    }
+
+    It 'leaves a path that is listed twice for the check that refuses it' {
+        (Resolved -Mutate 'src/a.ps1', 'link/a.ps1').Cfg.mutate | Should-BeCollection @('src/a.ps1', 'link/a.ps1')
+    }
+
+    It 'leaves nothing out and says nothing without a link, also in a project reached through one' {
+        $r = Resolved -Mutate '*.ps1' -Root (Join-Path $script:twin 'link')
+        $r.Cfg.mutate | Should-BeCollection @('a.ps1', 'b.ps1')
+        $r.Lines.Count | Should-Be 1
     }
 }

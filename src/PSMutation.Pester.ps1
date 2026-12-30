@@ -160,22 +160,49 @@ function Use-PSMutationLiteralBreakpoint {
         offers no setting for it, so the command it calls is replaced in its own table.
 
         THROWS when that table is not there, because the run would otherwise go on and drop every
-        mutant of the file as uncovered.
+        mutant of the file as uncovered. A Pester that has the table and does not use it is found
+        afterwards, by the files in -Seen: see Assert-PSMutationLiteralBreakpoint.
 
         Its TEXT runs in the runspace the Pester was loaded into, so it may call nothing of this
         module, and that Pester is discarded with the runspace.
     #>
     [OutputType([void])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [System.Management.Automation.PSModuleInfo]$Pester)
+    param(
+        [Parameter(Mandatory)] [System.Management.Automation.PSModuleInfo]$Pester,
+        # Gets the path of each file a breakpoint was set in.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.HashSet[string]]$Seen
+    )
     & $Pester {
+        param($seen)
         if (-not $SafeCommands -or -not $SafeCommands['Set-PSBreakpoint']) {
             throw 'PSMutant cannot measure coverage of a file with a wildcard character in its name under this Pester. Rename the file, or set coveredLinesOnly to false.'
         }
+        $script:PSMutationSeen = $seen
         $SafeCommands['Set-PSBreakpoint'] = {
             param([string]$Script)
+            [void]$script:PSMutationSeen.Add($Script)
             Microsoft.PowerShell.Utility\Set-PSBreakpoint -Script ([WildcardPattern]::Escape($Script)) @args
         }
+    } $Seen
+}
+
+function Assert-PSMutationLiteralBreakpoint {
+    # Refuse a coverage result with a file that needed the command of Use-PSMutationLiteralBreakpoint and did
+    # not get it. A Pester that sets its breakpoints another way leaves every line of such a file unread, and
+    # its mutants would be dropped as uncovered.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param(
+        # Pester's CodeCoverage result, $null for a run without coverage.
+        [Parameter(Mandatory)] [AllowNull()] $Coverage,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.HashSet[string]]$Seen
+    )
+    # From the commands Pester found, so a file without any is no fault.
+    foreach ($c in @($Coverage.CommandsExecuted) + @($Coverage.CommandsMissed)) {
+        if (-not $c -or $Seen.Contains($c.File) -or [WildcardPattern]::Escape($c.File) -eq $c.File) { continue }
+        throw ("PSMutant cannot measure coverage of '$($c.File)' under this Pester, because its name holds a wildcard " +
+            'character. Rename the file, set coveredLinesOnly to false, or use an older Pester.')
     }
 }
 
@@ -206,17 +233,20 @@ function Invoke-PSMutationIsolatedPester {
     try {
         $rs.Open()
         $shell.Runspace = $rs
-        [void]$shell.AddScript('param($pester, $cwd, $configuration, $literal) Set-Location -LiteralPath $cwd; $module = Import-Module $pester -Force -PassThru -ErrorAction Stop; if ($literal) { & ([scriptblock]::Create($literal)) -Pester $module }; Invoke-Pester -Configuration $configuration').
+        [void]$shell.AddScript('param($pester, $cwd, $configuration, $literal, $seen) Set-Location -LiteralPath $cwd; $module = Import-Module $pester -Force -PassThru -ErrorAction Stop; if ($literal) { & ([scriptblock]::Create($literal)) -Pester $module -Seen $seen }; Invoke-Pester -Configuration $configuration').
             AddParameter('pester', (Get-PSMutationPesterPath)).AddParameter('cwd', (Get-Location -PSProvider FileSystem).ProviderPath).
             AddParameter('configuration', $Configuration)
         # Only for a path that needs it: this reaches inside Pester, and no other run should depend on that.
-        if (Test-PSMutationEscapedPath -Path $Configuration.CodeCoverage.Path.Value) {
-            [void]$shell.AddParameter('literal', ${function:Use-PSMutationLiteralBreakpoint}.ToString())
+        $literal = Test-PSMutationEscapedPath -Path $Configuration.CodeCoverage.Path.Value
+        $seen = [System.Collections.Generic.HashSet[string]]::new()
+        if ($literal) {
+            [void]$shell.AddParameter('literal', ${function:Use-PSMutationLiteralBreakpoint}.ToString()).AddParameter('seen', $seen)
         }
         $result = $shell.Invoke() | Select-Object -Last 1
         # Thrown rather than handed on: a missing result read as a red suite would send the reader to
         # tests that never ran.
         if ($null -eq $result) { throw "Pester returned no result: $(Get-PSMutationRunspaceError -Runspace $shell)" }
+        if ($literal) { Assert-PSMutationLiteralBreakpoint -Coverage $result.CodeCoverage -Seen $seen }
         return $result
     }
     finally { $shell.Dispose(); $rs.Dispose() }
@@ -537,6 +567,8 @@ function New-PSMutationWarmShell {
     # time throws here exactly as one that ended does -- the same message -- while its process lives.
     try { $rs.Open() }
     catch {
+        # Released here, because the caller never sees it: it would keep its threads for as long as this process.
+        Remove-PSMutationShell -Shell ([powershell]::Create()) -Runspace $rs -Process:$Process
         throw [System.Management.Automation.ErrorRecord]::new($_.Exception, 'PSMutationWorkerNotOpened',
             [System.Management.Automation.ErrorCategory]::OpenError, $WorkerId)
     }
@@ -553,6 +585,7 @@ function New-PSMutationWarmShell {
         # process lives. Measured on a CI run with four workers: the process lived on.
         $debugger = $rs.Debugger
         if ($null -eq $debugger) {
+            Remove-PSMutationShell -Shell ([powershell]::Create()) -Runspace $rs -Process
             throw [System.Management.Automation.ErrorRecord]::new(
                 [System.InvalidOperationException]::new('The worker process opened its runspace without a debugger.'),
                 'PSMutationWorkerNoDebugger', [System.Management.Automation.ErrorCategory]::ResourceUnavailable, $WorkerId)

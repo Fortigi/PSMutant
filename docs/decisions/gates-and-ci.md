@@ -34,6 +34,7 @@ be withdrawn — and runs, in order:
 | Unit tests | the suite again, on the tagged commit, under the pinned Pester |
 | Tag vs `ModuleVersion` | refuses when the git tag and the manifest disagree |
 | Release consistency | `tools/Test-PSMutantRelease.ps1` — `ModuleVersion`, the newest CHANGELOG heading and the shipped `ReleaseNotes` must agree |
+| Scheduled checks are on | `tools/Test-PSMutantSchedule.ps1` — GitHub switches scheduled workflows off after 60 days without activity, and the weekly tests cannot report that themselves |
 | CI must have passed | `tools/Wait-PSMutantCiRun.ps1` — the newest `ci.yml` run for this exact commit, and its `test` job, must have succeeded. A pull request's run does not count: it tests the merge with main and may skip gates. It waits up to 120 minutes, since a run took up to 87; a run that failed or was cancelled, or no run at all, is refused without waiting that long. GitHub cancels a run on `main` that has not started when a newer push arrives, so a tag on that commit is refused until its CI run is started again |
 | Already published | skips rather than fails when that version is on the gallery, and warns that it skipped |
 | Package smoke test | `tools/Test-PSMutantPackage.ps1` — loads the *staged* package in a fresh process, asserts every exported name resolves, asserts every shipped `src/*.ps1` is dot-sourced by the root module, and runs a real mutation whose fixture must leave survivors |
@@ -320,7 +321,7 @@ be withdrawn — and runs, in order:
     tests without running them, and every one it would run has to pass there. A leg that stops half way, or
     in which another version ran than the one meant, fails too. The tag `NeedsPowerShell7.4` keeps a test
     from an older version, and is only for a test whose tool cannot do it there: before 7.4 `Test-Json`
-    ignores `if` and `const` in a schema.
+    ignores `if` and `const` in a schema. `tests/SuiteHygiene.Tests.ps1` refuses it on any other test.
   - **A test file that runs longer than 15 minutes is stopped and named.** A hang would otherwise hold the
     job until its own limit, and then nothing says which test or version it was.
   - **PowerShell 7.0 to 7.3 get a temporary copy of Pester with another build inside.** Pester 6 picks its

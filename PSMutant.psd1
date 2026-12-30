@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PSMutant.psm1'
-    ModuleVersion     = '0.11.1'
+    ModuleVersion     = '0.11.2'
     GUID              = '9c19f399-e58d-4087-829a-22e5a7ec3282'
     Author            = 'Fortigi'
     CompanyName       = 'Fortigi'
@@ -40,29 +40,17 @@
             Tags         = @('mutation-testing', 'testing', 'pester', 'ast', 'quality', 'test-quality', 'coverage')
             LicenseUri   = 'https://github.com/Fortigi/PSMutant/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
-            ReleaseNotes = 'PSMutant 0.11.1
+            ReleaseNotes = 'PSMutant 0.11.2
 
-- What a failed test leaves behind no longer makes later mutants count as killed.
-- A run stops when a test leaves something that stays, such as a file at a fixed path in the temp folder.
-- A run with tests that hang before the first mutant stops sooner with several workers.
-- A small project on a slow machine is no longer stopped as if it hangs.
-- A run no longer deletes the files of another run after the system clock was set back.
-- Removing the sandbox no longer changes a file of yours that a test linked to.
-- A project with read-only source files can be mutated on Windows.
-- A test that fails under another Pester than yours is no longer a kill.
-- Folders that a run could not remove from the temp folder go at the next run in the same session.
-- A hidden test file named in tests gives a message that says what to do.
-- The messages about a damaged survivor baseline fit in more cases.
-- On PowerShell 7.0 and 7.1 on Linux a run no longer stops when the console has no width.
-- On PowerShell 7.0 and 7.1 a mutant that ends its worker process no longer stops the run.
-- On PowerShell 7.0 and 7.1 a run with worker processes no longer hangs now and then.
-- On Windows with PowerShell 7.0 to 7.3 the message about a worker that did not start gives its exit code.
-- On PowerShell 7.0 ConditionForcing works on a switch with a default.
-- On PowerShell 7.0 and 7.1 the mutation testing report also works for files with Windows line endings.
-- -ChangedFile no longer misses a file behind a link with .. in its target.
-- On Windows, a changed file behind a junction that names its volume by an id is no longer passed over.
+- -ChangedFile no longer misses a file that mutate reaches through a link to another drive for the same project.
+- The line about changed files that are not on disk is shown with -Quiet too.
+- A file named twice in mutate, once through a folder link, is refused.
+- A link to a whole drive in sandboxSubtrees is refused.
+- A run stops when coverage of a file with [ ] in its name cannot be trusted.
+- A folder whose name starts with two dots and an invisible character is no longer refused as outside the project.
+- The message is clear when Windows does not say which drive a link leads to.
 
-Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.1'
+Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.2'
         }
     }
 }
