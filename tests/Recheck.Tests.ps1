@@ -12,6 +12,7 @@
 BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     . (Join-Path $src 'PSMutation.Sandbox.ps1')    # ConvertFrom-PSMutationSandboxPath
+    . (Join-Path $src 'PSMutation.Schedule.ps1')
     . (Join-Path $src 'PSMutation.Runner.ps1')     # Invoke-PSMutationLoop, mocked below
     . (Join-Path $src 'PSMutation.Verdict.ps1')    # which kills name no failed test
     # What the loop would keep its sandbox copies in; it is mocked, so nothing is copied.

@@ -39,6 +39,8 @@ src/PSMutation.Sarif.ps1       the SARIF log: survivors as code-scanning results
 src/PSMutation.Recheck.ps1     -RecheckFrom, whole: compatibility, selection, the run.
 src/PSMutation.Coverage.ps1    covered lines, the candidates on them, the covering suite of a file.
 src/PSMutation.Verdict.ps1     what an outcome says about a mutant, and its row in the report. Pure.
+src/PSMutation.Schedule.ps1    what each worker does next: a mutant, the unmutated tests or nothing, and
+                               when a verdict counts. Pure.
 src/PSMutation.Runner.ps1      the job runner: one mutant's evaluation, the workers, the loop.
 src/PSMutation.Preparation.ps1 before the first mutant: the baseline and its green guard, the check
                                of every worker, and the refusal of code that cannot be reloaded.

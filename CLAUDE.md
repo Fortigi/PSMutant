@@ -145,6 +145,11 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 - **Every mutant starts from the same files and variables.** Before each one the worker's copy is made equal to
   the spare one (`Restore-PSMutationSandbox`: never through a link; what cannot be put back means a new copy).
   After each run the child puts environment and global variables back, unless that run loaded a module.
+- **A kill counts only when the unmutated covering tests pass in the same worker**, right before the mutant or
+  after it. That check runs after at most 25 mutants (a decision), before other tests, and at the end. When
+  it fails, nothing since the last good one is recorded: replace the worker and run those mutants one by one,
+  each right after a check that passed. A failure in a new worker with nothing beside it stops the run.
+  A worker takes the first mutant left, never by preference one with its own tests.
 - Scale by workers only a time measured **alone**, and never scale the floor. The limit per mutant comes from
   the baseline's `WallSeconds`, not from the sum of the files. The run limit is divided by the workers. A
   limit below the unmutated suite's own time is refused, not raised. The run limit is loose and checked
@@ -321,6 +326,7 @@ More: [writing tests](docs/decisions/writing-tests.md).
 | `PSMutation.Pester` | which Pester, and the child's contract |
 | `PSMutation.Coverage` | covered lines, the mutants on them, which tests cover a file |
 | `PSMutation.Verdict` | what an outcome says about a mutant, and its row. Pure |
+| `PSMutation.Schedule` | what a worker does next, and when a verdict counts. Pure |
 | `PSMutation.Runner` | workers, mutant loop |
 | `PSMutation.Preparation` | before the first mutant: baseline, check of every worker, reload refusal |
 | `PSMutation.Recheck`, `.Incremental` | `-RecheckFrom`; reuse of earlier verdicts |

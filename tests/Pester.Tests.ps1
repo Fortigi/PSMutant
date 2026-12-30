@@ -394,6 +394,15 @@ Describe 'the warm mutant runspace pool' {
         [object]::ReferenceEquals($shells[0], $shells[$n]) | Should-BeFalse
     }
 
+    It 'is kept past its lifetime while mutants wait for a check in it' {
+        # What they left behind would go with it, and the check would pass without having seen it.
+        Close-PSMutationWarmRunspacePool
+        $first = Get-PSMutationWarmShell -WorkerId 0
+        $script:PSMutationWarmUses[0] = $script:PSMutationWarmRunspaceLifetime
+        [object]::ReferenceEquals($first, (Get-PSMutationWarmShell -WorkerId 0 -Keep)) | Should-BeTrue
+        [object]::ReferenceEquals($first, (Get-PSMutationWarmShell -WorkerId 0)) | Should-BeFalse
+    }
+
     It 'serves fifty mutants before rebuilding' {
         # The number is pinned rather than left to whatever the constant says, because it is a
         # DECISION and the test above is written in terms of the constant -- so changing 50 to
