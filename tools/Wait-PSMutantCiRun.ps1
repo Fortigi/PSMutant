@@ -17,25 +17,16 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path -Path $PSScriptRoot -ChildPath 'GateDecisions.ps1')
 
-function Read-GitHubAnswer {
-    # One API answer as an object, or $null. gh reports through its exit code, and a failed call must
-    # not read as "this commit has no run".
-    param([string]$Path)
-    $json = gh api $Path
-    if ($LASTEXITCODE -ne 0) { return $null }
-    return $json | ConvertFrom-Json
-}
-
 function Read-CiState {
     # The commit's runs, $null when GitHub did not answer, and how the newest run's `test` job ended.
     param([string]$ActionsPath, [string]$Commit)
-    $answer = Read-GitHubAnswer -Path "$ActionsPath/workflows/ci.yml/runs?head_sha=$Commit&per_page=100"
+    $answer = Read-GateGitHubAnswer -Path "$ActionsPath/workflows/ci.yml/runs?head_sha=$Commit&per_page=100"
     if (-not $answer) { return @{ Run = $null; Test = '' } }
     $run = @($answer.workflow_runs)
-    $newest = Get-PSMutantNewestCiRun -Run $run -Commit $Commit
+    $newest = Get-GateNewestCiRun -Run $run -Commit $Commit
     if ($newest.status -ne 'completed') { return @{ Run = $run; Test = '' } }
     # The latest attempt only, so a re-run that passed is not judged by the attempt before it.
-    $answer = Read-GitHubAnswer -Path "$ActionsPath/runs/$($newest.id)/jobs?filter=latest&per_page=100"
+    $answer = Read-GateGitHubAnswer -Path "$ActionsPath/runs/$($newest.id)/jobs?filter=latest&per_page=100"
     if (-not $answer) { return @{ Run = $null; Test = '' } }
     return @{ Run = $run; Test = [string]($answer.jobs | Where-Object name -EQ 'test').conclusion }
 }

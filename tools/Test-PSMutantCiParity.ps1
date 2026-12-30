@@ -8,10 +8,9 @@
     comparable. It was not, in thirteen ways, and nothing compared them: each workflow reads fine on its own, and a
     capability present in one repository and absent in the other is invisible from inside either.
 
-    The rules are stated as shape rather than by file name, so tools/ParityDecisions.ps1 is
-    byte-identical in both repositories apart from the command prefix. That makes diffing the two
-    copies the comparison, and makes declining a rule a deletion somebody has to argue for in a
-    diff rather than a silence.
+    The rules are stated as shape rather than by file name, so
+    tools/shared/ParityDecisions.ps1 is the same file in both repositories, and declining a rule is a
+    deletion somebody has to argue for in a diff rather than a silence.
 
     Throws on a fault, so the exit code is the answer and running it by hand is the same as
     passing it. A gate that reports and exits 0 is a report.
@@ -34,7 +33,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-. (Join-Path -Path $PSScriptRoot -ChildPath 'ParityDecisions.ps1')
+. (Join-Path -Path $PSScriptRoot -ChildPath 'shared/ParityDecisions.ps1')
 
 if (-not $WorkflowPath) {
     $WorkflowPath = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows'
@@ -45,10 +44,10 @@ if (-not (Test-Path -LiteralPath $WorkflowPath)) {
 
 $files = @(Get-ChildItem -LiteralPath $WorkflowPath -Filter *.yml -File | Sort-Object Name)
 $facts = foreach ($f in $files) {
-    Get-PSMutantWorkflowFact -Name $f.Name -Line @(Get-Content -LiteralPath $f.FullName)
+    Get-GateWorkflowFact -Name $f.Name -Line @(Get-Content -LiteralPath $f.FullName)
 }
 
-$faults = @(Get-PSMutantParityFault -Fact @($facts))
+$faults = @(Get-GateParityFault -Fact @($facts))
 
 if ($PassThru) { return $faults }
 

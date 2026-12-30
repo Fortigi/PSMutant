@@ -102,7 +102,7 @@ function Get-PSMutantPinnedList {
     $value = [System.Environment]::GetEnvironmentVariable($Name)
     if (-not $value) {
         $pins = Join-Path -Path $RepoRoot -ChildPath '.github/pins.env'
-        $value = Get-PSMutantPinValue -Line (Get-Content -LiteralPath $pins) -Name $Name
+        $value = Get-GatePinValue -Line (Get-Content -LiteralPath $pins) -Name $Name
     }
     return [string[]]@($value -split ' ' | Where-Object { $_ })
 }

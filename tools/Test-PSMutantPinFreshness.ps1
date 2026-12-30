@@ -57,7 +57,7 @@ foreach ($name in ($watched.Name | Sort-Object -Unique)) {
 
 $faults = [System.Collections.Generic.List[string]]::new()
 foreach ($w in $watched) {
-    $pinned = Get-PSMutantPinValue -Line $pins -Name $w.Key
+    $pinned = Get-GatePinValue -Line $pins -Name $w.Key
     $fault = Get-PSMutantStalePinFault -Name "$($w.Name) ($($w.Key))" -Pinned $pinned -Latest $latestByName[$w.Name]
     if ($fault) { $faults.Add($fault) }
 }
@@ -67,8 +67,8 @@ foreach ($w in $watched) {
 # the code enforces, which is the drift #161 was filed about.
 $floor = Get-PSMutantPesterFloor -Line (Get-Content -LiteralPath (Join-Path $repo 'src/PSMutation.Pester.ps1'))
 $compat = Get-PSMutantCompatPinFault `
-    -EstateVersion (Get-PSMutantPinValue -Line $pins -Name 'PESTER_VERSION') `
-    -CompatVersion @((Get-PSMutantPinValue -Line $pins -Name 'PESTER_COMPAT_VERSIONS') -split ' ' | Where-Object { $_ }) `
+    -EstateVersion (Get-GatePinValue -Line $pins -Name 'PESTER_VERSION') `
+    -CompatVersion @((Get-GatePinValue -Line $pins -Name 'PESTER_COMPAT_VERSIONS') -split ' ' | Where-Object { $_ }) `
     -FloorVersion $floor
 if ($compat) { $faults.Add($compat) }
 
@@ -90,8 +90,8 @@ $lists = @(
     @{ Name = 'PowerShell'; Key = 'PS_COMPAT_VERSIONS'; ExemptKey = 'PS_COMPAT_EXEMPT_MINORS'; Source = 'github' }
 )
 foreach ($list in $lists) {
-    $ours = @((Get-PSMutantPinValue -Line $pins -Name $list.Key) -split ' ' | Where-Object { $_ })
-    $exempt = @((Get-PSMutantPinValue -Line $pins -Name $list.ExemptKey) -split ' ' | Where-Object { $_ })
+    $ours = @((Get-GatePinValue -Line $pins -Name $list.Key) -split ' ' | Where-Object { $_ })
+    $exempt = @((Get-GatePinValue -Line $pins -Name $list.ExemptKey) -split ' ' | Where-Object { $_ })
     $available = @()
     try {
         if ($list.Source -eq 'gallery') {
@@ -129,7 +129,7 @@ foreach ($list in $lists) {
         # Left empty on purpose, exactly as above: the decision reports "could not look" itself.
         Write-Verbose "Version lookup failed for $($list.Name): $($_.Exception.Message)"
     }
-    foreach ($f in (Get-PSMutantVersionListFault -Name $list.Name -Ours $ours -Available $available -ExemptMinor $exempt)) {
+    foreach ($f in (Get-GateVersionListFault -Name $list.Name -Ours $ours -Available $available -ExemptMinor $exempt)) {
         $faults.Add($f)
     }
 }

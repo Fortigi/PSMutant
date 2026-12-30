@@ -7,7 +7,7 @@
 # "this is filtered" assertion, for the same reason.
 
 BeforeAll {
-    . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'tools/ParityDecisions.ps1')
+    . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'tools/shared/ParityDecisions.ps1')
 
     # A workflow that satisfies every rule. Single-quoted so ${{ matrix.os }} and $env: survive: in
     # a double-quoted here-string PowerShell reads ${ as the start of a variable name, and the
@@ -79,37 +79,37 @@ jobs:
         return @($out)
     }
 
-    function script:CiFact { param([string[]]$Line) Get-PSMutantWorkflowFact -Name 'ci.yml' -Line $Line }
-    function script:PubFact { param([string[]]$Line) Get-PSMutantWorkflowFact -Name 'publish.yml' -Line $Line }
+    function script:CiFact { param([string[]]$Line) Get-GateWorkflowFact -Name 'ci.yml' -Line $Line }
+    function script:PubFact { param([string[]]$Line) Get-GateWorkflowFact -Name 'publish.yml' -Line $Line }
 
     function script:Faults {
         param([string[]]$Ci, [string[]]$Pub)
         $c = if ($Ci) { $Ci } else { GoodCi }
         $p = if ($Pub) { $Pub } else { GoodPublish }
-        return @(Get-PSMutantParityFault -Fact @((CiFact $c), (PubFact $p)))
+        return @(Get-GateParityFault -Fact @((CiFact $c), (PubFact $p)))
     }
 }
 
-Describe 'Get-PSMutantWorkflowCode' {
+Describe 'Get-GateWorkflowCode' {
     It 'drops a trailing comment' {
-        (Get-PSMutantWorkflowCode -Line @('  timeout-minutes: 30 # generous')) -join '' |
+        (Get-GateWorkflowCode -Line @('  timeout-minutes: 30 # generous')) -join '' |
             Should-Be '  timeout-minutes: 30'
     }
 
     It 'drops a whole-line comment' {
-        (Get-PSMutantWorkflowCode -Line @('   # Invoke-ScriptAnalyzer is NOT called here')).Trim() |
+        (Get-GateWorkflowCode -Line @('   # Invoke-ScriptAnalyzer is NOT called here')).Trim() |
             Should-Be ''
     }
 
     It 'keeps a hash that opens no comment' {
         # The kept half. Without it a stripper that deleted every line from the first hash would
         # satisfy the two cases above, and every rule would then read a truncated workflow.
-        (Get-PSMutantWorkflowCode -Line @("if (`$t.StartsWith('#')) { continue }")) -join '' |
+        (Get-GateWorkflowCode -Line @("if (`$t.StartsWith('#')) { continue }")) -join '' |
             Should-BeLikeString '*continue*'
     }
 }
 
-Describe 'Get-PSMutantWorkflowFact' {
+Describe 'Get-GateWorkflowFact' {
     It 'counts one job per runs-on' {
         (CiFact (GoodCi)).JobCount | Should-Be 1
     }
@@ -130,28 +130,28 @@ Describe 'Get-PSMutantWorkflowFact' {
 
 Describe 'the guards every workflow owes' {
     It 'accepts a compliant workflow' {
-        @(Get-PSMutantWorkflowGuardFault -Fact (CiFact (GoodCi))).Count | Should-Be 0
+        @(Get-GateWorkflowGuardFault -Fact (CiFact (GoodCi))).Count | Should-Be 0
     }
 
     It 'catches a job with no timeout' {
-        @(Get-PSMutantWorkflowGuardFault -Fact (CiFact (Broken -Line (GoodCi) -Find 'timeout-minutes: 30' -Replace 'x: 30'))) -join ' ' |
+        @(Get-GateWorkflowGuardFault -Fact (CiFact (Broken -Line (GoodCi) -Find 'timeout-minutes: 30' -Replace 'x: 30'))) -join ' ' |
             Should-BeLikeString '*timeout-minutes*'
     }
 
     It 'catches a missing concurrency group' {
-        @(Get-PSMutantWorkflowGuardFault -Fact (CiFact (Broken -Line (GoodCi) -Find 'concurrency:' -Replace 'x:'))) -join ' ' |
+        @(Get-GateWorkflowGuardFault -Fact (CiFact (Broken -Line (GoodCi) -Find 'concurrency:' -Replace 'x:'))) -join ' ' |
             Should-BeLikeString '*concurrency group*'
     }
 
     It 'catches a missing permissions block' {
-        @(Get-PSMutantWorkflowGuardFault -Fact (CiFact (Broken -Line (GoodCi) -Find 'permissions:' -Replace 'x:'))) -join ' ' |
+        @(Get-GateWorkflowGuardFault -Fact (CiFact (Broken -Line (GoodCi) -Find 'permissions:' -Replace 'x:'))) -join ' ' |
             Should-BeLikeString '*permissions block*'
     }
 
     It 'reports a file with no job once, and stops' {
         # Every other rule passes over a file this gate cannot read, so the one fault has to be the
         # shape failure rather than a silent clean bill.
-        $f = @(Get-PSMutantWorkflowGuardFault -Fact (CiFact @('name: nothing')))
+        $f = @(Get-GateWorkflowGuardFault -Fact (CiFact @('name: nothing')))
         $f.Count | Should-Be 1
         $f[0] | Should-BeLikeString '*declares no job*'
     }
@@ -159,11 +159,11 @@ Describe 'the guards every workflow owes' {
 
 Describe 'how a workflow gets its tools' {
     It 'accepts a compliant workflow' {
-        @(Get-PSMutantWorkflowToolingFault -Fact (CiFact (GoodCi))).Count | Should-Be 0
+        @(Get-GateWorkflowToolingFault -Fact (CiFact (GoodCi))).Count | Should-Be 0
     }
 
     It 'catches an action pinned to a tag' {
-        @(Get-PSMutantWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) `
+        @(Get-GateWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) `
                         -Find 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1' -Replace 'actions/checkout@v7'))) -join ' ' |
             Should-BeLikeString '*40-character SHA*'
     }
@@ -171,12 +171,12 @@ Describe 'how a workflow gets its tools' {
     It 'catches a SHA pinned with no version comment' {
         # The comment is the only thing saying WHICH version a SHA is, and a pin nobody can read is
         # a pin nobody updates.
-        @(Get-PSMutantWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) -Find ' # v7.0.1' -Replace ''))) -join ' ' |
+        @(Get-GateWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) -Find ' # v7.0.1' -Replace ''))) -join ' ' |
             Should-BeLikeString '*trailing comment*'
     }
 
     It 'catches an install that never asserts the pins arrived' {
-        @(Get-PSMutantWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) -Find 'throw ".github/pins.env' -Replace 'Write-Host "'))) -join ' ' |
+        @(Get-GateWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) -Find 'throw ".github/pins.env' -Replace 'Write-Host "'))) -join ' ' |
             Should-BeLikeString '*pins.env*'
     }
 
@@ -184,17 +184,17 @@ Describe 'how a workflow gets its tools' {
         # The paired half: the publish fixture loads no pins and installs no module, and must not be
         # failed for it. A rule that fired on every workflow would satisfy the case above without
         # proving the condition works at all.
-        @(Get-PSMutantWorkflowToolingFault -Fact (PubFact (GoodPublish))).Count | Should-Be 0
+        @(Get-GateWorkflowToolingFault -Fact (PubFact (GoodPublish))).Count | Should-Be 0
     }
 
     It 'catches a version written out instead of read from the pins file' {
-        @(Get-PSMutantWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) `
+        @(Get-GateWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) `
                         -Find '-RequiredVersion $env:PESTER_VERSION' -Replace '-RequiredVersion 6.1.0'))) -join ' ' |
             Should-BeLikeString '*names a version literally*'
     }
 
     It 'catches a lint gate spelled out inline' {
-        @(Get-PSMutantWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) `
+        @(Get-GateWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) `
                         -Find 'Install-Module Pester' -Replace 'Invoke-ScriptAnalyzer -Path ./src #'))) -join ' ' |
             Should-BeLikeString '*committed script*'
     }
@@ -202,7 +202,7 @@ Describe 'how a workflow gets its tools' {
     It 'catches a Pester configuration that does not disable the classic syntax' {
         # The rule that found another repository's real gap: its publish gate ran the suite with
         # classic Should syntax still legal, while its merge gate forbade it.
-        @(Get-PSMutantWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) -Find '$cfg.Should.DisableV5 = $true' -Replace '$cfg.Run.Path = 1'))) -join ' ' |
+        @(Get-GateWorkflowToolingFault -Fact (CiFact (Broken -Line (GoodCi) -Find '$cfg.Should.DisableV5 = $true' -Replace '$cfg.Run.Path = 1'))) -join ' ' |
             Should-BeLikeString '*DisableV5*'
     }
 }
@@ -215,7 +215,7 @@ Describe 'the rules that depend on which workflow it is' {
     It 'refuses to pass over an empty set' {
         # An empty set satisfies every per-workflow rule, which is the vacuous green this gate
         # exists to prevent elsewhere.
-        @(Get-PSMutantParityFault -Fact @()) -join ' ' | Should-BeLikeString '*compared nothing*'
+        @(Get-GateParityFault -Fact @()) -join ' ' | Should-BeLikeString '*compared nothing*'
     }
 
     It 'catches a publish that cancels itself' {
@@ -261,12 +261,12 @@ Describe 'the rules that depend on which workflow it is' {
     }
 
     It 'catches a missing publish workflow' {
-        @(Get-PSMutantParityFault -Fact @((CiFact (GoodCi)))) -join ' ' |
+        @(Get-GateParityFault -Fact @((CiFact (GoodCi)))) -join ' ' |
             Should-BeLikeString '*No publish.yml*'
     }
 
     It 'catches a missing ci workflow' {
-        @(Get-PSMutantParityFault -Fact @((PubFact (GoodPublish)))) -join ' ' |
+        @(Get-GateParityFault -Fact @((PubFact (GoodPublish)))) -join ' ' |
             Should-BeLikeString '*No ci.yml*'
     }
 }
@@ -278,8 +278,8 @@ Describe 'this repository, right now' {
         # somebody edits a workflow rather than this file.
         $dir = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows'
         $facts = foreach ($f in Get-ChildItem -LiteralPath $dir -Filter *.yml -File) {
-            Get-PSMutantWorkflowFact -Name $f.Name -Line @(Get-Content -LiteralPath $f.FullName)
+            Get-GateWorkflowFact -Name $f.Name -Line @(Get-Content -LiteralPath $f.FullName)
         }
-        @(Get-PSMutantParityFault -Fact @($facts)) -join "`n" | Should-Be ''
+        @(Get-GateParityFault -Fact @($facts)) -join "`n" | Should-Be ''
     }
 }

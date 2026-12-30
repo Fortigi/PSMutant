@@ -38,7 +38,7 @@ if (-not $PesterVersion) {
     $fromEnv = $env:PESTER_COMPAT_VERSIONS
     if (-not $fromEnv) {
         $pins = Join-Path -Path $root -ChildPath '.github/pins.env'
-        $fromEnv = Get-PSMutantPinValue -Line (Get-Content -LiteralPath $pins) -Name 'PESTER_COMPAT_VERSIONS'
+        $fromEnv = Get-GatePinValue -Line (Get-Content -LiteralPath $pins) -Name 'PESTER_COMPAT_VERSIONS'
     }
     $PesterVersion = @($fromEnv -split ' ' | Where-Object { $_ })
     if (-not $PesterVersion) {
