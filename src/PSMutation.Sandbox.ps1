@@ -366,7 +366,7 @@ function ConvertTo-PSMutationSandboxPath {
     # that would reject a config that was never ambiguous.
     $back = [System.IO.Path]::GetRelativePath($SandboxRoot, $mapped)
     if ([System.IO.Path]::IsPathRooted($back) -or $back -eq '..' -or
-        $back.StartsWith('..' + [System.IO.Path]::DirectorySeparatorChar)) {
+        $back.StartsWith('..' + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::Ordinal)) {
         throw ("Config path '$Path' resolves outside the source root, to '$mapped'. Every path " +
             "in a config is copied into a temp sandbox and mutated there; one that escapes would " +
             "be mutated in place, in the directory the sandbox exists to replace. Use a path " +

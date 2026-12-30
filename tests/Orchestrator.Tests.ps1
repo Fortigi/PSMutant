@@ -611,10 +611,19 @@ Describe 'Invoke-PSMutation' {
     }
 
     It 'refuses a hidden test file that is named itself, BEFORE running the baseline' {
-        Mock Assert-PSMutationVisibleTest { throw "hidden: $($Tests -join ',')" }
+        # The real check over a real file, so that a run which stops asking it is noticed.
+        New-Item -ItemType Directory -Path (Join-Path $script:root 'src'), (Join-Path $script:root 'tests') | Out-Null
+        '1' | Set-Content -LiteralPath (Join-Path $script:root 'src/a.ps1')
+        $hidden = Join-Path $script:root 'tests/.a.Tests.ps1'
+        '1' | Set-Content -LiteralPath $hidden
+        [System.IO.File]::SetAttributes($hidden, [System.IO.FileAttributes]::Hidden)
+        (Get-Content -LiteralPath $script:configFile -Raw).Replace('tests/a.Tests.ps1', 'tests/.a.Tests.ps1') | Set-Content -LiteralPath $script:configFile
+        Mock Get-PSMutationMissingSandboxPath { }
+        Mock New-PSMutationSandbox { $script:root }
+        Mock Remove-PSMutationSandbox { }
         Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{} } }
         { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } |
-            Should-Throw -ExceptionMessage 'hidden: *a.Tests.ps1'
+            Should-Throw -ExceptionMessage "'tests' names hidden test files: tests/.a.Tests.ps1.*"
         Should-NotInvoke Invoke-PSMutationBaseline
     }
 
@@ -1054,7 +1063,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         @($out | Where-Object { "$_" -like '*names no file on disk*for: gone.md.*' }).Count | Should-Be 1
     }
 
-    It 'names no entry when every one is a file, and nothing at all with -Quiet' {
+    It 'names no entry when every one is a file, and one that is not with -Quiet too' {
         New-Item -ItemType Directory -Path (Join-Path $script:root 'src') | Out-Null
         '1' | Set-Content -LiteralPath (Join-Path $script:root 'src/a.ps1')
         $run = @{ ConfigFile = $script:configFile; SourceRoot = $script:root }
@@ -1062,7 +1071,8 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         @($out | Where-Object { "$_" -like '*names no file on disk*' }).Count | Should-Be 0
         @($out | Where-Object { "$_" -like '*SCOPED run*' }).Count | Should-Be 1
         $quiet = @(Invoke-PSMutation @run -ChangedFile @('src/a.ps1', 'gone.md') -Quiet 6>&1)
-        @($quiet | Where-Object { "$_" -like '*names no file on disk*' }).Count | Should-Be 0
+        @($quiet | Where-Object { "$_" -like '*names no file on disk*for: gone.md.*' }).Count | Should-Be 1
+        @($quiet | Where-Object { "$_" -like '*SCOPED run*' }).Count | Should-Be 0
     }
 
     It 'mutates everything when -ChangedFile is omitted' {

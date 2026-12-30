@@ -254,7 +254,8 @@ Describe 'coverage of a source file with a wildcard character in its name' {
 
     It 'sets the breakpoint in the file named, with the line, column and action Pester gave' {
         $module = Get-StandIn
-        Use-PSMutationLiteralBreakpoint -Pester $module
+        $seen = [System.Collections.Generic.HashSet[string]]::new()
+        Use-PSMutationLiteralBreakpoint -Pester $module -Seen $seen
         $set = & $module { $SafeCommands['Set-PSBreakpoint'] }
         $location = @{ Script = $script:oddFile; Line = 2; Column = 5; Action = { 'hit' } }
         $b = & $set @location
@@ -263,13 +264,43 @@ Describe 'coverage of a source file with a wildcard character in its name' {
             $b.Line | Should-Be 2
             $b.Column | Should-Be 5
             "$($b.Action)".Trim() | Should-Be "'hit'"
+            @($seen) | Should-BeCollection @($script:oddFile)
         }
         finally { $b | Remove-PSBreakpoint }
     }
 
     It 'refuses a Pester without the table it changes, instead of dropping the mutants' {
-        { Use-PSMutationLiteralBreakpoint -Pester (New-Module { $script:SafeCommands = @{} }) } |
+        { Use-PSMutationLiteralBreakpoint -Pester (New-Module { $script:SafeCommands = @{} }) -Seen ([System.Collections.Generic.HashSet[string]]::new()) } |
             Should-Throw -ExceptionMessage 'PSMutant cannot measure coverage of a file with a wildcard character in its name*'
+    }
+
+    It 'refuses a file with such a name in <List> that no breakpoint was set in' -ForEach @{ List = 'CommandsExecuted' }, @{ List = 'CommandsMissed' } {
+        # A Pester that has the table and sets its breakpoints another way.
+        $seen = [System.Collections.Generic.HashSet[string]]::new()
+        $coverage = [pscustomobject]@{ CommandsExecuted = @(); CommandsMissed = @() }
+        $coverage.$List = @([pscustomobject]@{ File = '/s/a1.ps1' }, [pscustomobject]@{ File = '/s/a[1].ps1' })
+        { Assert-PSMutationLiteralBreakpoint -Coverage $coverage -Seen $seen } |
+            Should-Throw -ExceptionMessage "PSMutant cannot measure coverage of '/s/a``[1``].ps1' under this Pester*or use an older Pester."
+        [void]$seen.Add('/s/a[1].ps1')
+        Should-BeNull -Actual (Assert-PSMutationLiteralBreakpoint -Coverage $coverage -Seen $seen)
+        Should-BeNull -Actual (Assert-PSMutationLiteralBreakpoint -Coverage $null -Seen $seen)
+    }
+
+    It 'refuses a real run in which the command was not used' {
+        $test = Join-Path $script:oddDir 'unused.Tests.ps1'
+        [System.IO.File]::WriteAllText($test, "Describe 'odd' { It 'runs' { 1 | Should -Be 1 } }")
+        $c = New-PesterConfiguration
+        $c.Run.Path = $test; $c.Run.PassThru = $true; $c.Output.Verbosity = 'None'
+        $c.CodeCoverage.Enabled = $true; $c.CodeCoverage.UseBreakpoints = $true
+        $c.CodeCoverage.OutputPath = Join-Path $script:oddDir 'unused.xml'
+        $c.CodeCoverage.Path = [string[]]@([WildcardPattern]::Escape($script:oddFile))
+        # Replaced and not mocked: its text is what runs, in another runspace.
+        $real = ${function:Use-PSMutationLiteralBreakpoint}
+        try {
+            ${function:Use-PSMutationLiteralBreakpoint} = { param($Pester, $Seen) $null = $Pester, $Seen }
+            { Invoke-PSMutationIsolatedPester -Configuration $c } | Should-Throw -ExceptionMessage 'PSMutant cannot measure coverage of *'
+        }
+        finally { ${function:Use-PSMutationLiteralBreakpoint} = $real }
     }
 
     It 'measures the file through a real Pester run' {
@@ -293,7 +324,10 @@ Describe 'coverage of a source file with a wildcard character in its name' {
         Mock Get-PSMutationPesterPath { $fake }
         $c = New-PesterConfiguration
         $c.CodeCoverage.Path = '/s/plain.ps1'
+        Mock Assert-PSMutationLiteralBreakpoint { }
         (Invoke-PSMutationIsolatedPester -Configuration $c).Result | Should-Be 'Passed'
+        # It goes through every covered command, which takes long in a large project.
+        Should-NotInvoke Assert-PSMutationLiteralBreakpoint
         $c.CodeCoverage.Path = '/s/a`[1`].ps1'
         { Invoke-PSMutationIsolatedPester -Configuration $c } | Should-Throw -ExceptionMessage '*cannot measure coverage*'
     }
@@ -1098,9 +1132,12 @@ Describe 'a worker in a process of its own (#256)' {
                 $script:PSMutationWarmProcess[$WorkerId] = [pscustomobject]@{
                     Process = $Process; PipeName = 'psmut-failed'; Directory = (Join-Path $TestDrive "psmut-worker-$PID-1-0")
                 }
-                $rs = [pscustomobject]@{ Debugger = $null }
+                # A real one with two answers of its own, because it is released like a real one.
+                $rs = [runspacefactory]::CreateRunspace()
+                $rs | Add-Member -MemberType NoteProperty -Name Debugger -Value $null -Force
                 $open = ($Failure -eq 'Open') ? { throw 'An error has occurred which PowerShell cannot handle. A remote session might have ended.' } : { }
-                $rs | Add-Member -MemberType ScriptMethod -Name Open -Value $open
+                $rs | Add-Member -MemberType ScriptMethod -Name Open -Value $open -Force
+                $script:failedRunspace = $rs
                 return $rs
             }
         }
@@ -1117,6 +1154,8 @@ Describe 'a worker in a process of its own (#256)' {
             }
             $shell = Get-PSMutationWarmShell -WorkerId 31 -Process -WarningVariable warned -WarningAction SilentlyContinue
             "$warned" | Should-BeLikeString 'Worker 31 did not start, so another process is started: * Its process had ended with exit code 0 and wrote: nothing'
+            # Parked to be released once its process is known to be gone, or it keeps its threads.
+            @($script:PSMutationRetiredRunspace.Runspace | Where-Object { [object]::ReferenceEquals($_, $script:failedRunspace) }).Count | Should-Be 1
             Should-Invoke New-PSMutationWorkerRunspace -Exactly 2
             $script:PSMutationWarmProcess[31].Process.Id | Should-NotBe $script:ended.Id
             $shell.Commands.Clear()

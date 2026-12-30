@@ -117,7 +117,9 @@ would fill it as fast as the serial runs do. Eight things about it are easy to u
 - **For a SOURCE file, escaping `CodeCoverage.Path` is only half.** Pester then passes the plain path to
   `Set-PSBreakpoint -Script`, a wildcard too, so `a[1].ps1` got its breakpoints in `a1.ps1` or nowhere,
   without an error. `Use-PSMutationLiteralBreakpoint` replaces that command in the baseline's own Pester,
-  and only when a path needs it, because it reaches inside Pester. `Get-PSMutationSuiteDependency` goes
+  and only when a path needs it, because it reaches inside Pester. A Pester that keeps the command and does
+  not use it would drop the mutants without a word, so the files it was used for are kept, and a run with
+  a file that needed it and was not among them stops (#361). `Get-PSMutationSuiteDependency` goes
   through the same function, so it measures such a file as well.
 - **The copies belong to the baseline** (`Get-PSMutationRunBaseline` makes and removes them, red or
   green). Two test files running at once in one tree can meet in a file they both write, and a red
@@ -501,6 +503,8 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     score. Shown with 5.7.1 in use beside a newer one: every `Should` after the removal failed, `1 | Should
     -Be 1` too. A second run gives the same. Loading the right Pester again while the old one is removed
     was tried, and did not help. A run that passes there stays a survivor.
+    **A real kill can be lost this way**: a `throw` on a wrong value gives the same error, and the run cannot
+    tell the two apart. In one trial the score went from 66.7 to 50. Too low is the safe side.
 
 - **Every mutant starts from the same files and variables** (#408). A test that fails skips its own last lines,
   so an ordinary `Remove-Item` there never runs. One rightly killed mutant then made every later mutant in

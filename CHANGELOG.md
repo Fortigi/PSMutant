@@ -4,11 +4,37 @@
 
 **With several workers, tests that use the same file in the temp folder no longer cause wrong kills.** The
 workers shared that folder, so a file that a test in one worker had there for a moment failed a test in another.
-Each worker process now has a temp folder of its own. It starts empty, so a test that needs a file that is already in your temp
-folder must make it. A fixed path elsewhere is still shared.
+Each worker process now has a temp folder of its own. It starts empty, so a test that needs a file that is already
+in your temp folder must make it. A fixed path elsewhere is still shared. Tests that use many files there can take
+a few percent longer.
 
 **On Windows a run with several workers no longer leaves small folders in the temp folder.** They stayed until the
 next run.
+
+**`-ChangedFile` no longer misses a file that `mutate` reaches through a link to another drive for the same project.**
+On Windows a folder in the project can be a link to a drive made with `subst`. The changed file then matched
+nothing, and the run passed over 0 mutants. A changed file with the same name and content now counts as
+that file.
+
+**The line about changed files that are not on disk is shown with `-Quiet` too.** It is right for a deleted file. For
+a damaged name or a submodule it is the only sign that nothing was checked.
+
+**A file named twice in `mutate`, once through a folder link, is refused.** It was mutated twice and counted double in
+the score. When a pattern such as `**/*.ps1` finds a file twice that way, it is taken once, and the run says so.
+
+**A link to a whole drive in `sandboxSubtrees` is refused.** Everything behind the link was copied to the temp folder
+without a word. The same goes for a link to the project itself or to a folder above it. Let the link lead to
+the folder the tests need.
+
+**A run stops when coverage of a file with `[ ]` in its name cannot be trusted.** No Pester version is known that
+causes it. A future one could make every line of such a file look as if no test runs it, and its mutants would be left
+out in silence.
+
+**A folder whose name starts with two dots and an invisible character is no longer refused as outside the project.**
+
+**The message is clear when Windows does not say which drive a link leads to.** For a link that names a disk by its id
+it was only a text such as "Access denied". A folder that is really called `Volume{...}` is no longer taken for such
+an id.
 
 ## [0.11.1] - 2026-12-30
 

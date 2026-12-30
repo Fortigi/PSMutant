@@ -140,10 +140,12 @@ that arrives without git's escapes and matches no file is refused, because the f
 go unchecked.
 
 **A name that is no file on disk is listed in the output**, and the run goes on. That is right for a file the
-change deleted. For any other name, nothing was checked. `-Quiet` hides this line too.
+change deleted. For any other name, nothing was checked. `-Quiet` does not hide this line.
 
 **A PowerShell file on another drive or network share than the project is refused.** It can be the same
 folder under another name, as with `subst`. Name it as git does, or through the drive of `-SourceRoot`.
+When `mutate` reaches a file through a link to another drive, a changed file with the same name and content
+counts as that file, and it is then mutated whole.
 
 The score is real — every mutant in those files was evaluated — but it is not the project's. So the
 report goes to `<report>.changed.json` and never the project's file, `mode` is `"Changed"`, and
@@ -811,13 +813,13 @@ schema cannot give.
 
 | Key | Meaning |
 |---|---|
-| `mutate` | Files to mutate. Pure / I/O-free logic pays off most. **Required.** An entry holding `*` or `?` is a pattern: `*` and `?` stay within one path segment, `**` spans any number of them, and a pattern also matches everything below what it names (`src/**/*.ps1`). Each pattern is expanded once at start-up and the files it matched are printed; a pattern matching no file is refused. |
+| `mutate` | Files to mutate. Pure / I/O-free logic pays off most. **Required.** An entry holding `*` or `?` is a pattern: `*` and `?` stay within one path segment, `**` spans any number of them, and a pattern also matches everything below what it names (`src/**/*.ps1`). Each pattern is expanded once at start-up and the files it matched are printed; a pattern matching no file is refused. A file that a pattern finds twice, through a folder link, is taken once. |
 | `tests` | Map each mutate file → the Pester file(s) covering it (per-file test scoping). **Required.** Every key must be a file listed in `mutate` (or matched by a pattern there); one that is not is refused, because it covers nothing while its tests still join the baseline. A test entry may be a pattern too, read as in `mutate`. Comments (`_`-prefixed keys) go at the top level, not inside this map. |
 | `testsByConvention` | Pair a mutate file that has no `tests` entry with `tests/<Name>.Tests.ps1`, when that file exists (default `false`). An explicit entry always wins, every pair made this way is printed at start-up, and `tests` may then be `{}`. A file with neither still runs the whole suite, as before. |
 | `operators` | Operator classes to inject. Default is the four expression operators; `StringLiteral`, `ConditionalBoundary`, `ConditionForcing`, `ReturnValue`, `ComparisonOperator`, `CaseSensitivity`, `BitwiseOperator`, `StringOperatorRemoval`, `NumberBoundary` and `ArithmeticOperator` are opt-in. |
 | `coveredLinesOnly` | Restrict mutants to lines the baseline executed (default `true`). |
 | `ignoreCalls` | Commands whose arguments are never mutated. Default: the logging commands `Write-Verbose`, `Write-Debug`, `Write-Information`, `Write-Host` and `Write-Progress`, whose text rarely says anything about your tests. `[]` mutates inside every call. Every mutant inside such a call is skipped, from any operator, and the number is printed beside the score and written to the report as `skippedAsIgnoredCall`, with the list as `ignoreCalls`. Matched by name, ignoring case and a module qualifier. `Write-Warning`, `Write-Error` and `throw` are not in the default, because tests often assert those messages. |
-| `sandboxSubtrees` | Directories copied into the sandbox (default `["src","tests"]`; set to your layout). |
+| `sandboxSubtrees` | Directories copied into the sandbox (default `["src","tests"]`; set to your layout). What a link leads to is copied, so a link to the top of a drive, or to the project or a folder above it, is refused. |
 | `workers` | How many mutants to evaluate at once, each in its own sandbox copy and its own Pester runspace -- in a `pwsh` process of its own when there is more than one. Default `1`; `0` means this machine (`ProcessorCount - 1`). See [Running mutants in parallel](#running-mutants-in-parallel) — it is opt-in for a reason. |
 | `timeoutFactor` / `timeoutFloorSeconds` | Per-mutant timeout = `max(floor, seconds × factor)`, where `seconds` is how long the mutant's own covering tests took unmutated, in every worker at once (defaults 4 / 15). A file whose tests were not measured gets `max(floor, baseline × factor × workers)`, from the baseline run alone. A non-terminating mutant is cut off, runs once more alone, and is then counted Killed, so the run never hangs. |
 | `runTimeoutSeconds` | Limit for the whole run, checked between mutants. Absent means a loose one that PSMutant works out and that grows with the work, so only a run that hangs should meet it. A value you give is fixed; `0` means no limit. |
@@ -959,6 +961,7 @@ publishing, and `./tools/Test-PSMutantPinFreshness.ps1` weekly, which needs netw
 A weekly run also gives `./tools/Test-PSMutantPowerShellCompatibility.ps1` the switch `-Full`: all tests of the
 module on every version, where a pull request gets 7.0, 7.1, 7.4 and the newest.
 Publishing also runs `./tools/Wait-PSMutantCiRun.ps1`, which waits until CI passed for the tagged commit.
+Before that it runs `./tools/Test-PSMutantSchedule.ps1`, which stops when GitHub has switched off a weekly check.
 
 While developing, `./tools/New-PSMutantScopedConfig.ps1 -Since HEAD -Run` mutates only the files you
 changed -- seconds instead of minutes, and never a substitute for the full run before a PR.

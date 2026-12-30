@@ -118,6 +118,25 @@
   `\\?\C:\repo\a.ps1` is refused as well. A file on a drive that is not connected cannot be told from a
   deleted one, so it is only listed.
 
+  The other way round, `mutate` can reach the project itself through a link to such a drive. The changed name is
+  then right and matches nothing. It is not refused but matched, by name and content: two files that
+  differ are never the same file, and one taken in wrongly only costs time. PSComplexity refuses there. A
+  refusal here would also hit every project with a link to a really different drive. The file is mutated
+  whole, because with two equal copies nobody can say whose changed lines count.
+
+- **The line about names that are no file is shown with `-Quiet`** (Taeke, 2026-12-30, #398). For a damaged name
+  or a submodule it is the only sign that nothing was checked, and runs in CI are often quiet. An optional
+  field in the report was the other choice; nobody reads that of a run that passes.
+
+- **A file twice in `mutate`, once through a folder link, is refused when both are paths and left out when a
+  pattern found it** (#436). A path can be taken out of the config; a pattern cannot skip a link.
+
+- **A subtree that is a link to the top of a drive, or to the project or above, is refused** (#437). One copied
+  384 GB to the temp folder before it was stopped. A limit on the size was considered: counting first costs
+  time on every run, and any limit is wrong for some project. Links deeper in a subtree are not judged,
+  because a package manager may put a link to the project there. The top of a network share is allowed: it
+  is often an ordinary folder.
+
 - **`-ChangedFile`, never `-ChangedSince <ref>`.** A diff is not a fact this module can compute:
   it needs a base, and every failure -- shallow clone, detached HEAD, wrong merge base -- happens
   in the CALLER's environment, several layers from where it can be fixed. The sibling module

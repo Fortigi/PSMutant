@@ -44,6 +44,13 @@
 
 - With several workers, tests that use the same file in the temp folder no longer cause wrong kills.
 - On Windows a run with several workers no longer leaves small folders in the temp folder.
+- -ChangedFile no longer misses a file that mutate reaches through a link to another drive for the same project.
+- The line about changed files that are not on disk is shown with -Quiet too.
+- A file named twice in mutate, once through a folder link, is refused.
+- A link to a whole drive in sandboxSubtrees is refused.
+- A run stops when coverage of a file with [ ] in its name cannot be trusted.
+- A folder whose name starts with two dots and an invisible character is no longer refused as outside the project.
+- The message is clear when Windows does not say which drive a link leads to.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.2'
         }

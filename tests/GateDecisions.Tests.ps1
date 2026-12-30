@@ -1701,3 +1701,46 @@ Describe 'Wait-PSMutantCiRun.ps1' {
         $job | Should-BeGreaterThan ($param.DefaultValue.Value + 15)
     }
 }
+
+Describe 'the scheduled checks are on' {
+    BeforeAll {
+        $script:repo = Split-Path -Parent $PSScriptRoot
+        $script:on = [pscustomobject]@{ path = '.github/workflows/a.yml'; state = 'active' }
+        $script:off = [pscustomobject]@{ path = '.github/workflows/b.yml'; state = 'disabled_inactivity' }
+    }
+
+    It 'names a workflow that is <Case>, and not one that is on' -ForEach @(
+        @{ Case = 'switched off'; Listed = $true }
+        @{ Case = 'unknown to GitHub'; Listed = $false }
+    ) {
+        $all = $Listed ? @($script:on, $script:off) : @($script:on)
+        Get-PSMutantScheduleFault -Scheduled $script:on.path, $script:off.path -Workflow $all |
+            Should-BeLikeString 'These scheduled checks are switched off*: .github/workflows/b.yml. Switch them on *start this job again.'
+    }
+
+    It 'says nothing when all are on, whatever another workflow is' {
+        Get-PSMutantScheduleFault -Scheduled $script:on.path -Workflow $script:on, $script:off | Should-BeNull
+    }
+
+    It 'does not take an empty question or no answer for a good one' {
+        Get-PSMutantScheduleFault -Scheduled @() -Workflow $script:on | Should-BeLikeString 'No workflow with a schedule*'
+        Get-PSMutantScheduleFault -Scheduled $script:on.path -Workflow $null | Should-BeLikeString 'GitHub did not say*'
+    }
+
+    It 'asks about this repository''s own scheduled workflows, before publishing' {
+        $fake = @{ Path = ''; Answer = '' }
+        function gh { $fake.Path = $args[1]; $global:LASTEXITCODE = 0; $fake.Answer }
+        $names = 'code-scanning', 'pin-freshness', 'powershell-weekly'
+        $flows = @($names | ForEach-Object { @{ path = ".github/workflows/$_.yml"; state = 'active' } })
+        $fake.Answer = @{ workflows = $flows } | ConvertTo-Json -Depth 4
+        $script = Join-Path $script:repo 'tools/Test-PSMutantSchedule.ps1'
+        & $script -Repository o/r | Should-Be "The scheduled checks are on: $($flows.path -join ', ')."
+        $fake.Path | Should-Be 'repos/o/r/actions/workflows?per_page=100'
+        $flows[1].state = 'disabled_inactivity'
+        $fake.Answer = @{ workflows = $flows } | ConvertTo-Json -Depth 4
+        { & $script -Repository o/r } | Should-Throw -ExceptionMessage '*: .github/workflows/pin-freshness.yml.*'
+        $yml = Get-Content -LiteralPath (Join-Path $script:repo '.github/workflows/publish.yml') -Raw
+        $yml.IndexOf('run: ./tools/Test-PSMutantSchedule.ps1') | Should-BeGreaterThan 0
+        $yml.IndexOf('run: ./tools/Test-PSMutantSchedule.ps1') | Should-BeLessThan $yml.IndexOf('name: Publish to PSGallery')
+    }
+}
