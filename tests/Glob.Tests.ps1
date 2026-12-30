@@ -245,4 +245,53 @@ Describe 'a pattern in mutate that finds a file twice, through a folder link' {
         $r.Cfg.mutate | Should-BeCollection @('a.ps1', 'b.ps1')
         $r.Lines.Count | Should-Be 1
     }
+
+    It 'says under which path the file was taken when a tests key uses the other' {
+        $cfg = [pscustomobject]@{ mutate = '**/*.ps1'; tests = [pscustomobject]@{ './link/a.ps1' = @('t.ps1') } }
+        { Resolve-PSMutationConfigPattern -Cfg $cfg -Root $script:twin } | Should-Throw -ExceptionMessage (
+            "'tests' has the key './link/a.ps1', but 'mutate' has that file as 'src/a.ps1'.*Use 'src/a.ps1' as the key, or name 'link/a.ps1' in 'mutate' itself.")
+        $cfg.tests = [pscustomobject]@{ 'src/a.ps1' = @('t.ps1') }
+        (Resolve-PSMutationConfigPattern -Cfg $cfg -Root $script:twin).Cfg.tests.'src/a.ps1' | Should-BeCollection @('t.ps1')
+    }
+
+    It 'takes a file once that a pattern finds through two drives' {
+        # A hard link is one file under two paths, as a file on a drive made with subst is.
+        $root = [System.IO.Path]::GetFullPath((Join-Path $TestDrive 'drives'))
+        New-Item -ItemType Directory -Path (Join-Path $root 'src'), (Join-Path $root 'sub') | Out-Null
+        Set-Content -LiteralPath (Join-Path $root 'src/a.ps1') -Value '1'
+        New-Item -ItemType HardLink -Path (Join-Path $root 'sub/a.ps1') -Target (Join-Path $root 'src/a.ps1') | Out-Null
+        Mock Get-PSMutationPathRoot { $Path -like '*sub*' ? 'X:' : 'C:' }
+        (Resolved -Mutate '**/*.ps1' -Root $root).Cfg.mutate | Should-BeCollection @('src/a.ps1')
+    }
+}
+
+Describe 'paths that differ only in capitals' {
+    BeforeAll {
+        $script:caps = [System.IO.Path]::GetFullPath((Join-Path $TestDrive 'caps'))
+        New-Item -ItemType Directory -Path (Join-Path $script:caps 'src') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:caps 'src/a.ps1') -Value '1'
+        function script:Expanded {
+            param([string[]]$Entry)
+            [string[]](Expand-PSMutationPathList -Entry $Entry -Root $script:caps -Key 'mutate').Files
+        }
+    }
+
+    It 'are one file when the disk has one' {
+        Expanded -Entry 'SRC/a.ps1', 'src/*.ps1' | Should-BeCollection @('SRC/a.ps1')
+    }
+
+    It 'are two files when the disk has two, and none is left out' -Skip:$IsWindows {
+        New-Item -ItemType Directory -Path (Join-Path $script:caps 'Two'), (Join-Path $script:caps 'two') | Out-Null
+        foreach ($f in 'Two/a.ps1', 'two/a.ps1') { Set-Content -LiteralPath (Join-Path $script:caps $f) -Value '1' }
+        Expanded -Entry 'two/*.ps1', 'Two/a.*' | Should-BeCollection @('two/a.ps1', 'Two/a.ps1') -IgnoreOrder
+        Expanded -Entry 'Two/a.ps1', 'two/*.ps1' | Should-BeCollection @('Two/a.ps1', 'two/a.ps1')
+        # Kept both, also when one of them is found through a link.
+        New-Item -ItemType SymbolicLink -Path (Join-Path $script:caps 'way') -Target (Join-Path $script:caps 'Two') | Out-Null
+        $cfg = [pscustomobject]@{ mutate = @('two/a.ps1', 'way/*.ps1'); tests = [pscustomobject]@{} }
+        (Resolve-PSMutationConfigPattern -Cfg $cfg -Root $script:caps).Cfg.mutate | Should-BeCollection @('two/a.ps1', 'way/a.ps1')
+        # The link and what it leads to differ only in capitals. Only the link's name goes.
+        New-Item -ItemType SymbolicLink -Path (Join-Path $script:caps 'SRC') -Target (Join-Path $script:caps 'src') | Out-Null
+        $cfg.mutate = 'src/*.ps1'
+        (Resolve-PSMutationConfigPattern -Cfg $cfg -Root $script:caps).Cfg.mutate | Should-BeCollection @('src/a.ps1')
+    }
 }
