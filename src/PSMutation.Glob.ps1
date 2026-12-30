@@ -196,7 +196,8 @@ function Get-PSMutationLeftOutKeyFault {
     foreach ($k in $Key) {
         $name = ConvertTo-PSMutationRootRelative -Path $k -Root $Root
         foreach ($t in $Twin) {
-            if ($t.Name -ne $name) { continue }
+            # A real folder can differ from the link only in capitals, and its key is then right.
+            if ($t.Name -ne $name -or (Test-PSMutationCaseTwin -Path (Join-Path $Root $t.Name) -Other (Join-Path $Root $name))) { continue }
             return ("'tests' has the key '$k', but 'mutate' has that file as '$($t.Kept)'. A pattern found it under both paths, through a link. " +
                 "Use '$($t.Kept)' as the key, or name '$($t.Name)' in 'mutate' itself.")
         }

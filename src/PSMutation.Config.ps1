@@ -1795,6 +1795,23 @@ function Get-PSMutationSubtree {
     return $subtrees
 }
 
+function Get-PSMutationSubstPath {
+    # A path on a drive made with subst as the path of the folder behind it. Any other path as it is.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path, [string]$Command = 'subst.exe')
+    # A small Windows image can be without the command. The path then stays as it is.
+    if ($Path -notmatch '^([a-z]:)\\(.*)$' -or -not (Get-Command -Name $Command -ErrorAction Ignore)) { return $Path }
+    $drive, $rest = $Matches[1], $Matches[2]
+    # It lists each drive as `X:\: => C:\folder`, and one for a network share as `X:\: => UNC\server\share`.
+    foreach ($line in & $Command) {
+        if ($line -match '^([a-z]:)\\: => (.+)$' -and $Matches[1] -eq $drive) {
+            return ($Matches[2] -replace '^UNC\\', '\\').TrimEnd('\') + "\$rest"
+        }
+    }
+    return $Path
+}
+
 function Get-PSMutationLinkAboveFault {
     <#
     .SYNOPSIS
@@ -1821,6 +1838,11 @@ function Get-PSMutationLinkAboveFault {
     for ($folder = $root; $folder -and -not $wide; $folder = [System.IO.Path]::GetDirectoryName($folder)) {
         $wide = (Get-PSMutationPathRoot -Path $folder) -ne (Get-PSMutationPathRoot -Path $real) -and
         (Get-PSMutationStamp -Path $folder) -eq (Get-PSMutationStamp -Path $real)
+    }
+    # The other way round, the project is on such a drive, and the folders above the drive's own are not in its path.
+    if (-not $wide) {
+        $behind = Get-SharedRealPath -Path (Get-PSMutationSubstPath -Path $root) -Known $known
+        $wide = -not (Test-PSMutationPathOutsideRoot -Path $behind -Root $real)
     }
     if (-not $wide) { return '' }
     return ("Config key 'sandboxSubtrees' names '$Subtree', a link to '$real'. That is the top of a drive, or holds the " +

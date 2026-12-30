@@ -255,6 +255,15 @@ Describe 'a pattern in mutate that finds a file twice, through a folder link' {
         (Resolve-PSMutationConfigPattern -Cfg $cfg -Root $script:twin).Cfg.tests.'src/a.ps1' | Should-BeCollection @('t.ps1')
     }
 
+    It 'takes a tests key for a real folder that differs from the link only in capitals' {
+        $key = @{ Key = 'LINK/a.ps1'; Twin = [pscustomobject]@{ Name = 'link/a.ps1'; Kept = 'src/a.ps1' }; Root = $script:twin }
+        # Mocked, because an ordinary folder on Windows cannot hold both.
+        Mock Get-PSMutationEntryName { 'link', 'LINK' }
+        Should-BeFalsy -Actual (Get-PSMutationLeftOutKeyFault @key)
+        Mock Get-PSMutationEntryName { 'link' }
+        Get-PSMutationLeftOutKeyFault @key | Should-BeLikeString "'tests' has the key 'LINK/a.ps1', but 'mutate' has that file as 'src/a.ps1'.*"
+    }
+
     It 'takes a file once that a pattern finds through two drives' {
         # A hard link is one file under two paths, as a file on a drive made with subst is.
         $root = [System.IO.Path]::GetFullPath((Join-Path $TestDrive 'drives'))

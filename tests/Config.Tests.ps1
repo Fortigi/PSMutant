@@ -968,6 +968,35 @@ Describe 'a config path answers for itself before anything uses it' {
         [bool](Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $script:base 'w/proj')) | Should-Be $Refused
     }
 
+    It 'judges a link to <Case> when the project is opened through a drive made with subst' -ForEach @(
+        @{ Case = 'a folder above the one the drive stands for'; Link = 'top'; Refused = $true }
+        @{ Case = 'a folder beside it'; Link = 'top/lib'; Refused = $false }
+    ) {
+        # Mocked, because subst exists on Windows only.
+        $base = [System.IO.Path]::GetFullPath($TestDrive)
+        $script:leadsTo, $script:behind = [System.IO.Path]::GetFullPath($Link, $base), [System.IO.Path]::GetFullPath('top/w/proj', $base)
+        Mock Get-SharedRealPath { $Path }
+        Mock Get-SharedRealPath { $script:leadsTo } -ParameterFilter { $Path -like '*lnk' }
+        Mock Get-PSMutationSubstPath { $script:behind }
+        [bool](Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $base 'x/proj')) | Should-Be $Refused
+    }
+
+    It 'gives <Path> as <Expected>' -ForEach @(
+        @{ Path = 'X:\proj\src'; Expected = 'C:\top\w\proj\src' }
+        @{ Path = 'x:\proj'; Expected = 'C:\top\w\proj' }
+        @{ Path = 'Y:\proj'; Expected = 'D:\proj' }
+        @{ Path = 'Z:\proj'; Expected = '\\server\share\proj' }
+        @{ Path = 'C:\proj'; Expected = 'C:\proj' }
+        @{ Path = '/x/proj'; Expected = '/x/proj' }
+    ) {
+        function script:FakeSubst { 'Y:\: => D:\', 'X:\: => C:\top\w', 'Z:\: => UNC\server\share' }
+        Get-PSMutationSubstPath -Path $Path -Command 'FakeSubst' | Should-Be $Expected
+    }
+
+    It 'gives a path as it is on a system without subst' {
+        Get-PSMutationSubstPath -Path 'X:\proj' -Command 'no-such-command' | Should-Be 'X:\proj'
+    }
+
     It 'takes a subtree that is <Case>' -ForEach @(
         @{ Case = 'the project itself, without a link'; Subtree = '.' }
         @{ Case = 'a folder, written with a separator behind it'; Subtree = 'src/' }
@@ -1841,7 +1870,10 @@ Describe 'Get-PSMutationStamp' {
         $before = Get-PSMutationStamp -Path $file
         $before | Should-MatchString '^\d+ \d+$'
         [System.IO.File]::SetLastWriteTimeUtc($file, [datetime]::UtcNow.AddDays(1))
-        Get-PSMutationStamp -Path $file | Should-NotBe $before
+        $written = Get-PSMutationStamp -Path $file
+        $written | Should-NotBe $before
+        [System.IO.File]::SetCreationTimeUtc($file, [datetime]::UtcNow.AddDays(-1))
+        Get-PSMutationStamp -Path $file | Should-NotBe $written
         Get-PSMutationStamp -Path (Join-Path $TestDrive 'none.txt') | Should-Be ''
         Get-PSMutationStamp -Path $TestDrive | Should-MatchString '^\d+ \d+$'
     }
