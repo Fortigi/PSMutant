@@ -602,6 +602,8 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     a lock between runs was not enough. `Start-Process -Environment` needs PowerShell 7.4. The price is that
     the worker's output comes through this process, which reads it all the time and throws it away, or a test
     that writes much would wait. Its errors go to a file, for the message about a worker that did not start.
+    Each of the two has a thread of its own for that, and not one of the pool, which grows slowly on Windows:
+    with `CopyToAsync` a run on 7.0 with 23 workers took 136 s instead of 105. On 7.7 it made no difference.
   - **What .NET leaves in the temp folder goes with it.** On Linux each worker that was ended left four files in
     the user's: two debugger pipes, a diagnostics socket and PowerShell's own pipe.
   - **`TMP` and `TEMP` only where they are set.** Code on Linux may ask for them to learn where it runs.

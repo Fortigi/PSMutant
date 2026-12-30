@@ -976,6 +976,25 @@ Describe 'Get-PSMutationPipeAddress' {
     }
 }
 
+Describe 'Start-PSMutationStreamCopy' {
+    It 'copies until the stream ends, and holds no thread of the pool while it waits' {
+        # A worker lives as long as the run. On Windows a pool that is full of such waits starts everything
+        # else late, so tests in a worker run out of time.
+        $to = [System.IO.MemoryStream]::new()
+        $server = [System.IO.Pipes.AnonymousPipeServerStream]::new([System.IO.Pipes.PipeDirection]::Out)
+        $client = [System.IO.Pipes.AnonymousPipeClientStream]::new([System.IO.Pipes.PipeDirection]::In, $server.ClientSafePipeHandle)
+        $copy = Start-PSMutationStreamCopy -From $client -To $to
+        $copy.CreationOptions | Should-Be ([System.Threading.Tasks.TaskCreationOptions]::LongRunning)
+        $server.Write([byte[]](1, 2, 3))
+        $server.Flush()
+        $copy.Wait(50) | Should-BeFalse
+        $server.Dispose()
+        Should-BeTrue -Actual $copy.Wait(10000)
+        $to.ToArray() -join ' ' | Should-Be '1 2 3'
+        $client.Dispose()
+    }
+}
+
 Describe 'a worker in a process of its own (#256)' {
     # Real pwsh processes, about 1.3s each to start with Pester imported, so as few as prove the
     # point: this file covers Pester.ps1, and every mutant of it pays for them.

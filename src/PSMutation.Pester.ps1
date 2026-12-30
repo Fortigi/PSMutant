@@ -692,6 +692,26 @@ function Get-PSMutationPipeAddress {
     return Join-Path $Temp "CoreFxPipe_$Name"
 }
 
+function Start-PSMutationStreamCopy {
+    # Copy a stream to another until it ends, on a thread of its own. Returns the task.
+    #
+    # Not CopyToAsync: on Windows that holds a thread of the pool for as long as a worker lives, and the pool
+    # grows by about one thread a second. With a few workers everything else that needs one then waits.
+    # The call is compiled from an expression, because a script block cannot run on a thread without a runspace.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Reads the output of a process this module started; there is no user state to confirm.')]
+    [OutputType([System.Threading.Tasks.Task])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.IO.Stream]$From, [Parameter(Mandatory)] [System.IO.Stream]$To)
+    $copyTo = [System.IO.Stream].GetMethod('CopyTo', [type[]]@([System.IO.Stream]))
+    $call = [System.Linq.Expressions.Expression]::Call([System.Linq.Expressions.Expression]::Constant($From), $copyTo,
+        [System.Linq.Expressions.Expression[]]@([System.Linq.Expressions.Expression]::Constant($To)))
+    return [System.Threading.Tasks.Task]::Factory.StartNew(
+        [System.Linq.Expressions.Expression]::Lambda([System.Action], $call).Compile(),
+        [System.Threading.CancellationToken]::None, [System.Threading.Tasks.TaskCreationOptions]::LongRunning,
+        [System.Threading.Tasks.TaskScheduler]::Default)
+}
+
 function Start-PSMutationWorkerProcess {
     <#
     .SYNOPSIS
@@ -743,8 +763,8 @@ function Start-PSMutationWorkerProcess {
     $errorFile = [System.IO.File]::Open((Join-Path $dir 'stderr'), [System.IO.FileMode]::CreateNew,
         [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
     # Both are read all the time, or a worker that writes much stops until somebody does.
-    $null = $proc.StandardOutput.BaseStream.CopyToAsync([System.IO.Stream]::Null)
-    $errorCopy = $proc.StandardError.BaseStream.CopyToAsync($errorFile)
+    $null = Start-PSMutationStreamCopy -From $proc.StandardOutput.BaseStream -To ([System.IO.Stream]::Null)
+    $errorCopy = Start-PSMutationStreamCopy -From $proc.StandardError.BaseStream -To $errorFile
     return [pscustomobject]@{
         Process = $proc; PipeName = (Get-PSMutationPipeAddress -Name $pipe -Temp $temp); Directory = $dir; Temp = $temp
         ErrorFile = $errorFile; ErrorCopy = $errorCopy
