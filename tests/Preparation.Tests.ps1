@@ -1343,13 +1343,15 @@ Describe 'the schedule of the unmutated check' {
             $script:log.Add("ready $name$WorkerId $(Split-Path $WorkerRoot -Leaf)")
             $shell = [pscustomobject]@{ Name = "$name$WorkerId" }
             $shell | Add-Member -MemberType ScriptMethod -Name BeginInvoke -Value { $script:log.Add("start $($this.Name)"); 'started' }
-            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $shell; Async = $null }
+            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $shell; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
         }
         # Suite b is the slowest, so the second pass starts with it.
         Mock Wait-PSMutationGreenJob {
-            $script:log.Add("read $($Job.Shell.Name) $($Job.Async)")
-            if ($Job.Suite[0] -like '*b.Tests.ps1') { Start-Sleep -Milliseconds 60 }
-            [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
+            foreach ($j in $Job) {
+                $script:log.Add("read $($j.Shell.Name) $($j.Async) $($j.Clock.IsRunning)")
+                if ($j.Suite[0] -like '*b.Tests.ps1') { Start-Sleep -Milliseconds 60 }
+                $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
+            }
         }
     }
 
@@ -1358,7 +1360,7 @@ Describe 'the schedule of the unmutated check' {
         # that need the same port run one after the other, and the check passes.
         $null = Invoke-ScheduleForTest -WorkerSandbox @('w1') -Candidates @($script:schedCand[0])
         (@($script:log | Select-Object -First 6) -join ',') |
-            Should-Be 'ready a0 sched,ready a1 w1,start a0,start a1,read a0 started,read a1 started'
+            Should-Be 'ready a0 sched,ready a1 w1,start a0,start a1,read a0 started True,read a1 started True'
     }
 
     It 'runs each suite in every worker, and then each suite once more, the slowest first' {
@@ -1378,7 +1380,7 @@ Describe 'the schedule of the unmutated check' {
         $script:reads = 0
         Mock Wait-PSMutationGreenJob {
             if (++$script:reads -eq 2) { Start-Sleep -Milliseconds 1500 }
-            [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
+            $Job[0].Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
         }
         $seconds = Invoke-ScheduleForTest -WorkerSandbox @() -Candidates @($script:schedCand[0])
         $script:reads | Should-Be 2
@@ -1389,8 +1391,8 @@ Describe 'the schedule of the unmutated check' {
         $script:reads = 0
         Mock Wait-PSMutationGreenJob {
             $script:reads++
-            $red = $script:reads -gt 3 -and $Job.Suite[0] -like '*a.Tests.ps1'
-            [pscustomobject]@{ Result = $red ? 'Failed' : 'Passed'; Ran = 1; KillerReason = @('A.empty') }
+            $red = $script:reads -gt 3 -and $Job[0].Suite[0] -like '*a.Tests.ps1'
+            $Job[0].Run = [pscustomobject]@{ Result = $red ? 'Failed' : 'Passed'; Ran = 1; KillerReason = @('A.empty') }
         }
         { Invoke-ScheduleForTest -WorkerSandbox @() } |
             Should-Throw -ExceptionMessage 'The covering suite passed in a worker but fails when it runs again*tests/a.Tests.ps1 in worker 0. Failed: A.empty. Either a test file leaves*'
@@ -1398,8 +1400,10 @@ Describe 'the schedule of the unmutated check' {
 
     It 'reads every job of a round before it refuses, and starts no other round' {
         Mock Wait-PSMutationGreenJob {
-            $script:log.Add("read $($Job.Shell.Name)")
-            [pscustomobject]@{ Result = 'Failed'; Ran = 1; KillerReason = @("red.$($Job.WorkerId)") }
+            foreach ($j in $Job) {
+                $script:log.Add("read $($j.Shell.Name)")
+                $j.Run = [pscustomobject]@{ Result = 'Failed'; Ran = 1; KillerReason = @("red.$($j.WorkerId)") }
+            }
         }
         { Invoke-ScheduleForTest -WorkerSandbox @('w1') } | Should-Throw -ExceptionMessage '*tests/a.Tests.ps1 in worker 0. Failed: red.0.*'
         ($script:log -join ',') | Should-Be 'ready a0 sched,ready a1 w1,start a0,start a1,read a0,read a1'
@@ -1500,9 +1504,9 @@ Describe 'the unmutated suite, in every worker, before any mutant' {
         $script:greenProcess = @()
         Mock New-PSMutationGreenJob {
             $script:greenProcess += [bool]$Process
-            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = [powershell]::Create().AddScript('1'); Async = $null }
+            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = [powershell]::Create().AddScript('1'); Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
         }
-        Mock Wait-PSMutationGreenJob { [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } }
+        Mock Wait-PSMutationGreenJob { foreach ($j in $Job) { $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } } }
         $null = Invoke-GreenForTest
         @($script:greenProcess | Sort-Object -Unique) | Should-BeCollection @($true)
         $script:greenProcess = @()
@@ -1534,44 +1538,45 @@ Describe 'Get-PSMutationWorkerGreenFault, for a suite that runs again' {
     }
 }
 
-Describe 'Wait-PSMutationGreenJob (#256)' {
+Describe 'Wait-PSMutationGreenJob' {
     BeforeAll {
-        function script:GreenStub { param([bool]$Done) [pscustomobject]@{ WorkerId = 4; Async = [pscustomobject]@{ AsyncWaitHandle = [System.Threading.ManualResetEvent]::new($Done) } } }
-    }
-
-    It 'hands back what a finished job said' {
-        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = 'Passed' } }
-        Mock Stop-PSMutationJob { throw 'must not be asked' }
-        (Wait-PSMutationGreenJob -Job (GreenStub $true) -TimeoutSeconds 5).Result | Should-Be 'Passed'
+        # A job that finishes after this many milliseconds, or never.
+        function script:GreenStub([int]$WorkerId, [int]$Milliseconds = -1) {
+            [pscustomobject]@{ WorkerId = $WorkerId; Async = [System.IAsyncResult][System.Threading.Tasks.Task]::Delay($Milliseconds)
+                Clock = [System.Diagnostics.Stopwatch]::StartNew(); Run = $null }
+        }
+        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = "Passed $($Job.WorkerId)" } }
+        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = "$Outcome $($Job.WorkerId)" } }
+        Mock Resume-PSMutationWorkerBreakpoint { }
+        Mock Test-PSMutationWorkerExited { $false }
     }
 
     It 'keeps waiting, slice after slice, for a job that is still running inside its timeout' {
-        # Finishes 1.3s in: after the first one-second slice, before the timeout.
-        Mock Test-PSMutationWorkerExited { $false }
-        Mock Resume-PSMutationWorkerBreakpoint { }
-        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = 'Passed' } }
-        Mock Stop-PSMutationJob { throw 'must not be stopped' }
-        $late = [System.Threading.Tasks.Task]::Delay(1300)
-        $job = [pscustomobject]@{ WorkerId = 4; Async = [pscustomobject]@{ AsyncWaitHandle = ([System.IAsyncResult]$late).AsyncWaitHandle } }
-        (Wait-PSMutationGreenJob -Job $job -TimeoutSeconds 10).Result | Should-Be 'Passed'
+        # The second finishes after the first one-second slice, before the timeout.
+        $jobs = (GreenStub 4 0), (GreenStub 5 1300)
+        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 10
+        $jobs.Run.Result | Should-BeCollection @('Passed 4', 'Passed 5')
+        Should-Invoke Receive-PSMutationJob -Exactly 1 -ParameterFilter { $Job.WorkerId -eq 4 }
         # Resumed at every slice, so a worker stopped at a breakpoint does not wait out the timeout.
-        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 2 -ParameterFilter { $WorkerId -eq 4 }
+        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 3 -ParameterFilter { $WorkerId -eq 5 }
     }
 
-    It 'says Crashed for a job whose worker died, at the next slice rather than at the timeout' {
-        Mock Test-PSMutationWorkerExited { $WorkerId -eq 4 }
-        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = $Outcome } }
+    It 'lets the time limits of all workers run at the same moment, and none sooner' {
+        $jobs = (GreenStub 4), (GreenStub 5), (GreenStub 6)
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        (Wait-PSMutationGreenJob -Job (GreenStub $false) -TimeoutSeconds 60).Result | Should-Be 'Crashed'
-        $sw.Elapsed.TotalSeconds | Should-BeLessThan 2
-    }
-
-    It 'says TimedOut for a job still running at its timeout, and no sooner' {
-        Mock Test-PSMutationWorkerExited { $false }
-        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = $Outcome } }
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        (Wait-PSMutationGreenJob -Job (GreenStub $false) -TimeoutSeconds 1).Result | Should-Be 'TimedOut'
+        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 1
+        $jobs.Run.Result | Should-BeCollection @('TimedOut 4', 'TimedOut 5', 'TimedOut 6')
         $sw.Elapsed.TotalSeconds | Should-BeGreaterThan 0.9
+        # One after another they take 3 seconds.
+        $sw.Elapsed.TotalSeconds | Should-BeLessThan 2.7
+    }
+
+    It 'notices a worker that died while one before it still runs' {
+        Mock Test-PSMutationWorkerExited { $WorkerId -eq 5 }
+        $script:order = @()
+        Mock Stop-PSMutationJob { $script:order += "$Outcome $($Job.WorkerId)"; [pscustomobject]@{ Result = $Outcome } }
+        Wait-PSMutationGreenJob -Job (GreenStub 4), (GreenStub 5) -TimeoutSeconds 2
+        $script:order | Should-BeCollection @('Crashed 5', 'TimedOut 4')
     }
 }
 
