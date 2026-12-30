@@ -151,13 +151,32 @@ is wrong for both -- the cache is the PROCESS's, which is what separate worker p
 (#270). `ScriptBlock.s_cachedScripts` keeps a compiled script by its text, and `[MyClass]` in it stays
 bound to the first class it saw -- measured: the same command text after redefining a class used the
 old one, the same text plus a comment used the new one. The consumer's test file never changes and the
-baseline compiles it first, so every class mutant survived. `Set-PSMutationTestMarker` appends one
+baseline compiles it first, so every class mutant survived. `Set-PSMutationCompileMarker` appends one
 comment line per mutant to each covering test in the worker's sandbox and the job restores the BYTES
 afterwards. A folder in `tests` is marked file by file, hidden files included: one left unmarked would
-judge every class mutant by the original again. It runs only when `Test-PSMutationDefinesType` finds a class or enum. Separate worker
+judge every class mutant by the original again. It runs only when `Get-PSMutationTypeFile` finds a class or enum. Separate worker
 processes would NOT fix this on their own -- a reused process has the same cache -- and clearing the
 cache needs a non-public method (`ScriptBlock.ClearScriptBlockCache`). Coverage uses breakpoints for the
 same issue: Pester 6's tracer fails any test touching a class.
+
+**Marking the tests alone gave wrong verdicts in both directions** (#457). A test that reached the class
+through a function in another script killed 0 of 4 mutants instead of 4, because that script kept the
+original class. A function with a `[Thing]` parameter "killed" 4 of 4 mutants nobody checked, because an
+object of the new class is no `Thing` to it; the check with unmutated tests passes and does not see that.
+So every script in the copy that names the type is marked as well.
+
+- **The names are followed from script to script.** Marking only the scripts that name the mutated type
+  still killed 0 of 4 through a derived class, a class with a property of it, and a class that uses it in
+  a method: whoever names *that* class keeps the first one.
+- **Found by text, not by the syntax tree.** A name in a comment costs one needless compile, and a missed
+  one costs a wrong verdict. `New-Object -TypeName Thing` needs no mark, because it looks the type up when it runs.
+- **Not every script is marked.** On Windows the first read of a changed script took 7 to 14 ms, about a
+  second per mutant for 100 files.
+- **The check before the loop marks them too.** The limit per mutant comes from it, and measured over
+  compiled scripts it is shorter than a mutant needs. A mutant that runs out of time counts as killed.
+- **A new process per mutant** would be right as well, at an estimated 1.4 s each on Windows with 100
+  files. Not built: the marks give the same verdicts for less.
+- **Left**: code from outside the sandbox, and code read from a file with another extension. The README says so.
 
 **`Get-PSMutationRunspaceError` lives in `PSMutation.Pester.ps1`, not `PSMutation.Runner.ps1`.**
 Reading a child runspace's error stream is this file's domain. The first draft of the warm runspace

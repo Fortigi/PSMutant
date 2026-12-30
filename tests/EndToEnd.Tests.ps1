@@ -902,6 +902,39 @@ Describe 'kls' { It 'v' { [Kls]::new().V(5) | Should -Be 1; [Kls]::new().V(-5) |
         finally { Remove-Item $kls, $klsTest, $p -Force -ErrorAction SilentlyContinue }
     }
 
+    It 'judges a class reached through other scripts on the mutated class, in both directions' {
+        # PowerShell bound the unchanged scripts to the original class. The first suite then missed
+        # every mutant it catches. In the second, an object of the new class was no [Reach] to
+        # Show-Reach, so it failed for mutants that no test checks.
+        $dir = Join-Path $script:proj 'src/reach'
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        'class Reach { [int] Twice([int]$n) { return $n * 2 } }' | Set-Content "$dir/reach.ps1" -Encoding utf8
+        'class Holder : Reach { }' | Set-Content "$dir/holder.ps1" -Encoding utf8
+        "function Get-Twice([int]`$n) { [Holder]::new().Twice(`$n) }`nfunction Show-Reach([Reach]`$r) { 'shown' }" |
+            Set-Content "$dir/use.ps1" -Encoding utf8
+        $load = "BeforeAll { foreach (`$n in 'reach', 'holder', 'use') { . `"`$PSScriptRoot/../src/reach/`$n.ps1`" } }`n"
+        $test = Join-Path $script:proj 'tests/reach.Tests.ps1'
+        $p = Join-Path $script:proj 'mutation.reach.json'
+        try {
+            [ordered]@{
+                sandboxSubtrees = @('src', 'tests')
+                mutate          = @('src/reach/reach.ps1')
+                tests           = @{ 'src/reach/reach.ps1' = @('tests/reach.Tests.ps1') }
+                reportPath      = 'reports/reach.json'
+            } | ConvertTo-Json -Depth 6 | Set-Content $p -Encoding utf8
+            $load + "Describe 'r' { It 'twice' { Get-Twice 4 | Should -Be 8 } }" | Set-Content $test -Encoding utf8
+            $good = Invoke-PSMutation -ConfigFile $p -SourceRoot $script:proj -Quiet
+            $good.Total | Should-BeGreaterThan 0
+            $good.Killed | Should-Be $good.Total
+            $load + "Describe 'r' { It 'shows' { `$r = [Reach]::new(); `$null = `$r.Twice(4); Show-Reach `$r | Should -Be 'shown' } }" |
+                Set-Content $test -Encoding utf8
+            $weak = Invoke-PSMutation -ConfigFile $p -SourceRoot $script:proj -Quiet
+            $weak.Total | Should-Be $good.Total
+            $weak.Killed | Should-Be 0
+        }
+        finally { Remove-Item $dir, $test, $p -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It 'prints its progress and summary when not run with -Quiet' {
         # -Quiet is what every other test here uses, so without this the entire
         # console layer -- per-mutant progress and the closing summary -- ships

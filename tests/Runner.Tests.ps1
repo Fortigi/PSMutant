@@ -343,7 +343,7 @@ Describe 'the check of the unmutated tests' {
             }
             [pscustomobject]@{ Candidates = @($cand); Total = 9; Roots = [string[]]@($script:box, $TestDrive); SandboxRoot = $script:box; Quiet = $true
                 TestsByFile = @{}; AllTests = @((Join-Path $script:box 'tests/t.Tests.ps1')); TimeoutSeconds = 30; TimeoutByFile = $ByFile
-                MarkTests = [bool]$Mark; Process = $true; Worn = [System.Collections.Generic.HashSet[int]]::new() }
+                TypeFile = [string[]]($Mark ? @(Join-Path $script:box 'tests/t.Tests.ps1') : @()); Process = $true; Worn = [System.Collections.Generic.HashSet[int]]::new() }
         }
         function script:CheckJob([int]$Index = 0, [int]$WorkerId = 0) { [pscustomobject]@{ IsCheck = $true; Index = $Index; WorkerId = $WorkerId; TestOriginals = @() } }
         # A mutant that a test killed, and that waits for the check of its worker.
@@ -676,7 +676,7 @@ Describe 'a worker that is replaced' {
         Set-Content -LiteralPath (Join-Path $script:base 'src/a.ps1') -Value 'damaged' -NoNewline
         $cand = [pscustomobject]@{ Id = 1; File = (Join-Path $script:base 'src/a.ps1'); StartOffset = 0; EndOffset = 1; Mutated = 'O' }
         $context = [pscustomobject]@{ Candidates = @($cand); Originals = @{}; Roots = $script:replace.Roots; SandboxRoot = $script:base
-            TestsByFile = @{}; AllTests = @((Join-Path $script:base 't.ps1')); TimeoutSeconds = 5; TimeoutByFile = @{}
+            TestsByFile = @{}; AllTests = @((Join-Path $script:base 't.ps1')); TimeoutSeconds = 5; TimeoutByFile = @{}; TypeFile = @()
             Spare = $script:spare; Env = $script:replace.Env; Process = $false; Worn = [System.Collections.Generic.HashSet[int]]@(1) }
         Initialize-PSMutationWorker -Context $context -WorkerId 1 | Should-BeFalse
         $null = Start-PSMutationWorkerJob -Context $context -Index 0 -WorkerId 1
@@ -1142,7 +1142,7 @@ Describe 'a hard link that a test left in place of a file of the sandbox' {
         # The attributes belong to the file behind it too.
         [System.IO.File]::SetAttributes($script:mine, [System.IO.FileAttributes]::Archive)
         $before = [System.IO.File]::GetAttributes($script:mine)
-        $kept = Set-PSMutationTestMarker -Tests @($script:linked) -Id '3'
+        $kept = Set-PSMutationCompileMarker -Path @($script:linked) -Id '3'
         Get-Content -LiteralPath $script:linked -Raw | Should-BeLikeString 'mine*# psmutant mutant 3 *'
         [System.IO.File]::GetAttributes($script:mine) | Should-Be $before
         Undo-PSMutationSandboxWrite -Path $kept[0].Path -Content $kept[0].Bytes
@@ -1315,7 +1315,7 @@ Describe 'each mutant runs under its own file''s deadline (#253)' {
             Description = '-eq -> -ne'; StartOffset = 15; EndOffset = 18; Mutated = '-ne' }
         function script:New-DeadlineContext { param([hashtable]$ByFile)
             [pscustomobject]@{ Candidates = @($script:dlCand); Originals = @{}; Roots = @($TestDrive); SandboxRoot = $TestDrive
-                TestsByFile = @{}; AllTests = @('t.ps1'); TimeoutSeconds = 3600; TimeoutByFile = $ByFile; RecordAllKillers = $false
+                TestsByFile = @{}; AllTests = @('t.ps1'); TimeoutSeconds = 3600; TimeoutByFile = $ByFile; RecordAllKillers = $false; TypeFile = @()
                 Worn = [System.Collections.Generic.HashSet[int]]::new(); Spare = [pscustomobject]@{ Root = $TestDrive } }
         }
     }
@@ -1367,24 +1367,83 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
             $p = Join-Path $script:mk $Name; [System.IO.File]::WriteAllText($p, $Text); return $p }
     }
 
-    It 'knows a run that defines <Name>' -ForEach @(
-        @{ Name = 'a class'; Code = 'class K { }'; Expected = $true }
-        @{ Name = 'an enum'; Code = 'enum E { A }'; Expected = $true }
-        @{ Name = 'a class inside a function body'; Code = 'function F { class N { } }'; Expected = $true }
-        @{ Name = 'functions only'; Code = 'function F { 1 }'; Expected = $false }
+    It 'finds the script itself when it defines <Name>' -ForEach @(
+        @{ Name = 'a class'; Code = 'class K { }'; Expected = 1 }
+        @{ Name = 'an enum'; Code = 'enum E { A }'; Expected = 1 }
+        @{ Name = 'a class inside a function body'; Code = 'function F { class N { } }'; Expected = 1 }
+        @{ Name = 'functions only'; Code = 'function F { 1 }'; Expected = 0 }
     ) {
         $f = Put 'm.ps1' $Code
-        Test-PSMutationDefinesType -Path @((Put 'other.ps1' 'function G { 2 }'), $f) | Should-Be $Expected
+        $found = Get-PSMutationTypeFile -MutateFile @((Put 'other.ps1' 'function G { 2 }'), $f) -SandboxRoot $script:mk
+        Should-BeCollection -Actual $found -Expected @(@($f) | Select-Object -First $Expected)
     }
 
-    It 'is false for no files, and for a file that is not there' {
-        Test-PSMutationDefinesType -Path @() | Should-BeFalse
-        Test-PSMutationDefinesType -Path @((Join-Path $script:mk 'missing.ps1')) | Should-BeFalse
+    It 'finds none for no files, and for a file that is not there, as an array' {
+        $null = Put 'user.ps1' '[K]::new()'
+        foreach ($files in @(), @(Join-Path $script:mk 'missing.ps1')) {
+            $found = Get-PSMutationTypeFile -MutateFile $files -SandboxRoot $script:mk
+            Should-HaveType -Actual $found -Expected ([string[]])
+            $found.Length | Should-Be 0
+        }
+    }
+
+    It 'follows a type from script to script, and leaves out a script that names none of them' {
+        # One step is not enough: Use names only the derived class, and keeps the first one, which
+        # keeps the original class.
+        New-Item -ItemType Directory -Path (Join-Path $script:mk 'deep') | Out-Null
+        $def = Put 'thing.ps1' 'class Thing { }'
+        $bound = @($def
+            (Put 'derived.psm1' 'class Holder : thing { }')
+            (Put 'deep/use.ps1' 'function Get-It { [Holder]::new() }')
+            (Put '.hidden.ps1' 'function Show-It([Thing]$t) { 1 }'))
+        if ($IsWindows) { (Get-Item -LiteralPath $bound[3]).Attributes = 'Hidden' }
+        $null = Put 'part.ps1' 'function Get-Thingy { SomeThing }'
+        $null = Put 'notes.txt' '[Thing]'
+        $found = Get-PSMutationTypeFile -MutateFile @($def) -SandboxRoot $script:mk
+        Should-BeCollection -Actual $found -Expected $bound -IgnoreOrder
+    }
+
+    It 'marks the bound scripts of the worker''s own copy beside the tests, but not the mutated file' {
+        $one = Join-Path $script:mk 'one'; $two = Join-Path $script:mk 'two'
+        New-Item -ItemType Directory -Path $one, $two | Out-Null
+        foreach ($n in 'thing.ps1', 'use.ps1', 'a.Tests.ps1') { $null = Put "one/$n" 'x'; $null = Put "two/$n" 'x' }
+        $kept = Set-PSMutationWorkerMarker -TypeFile @("$one/thing.ps1", "$one/use.ps1", "$one/a.Tests.ps1") -Tests @(Join-Path $two 'a.Tests.ps1') `
+            -SandboxRoot $one -WorkerRoot $two -Id '6' -Except (Join-Path $two 'thing.ps1')
+        # The test names the class too, and is marked once.
+        @($kept.Path) | Should-BeCollection @((Join-Path $two 'a.Tests.ps1'), (Join-Path $two 'use.ps1'))
+        foreach ($k in $kept) { [System.IO.File]::ReadAllText($k.Path) | Should-BeLikeString '*# psmutant mutant 6 *' }
+        foreach ($p in "$two/thing.ps1", "$one/thing.ps1", "$one/use.ps1", "$one/a.Tests.ps1") { [System.IO.File]::ReadAllText($p) | Should-Be 'x' }
+    }
+
+    It 'marks nothing, not even the tests, when no script can be bound to a type' {
+        $t = Put 'a.Tests.ps1' 'x'
+        $kept = Set-PSMutationWorkerMarker -TypeFile @() -Tests @($t) -SandboxRoot $script:mk -WorkerRoot $script:mk -Id '6'
+        Should-HaveType -Actual $kept -Expected ([object[]])
+        $kept.Length | Should-Be 0
+        [System.IO.File]::ReadAllText($t) | Should-Be 'x'
+    }
+
+    It 'writes the marker in the encoding of a <Name> file' -ForEach @(
+        @{ Name = 'UTF-16'; Encoding = [System.Text.Encoding]::Unicode }
+        @{ Name = 'big-endian UTF-16'; Encoding = [System.Text.Encoding]::BigEndianUnicode }
+        @{ Name = 'UTF-8'; Encoding = [System.Text.UTF8Encoding]::new($true) }
+    ) {
+        # Read back as PowerShell reads it, by its byte-order mark.
+        $t = Join-Path $script:mk 'enc.ps1'
+        [System.IO.File]::WriteAllText($t, 'function F { 1 }', $Encoding)
+        $null = Set-PSMutationCompileMarker -Path @($t) -Id '4'
+        [System.IO.File]::ReadAllText($t) | Should-Be "function F { 1 }`n# psmutant mutant 4 -- appended so PowerShell recompiles this file`n"
+    }
+
+    It 'marks an empty file' {
+        $t = Put 'empty.ps1' ''
+        $null = Set-PSMutationCompileMarker -Path @($t) -Id '4'
+        [System.IO.File]::ReadAllText($t) | Should-BeLikeString '*# psmutant mutant 4 *'
     }
 
     It 'appends the marker at the END, on its own line, and keeps the original bytes' {
         $t = Put 'a.Tests.ps1' "Describe 'a' {`n  It 'x' { 1 }`n}"
-        $kept = Set-PSMutationTestMarker -Tests @($t) -Id '42'
+        $kept = Set-PSMutationCompileMarker -Path @($t) -Id '42'
         $now = [System.IO.File]::ReadAllText($t)
         $now | Should-BeLikeString "Describe 'a' {*  It 'x' { 1 }*}*# psmutant mutant 42 -- appended so PowerShell recompiles this file*"
         # Every original line is where it was, so no failure message points at another line.
@@ -1397,7 +1456,7 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
     It 'marks every covering file, each with the mutant''s own id' {
         $one = Put 'one.Tests.ps1' 'x'
         $two = Put 'two.Tests.ps1' 'y'
-        $kept = Set-PSMutationTestMarker -Tests @($one, $two) -Id '7'
+        $kept = Set-PSMutationCompileMarker -Path @($one, $two) -Id '7'
         @($kept).Count | Should-Be 2
         foreach ($p in $one, $two) { [System.IO.File]::ReadAllText($p) | Should-BeLikeString '*# psmutant mutant 7 *' }
     }
@@ -1408,7 +1467,7 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         $files = @((Put 'top.Tests.ps1' 'a'), (Put 'sub/deep.Tests.ps1' 'b'), (Put '.hidden.Tests.ps1' 'c'))
         if ($IsWindows) { (Get-Item -LiteralPath $files[2]).Attributes = 'Hidden' }
         $helper = Put 'helper.ps1' 'd'
-        $kept = Set-PSMutationTestMarker -Tests @($script:mk) -Id '8'
+        $kept = Set-PSMutationCompileMarker -Path @($script:mk) -Id '8'
         @($kept.Path) | Should-BeCollection $files -IgnoreOrder
         foreach ($p in $files) { [System.IO.File]::ReadAllText($p) | Should-BeLikeString '*# psmutant mutant 8 *' }
         [System.IO.File]::ReadAllText($helper) | Should-Be 'd'
@@ -1420,26 +1479,26 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         $null = Put 'real/x.Tests.ps1' 'x'
         New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path "$($script:mk)/tests/linked" -Target "$($script:mk)/real" | Out-Null
         $sb = New-PSMutationSandbox -RepoRoot $script:mk -Subtrees @('tests')
-        try { @(Get-PSMutationMarkedFile -Tests @("$sb/tests")) | Should-BeCollection @([System.IO.Path]::Combine($sb, 'tests', 'linked', 'x.Tests.ps1')) }
+        try { @(Get-PSMutationMarkedFile -Path @("$sb/tests")) | Should-BeCollection @([System.IO.Path]::Combine($sb, 'tests', 'linked', 'x.Tests.ps1')) }
         finally { Remove-PSMutationSandbox -SandboxRoot $sb }
     }
 
     It 'marks a file that is named itself, whatever its name' {
         $t = Put 'check.ps1' 'x'
-        @((Set-PSMutationTestMarker -Tests @($t) -Id '5').Path) | Should-BeCollection @($t)
+        @((Set-PSMutationCompileMarker -Path @($t) -Id '5').Path) | Should-BeCollection @($t)
         [System.IO.File]::ReadAllText($t) | Should-BeLikeString '*# psmutant mutant 5 *'
     }
 
     It 'stops on a covering file that is gone, rather than marking the others only' {
         # Listed as a folder, a missing path gives no files at all, and the mutant goes on unmarked.
         $gone = Join-Path $script:mk 'gone.Tests.ps1'
-        { Set-PSMutationTestMarker -Tests @((Put 'here.Tests.ps1' 'x'), $gone) -Id '5' } | Should-Throw -ExceptionMessage '*ReadAllBytes*gone.Tests.ps1*'
+        { Set-PSMutationCompileMarker -Path @((Put 'here.Tests.ps1' 'x'), $gone) -Id '5' } | Should-Throw -ExceptionMessage '*ReadAllBytes*gone.Tests.ps1*'
     }
 
     It 'keeps the original of a file that is named beside its folder' {
         # Restored in this order, a second copy that already holds the marker would stay in the file.
         $t = Put 'both.Tests.ps1' 'x'
-        $kept = Set-PSMutationTestMarker -Tests @($script:mk, $t) -Id '9'
+        $kept = Set-PSMutationCompileMarker -Path @($script:mk, $t) -Id '9'
         @($kept).Count | Should-Be 2
         foreach ($k in $kept) { [System.Text.Encoding]::UTF8.GetString($k.Bytes) | Should-Be 'x' }
     }
@@ -1449,7 +1508,7 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         $t = Join-Path $script:mk 'bom.Tests.ps1'
         $orig = [byte[]](@(0xEF, 0xBB, 0xBF) + [System.Text.Encoding]::ASCII.GetBytes("Describe 'b' { }"))
         [System.IO.File]::WriteAllBytes($t, $orig)
-        $kept = Set-PSMutationTestMarker -Tests @($t) -Id '1'
+        $kept = Set-PSMutationCompileMarker -Path @($t) -Id '1'
         $src = Put 'src' 'b.ps1' 'function F { 1 }'
         $job = [pscustomobject]@{ WorkerId = 0; Shell = $null; Async = $null
             Candidate = [pscustomobject]@{ File = $src }; Source = $null; Index = 0; OriginalContent = 'function F { 1 }'
@@ -1471,7 +1530,7 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         Mock Start-PSMutantEvaluation { $script:seenTest = [System.IO.File]::ReadAllText($CoveringTests[0]); StubJob -Source $Source -Index $Index -WorkerId $WorkerId }
         $ctx = [pscustomobject]@{ Candidates = @($cand); Originals = @{}; Roots = @($script:mk); SandboxRoot = $script:mk
             Worn = [System.Collections.Generic.HashSet[int]]::new(); Spare = [pscustomobject]@{ Root = $script:mk }
-            TestsByFile = @{ $f = @($t) }; AllTests = @($t); TimeoutSeconds = 30; TimeoutByFile = @{}; RecordAllKillers = $false; MarkTests = $Mark }
+            TestsByFile = @{ $f = @($t) }; AllTests = @($t); TimeoutSeconds = 30; TimeoutByFile = @{}; RecordAllKillers = $false; TypeFile = [string[]]($Mark ? @($f) : @()) }
         $job = Start-PSMutationWorkerJob -Index 0 -Context $ctx -WorkerId 0
         if ($Mark) {
             $script:seenTest | Should-BeLikeString '*# psmutant mutant 3 *'
@@ -1491,7 +1550,7 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         Mock Complete-PSMutantEvaluation { [pscustomobject]@{ Status = 'Killed'; Killers = @('t') } }
         $null = Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates @($cand) `
             -TestsByFile @{} -AllTests @('t.ps1') -TimeoutSeconds 5 -SandboxRoot $script:mk -Quiet
-        $script:ctxSeen.MarkTests | Should-BeTrue
+        $script:ctxSeen.TypeFile | Should-BeCollection @($cls)
     }
 }
 

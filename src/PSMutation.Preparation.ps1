@@ -706,7 +706,8 @@ function Get-PSMutationReloadFault {
           runspace, and after its own file was touched. Each worker caches whichever version it
           loads first: the original for worker 0, which the baseline loaded, and some earlier
           MUTANT for the others. Only a path is refused; a bare name loads an installed module,
-          which no mutant changes.
+          which no mutant changes. Looked for in the tests, the mutate files, and every other script
+          that can be bound to a class of one: a helper that loads the class this way keeps it too.
         * a mutant inside an `Add-Type` call -- a compiled type cannot be compiled again in the
           process, so the mutant's Add-Type fails with "already exists" and the old type stays.
           Only the opt-in StringLiteral operator reaches the source text of such a call.
@@ -726,7 +727,8 @@ function Get-PSMutationReloadFault {
     )
     $found = [System.Collections.Generic.List[string]]::new()
     $addType = @{}
-    foreach ($file in @(@($MutateFiles) + @($TestFiles) | Select-Object -Unique)) {
+    $bound = Get-PSMutationTypeFile -MutateFile $MutateFiles -SandboxRoot $SandboxRoot
+    foreach ($file in @(@($MutateFiles) + @($TestFiles) + $bound | Select-Object -Unique)) {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
         foreach ($f in (Get-PSMutationUsingModuleFault -Ast $ast -File $file -SandboxRoot $SandboxRoot)) { $found.Add($f) }
         $addType[$file] = @($ast.FindAll({ param($n)
@@ -832,6 +834,8 @@ function New-PSMutationGreenJob {
         [Parameter(Mandatory)] [int]$WorkerId,
         [Parameter(Mandatory)] [string]$WorkerRoot,
         [Parameter(Mandatory)] [string]$SandboxRoot,
+        # The scripts a mutant's run compiles again, so that this run takes as long as that one.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$TypeFile,
         # In the worker's own process, as its mutants will run (#256).
         [switch]$Process
     )
@@ -843,7 +847,11 @@ function New-PSMutationGreenJob {
     # Every failing test is wanted here, not the first: this is a refusal the reader has to act
     # on, and it is paid once per run rather than once per mutant.
     $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $tests -SandboxRoot $WorkerRoot -RecordAllKillers -Process:$Process
-    return [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $ps; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
+    $marked = Set-PSMutationWorkerMarker -TypeFile $TypeFile -Tests $tests -SandboxRoot $SandboxRoot -WorkerRoot $WorkerRoot -Id "none $([System.Guid]::NewGuid())"
+    return [pscustomobject]@{
+        WorkerId = $WorkerId; Suite = $Suite; Shell = $ps; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null
+        TestOriginals = @($marked)
+    }
 }
 
 function Wait-PSMutationGreenJob {
@@ -886,11 +894,12 @@ function Invoke-PSMutationGreenRound {
         [Parameter(Mandatory)] [string[]]$Root,
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [Parameter(Mandatory)] [int]$TimeoutSeconds,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$TypeFile,
         [switch]$Again
     )
     $w = 0
     $jobs = @(foreach ($s in $Suite) {
-            New-PSMutationGreenJob -Suite $s -WorkerId $w -WorkerRoot $Root[$w] -SandboxRoot $SandboxRoot -Process:($Root.Count -gt 1)
+            New-PSMutationGreenJob -Suite $s -WorkerId $w -WorkerRoot $Root[$w] -SandboxRoot $SandboxRoot -TypeFile $TypeFile -Process:($Root.Count -gt 1)
             $w++
         })
     foreach ($job in $jobs) {
@@ -898,6 +907,9 @@ function Invoke-PSMutationGreenRound {
         $job.Async = $job.Shell.BeginInvoke()
     }
     Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds $TimeoutSeconds
+    # The spare copy is made from the primary sandbox after this, so a line left behind would be in
+    # every later one.
+    foreach ($o in $jobs.TestOriginals) { Undo-PSMutationSandboxWrite -Path $o.Path -Content $o.Bytes }
     $faults = foreach ($job in $jobs) {
         # Named as the report names files, relative to the source root: the sandbox is a temp
         # directory the reader has never seen, and which copy a worker ran the worker number says.
@@ -948,7 +960,10 @@ function Assert-PSMutationWorkerGreen {
         [AllowEmptyCollection()] [string[]]$WorkerSandbox = @()
     )
     $roots = [string[]]@(@($SandboxRoot) + @($WorkerSandbox))
-    $round = @{ Root = $roots; SandboxRoot = $SandboxRoot; TimeoutSeconds = $TimeoutSeconds }
+    $round = @{
+        Root = $roots; SandboxRoot = $SandboxRoot; TimeoutSeconds = $TimeoutSeconds
+        TypeFile = Get-PSMutationTypeFile -MutateFile @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique) -SandboxRoot $SandboxRoot
+    }
     $suites = Get-PSMutationSuiteGroup -Candidates $Candidates -TestsByFile $TestsByFile -AllTests $AllTests
     $bySuite = @{}
     foreach ($suite in $suites) {

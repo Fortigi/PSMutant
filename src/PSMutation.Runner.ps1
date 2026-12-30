@@ -483,26 +483,61 @@ function New-PSMutationDecidedJob {
     }
 }
 
-function Test-PSMutationDefinesType {
-    # True when any of these files defines a PowerShell class or enum (#270). Those are the runs that
-    # need their covering tests marked per mutant; every other run pays nothing.
-    [OutputType([bool])]
+function Get-PSMutationTypeName {
+    # The PowerShell classes and enums one file defines, wherever in it they stand.
+    [OutputType([string])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path)
-    foreach ($p in $Path) {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile($p, [ref]$null, [ref]$null)
-        if ($ast.Find({ param($n) $n -is [System.Management.Automation.Language.TypeDefinitionAst] }, $true)) { return $true }
+    param([Parameter(Mandatory)] [string]$Path)
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+    foreach ($t in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.TypeDefinitionAst] }, $true)) { $t.Name }
+}
+
+function Get-PSMutationTypeFile {
+    <#
+    .SYNOPSIS
+        The scripts of a sandbox to compile again for every mutant, because they can be bound to a
+        class or enum that a mutate file defines. Empty when no mutate file defines one.
+    .DESCRIPTION
+        See Set-PSMutationCompileMarker for why. A script that names such a type is bound to it. So is
+        one that names a type DEFINED in such a script: a class derived from the mutated one, or with a
+        property of it, keeps the first version of it, and so does whoever uses that class. The names
+        are therefore followed from file to file until no new file is found.
+
+        Looked for in the text, as a whole word. That also finds a name in a comment or a string, which
+        costs one needless compile; a name that is missed costs a wrong verdict.
+    .OUTPUTS
+        [string[]] full paths in this sandbox.
+    #>
+    [OutputType([string[]], [object[]])]
+    [CmdletBinding()]
+    param(
+        # The files that hold mutants.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFile,
+        [Parameter(Mandatory)] [string]$SandboxRoot
+    )
+    $found = [System.Collections.Generic.List[string]]::new()
+    $names = [string[]]@(foreach ($f in $MutateFile) { Get-PSMutationTypeName -Path $f })
+    if ($names.Count -eq 0) { return , $found.ToArray() }
+    $left = @(foreach ($f in Get-ChildItem -LiteralPath $SandboxRoot -Recurse -File -Force) {
+            if ($f.Extension -in '.ps1', '.psm1') {
+                [pscustomobject]@{ Path = $f.FullName; Text = [System.IO.File]::ReadAllText($f.FullName) }
+            }
+        })
+    while ($names.Count -gt 0) {
+        $pattern = '(?<!\w)(' + (@(foreach ($n in $names) { [regex]::Escape($n) }) -join '|') + ')(?!\w)'
+        $hit, $left = $left.Where({ $_.Text -match $pattern }, 'Split')
+        $names = [string[]]@(foreach ($h in $hit) { $found.Add($h.Path); Get-PSMutationTypeName -Path $h.Path })
     }
-    return $false
+    return , $found.ToArray()
 }
 
 function Get-PSMutationMarkedFile {
-    # The files to mark for these covering tests: a file as it is, a folder as the test files Pester
+    # The files to mark for these paths: a file as it is, a folder as the test files Pester
     # finds in it, hidden ones too. One left out keeps judging every mutant of a class by the original.
     [OutputType([string])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [string[]]$Tests)
-    foreach ($t in $Tests) {
+    param([Parameter(Mandatory)] [string[]]$Path)
+    foreach ($t in $Path) {
         if (Test-Path -LiteralPath $t -PathType Container) {
             foreach ($f in Get-ChildItem -LiteralPath $t -Recurse -File -Force -Filter '*.Tests.ps1') { $f.FullName }
         }
@@ -510,18 +545,32 @@ function Get-PSMutationMarkedFile {
     }
 }
 
-function Set-PSMutationTestMarker {
+function Get-PSMutationMarkerByte {
+    # The marker line in the encoding of the file it goes at the end of. ASCII bytes at the end of a
+    # UTF-16 file are other characters, and the script no longer parses.
+    [OutputType([byte[]], [object[]])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [byte[]]$Content, [Parameter(Mandatory)] [string]$Id)
+    $encoding = switch (($Content | Select-Object -First 2) -join ',') {
+        '255,254' { [System.Text.Encoding]::Unicode }
+        '254,255' { [System.Text.Encoding]::BigEndianUnicode }
+        default { [System.Text.Encoding]::ASCII }
+    }
+    return , $encoding.GetBytes("`n# psmutant mutant $Id -- appended so PowerShell recompiles this file`n")
+}
+
+function Set-PSMutationCompileMarker {
     <#
     .SYNOPSIS
-        Append a line naming this mutant to each covering test file, and hand back the bytes to
-        restore (#270). A folder stands for every test file in it.
+        Append a line naming this run to each of these scripts, and hand back the bytes to restore
+        (#270). A folder stands for every test file in it.
     .DESCRIPTION
         PowerShell caches a compiled script by its TEXT, process-wide, and a type literal such as
-        [MyClass] in a cached script stays bound to the first class it saw. A consumer's test file
-        never changes between mutants and the baseline compiles it first, so every mutant inside a
-        class was judged against the original and survived. Measured: three class mutants survived
-        unmarked and all three were killed marked. Functions are unaffected -- they are looked up
-        by name when called.
+        [MyClass] in a cached script stays bound to the first class it saw. A script that never
+        changes between mutants, a test or the code it calls, would use the original class for every
+        mutant, so a mutant the tests catch would survive. Handed an object of the new class, it
+        fails to convert it, so a mutant nobody checks would be killed. Functions are unaffected --
+        they are looked up by name when called.
 
         Appended at the END, on its own line, so no line number in a failure message moves. The
         original BYTES are kept rather than the text, so a byte-order mark or a missing final
@@ -531,17 +580,16 @@ function Set-PSMutationTestMarker {
         One { Path; Bytes } per file, to restore.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
-        Justification = 'Writes only inside the throwaway sandbox; tracked tests are never touched.')]
+        Justification = 'Writes only inside the throwaway sandbox; tracked files are never touched.')]
     [OutputType([object[]])]
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)] [string[]]$Tests,
+        [Parameter(Mandatory)] [string[]]$Path,
         [Parameter(Mandatory)] [string]$Id
     )
-    $marker = [System.Text.Encoding]::ASCII.GetBytes("`n# psmutant mutant $Id -- appended so PowerShell recompiles this file`n")
     # Everything is read before anything is written: a file that is named and also found in a named
     # folder comes twice, and read after the first write its marker would be restored as original.
-    $kept = @(foreach ($p in Get-PSMutationMarkedFile -Tests $Tests) {
+    $kept = @(foreach ($p in Get-PSMutationMarkedFile -Path $Path) {
             [pscustomobject]@{ Path = $p; Bytes = [System.IO.File]::ReadAllBytes($p) }
         })
     foreach ($k in $kept) {
@@ -549,8 +597,32 @@ function Set-PSMutationTestMarker {
         # first, because its attributes are those of the file it leads to; then there is no file here.
         Remove-PSMutationLink -Path $k.Path
         foreach ($f in Get-Item -LiteralPath $k.Path -Force -ErrorAction Ignore) { $f.Attributes = [System.IO.FileAttributes]::Normal }
-        Write-PSMutationFile -Path $k.Path -Content ([byte[]]($k.Bytes + $marker))
+        Write-PSMutationFile -Path $k.Path -Content ([byte[]]($k.Bytes + (Get-PSMutationMarkerByte -Content $k.Bytes -Id $Id)))
     }
+    return , $kept
+}
+
+function Set-PSMutationWorkerMarker {
+    # Mark what one worker's run of these tests can compile: the tests, and its copy of every script
+    # in -TypeFile. Nothing when that is empty, so a run without classes pays nothing.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Writes only inside the throwaway sandbox; tracked files are never touched.')]
+    [OutputType([object[]])]
+    [CmdletBinding()]
+    param(
+        # As Get-PSMutationTypeFile gave them, in the primary sandbox.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$TypeFile,
+        # Already in the worker's own copy.
+        [Parameter(Mandatory)] [string[]]$Tests,
+        [Parameter(Mandatory)] [string]$SandboxRoot,
+        [Parameter(Mandatory)] [string]$WorkerRoot,
+        [Parameter(Mandatory)] [string]$Id,
+        # The file that is about to hold a mutant. That text is new already.
+        [string]$Except = ''
+    )
+    if ($TypeFile.Count -eq 0) { return , @() }
+    $own = foreach ($f in $TypeFile) { Get-PSMutationWorkerPath -Path $f -SandboxRoot $SandboxRoot -WorkerRoot $WorkerRoot }
+    $kept = Set-PSMutationCompileMarker -Id $Id -Path @(@($Tests) + @($own | Where-Object { $_ -ne $Except }) | Select-Object -Unique)
     return , $kept
 }
 
@@ -678,7 +750,8 @@ function Start-PSMutationWorkerJob {
     else {
         # Marked before the run and restored when it is collected (#270), only in a run whose
         # mutate files define a class or enum.
-        $marked = $Context.MarkTests ? (Set-PSMutationTestMarker -Tests $suite.Tests -Id "$($c.Id)") : @()
+        $marked = Set-PSMutationWorkerMarker -TypeFile $Context.TypeFile -Tests $suite.Tests -SandboxRoot $Context.SandboxRoot `
+            -WorkerRoot $root -Id "$($c.Id)" -Except $exec.File
         Start-PSMutantEvaluation -Candidate $exec -Source $c -Index $Index `
             -MutatedContent $mutated -OriginalContent $content `
             -CoveringTests $suite.Tests -WorkerId $WorkerId -SandboxRoot $root -RecordAllKillers:$Context.RecordAllKillers -Process:$Context.Process -Keep:$Keep
@@ -707,7 +780,8 @@ function Start-PSMutationCheckJob {
     $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $suite.Tests -SandboxRoot $Context.Roots[$WorkerId] `
         -RecordAllKillers -Process:$Context.Process -Keep:$Keep
     # A name of its own for each check: with the same text, PowerShell would reuse the first compile.
-    $marked = $Context.MarkTests ? (Set-PSMutationTestMarker -Tests $suite.Tests -Id "none $([System.Guid]::NewGuid())") : @()
+    $marked = Set-PSMutationWorkerMarker -TypeFile $Context.TypeFile -Tests $suite.Tests -SandboxRoot $Context.SandboxRoot `
+        -WorkerRoot $Context.Roots[$WorkerId] -Id "none $([System.Guid]::NewGuid())"
     return [pscustomobject]@{
         IsCheck = $true; WorkerId = $WorkerId; Shell = $ps; Async = $ps.BeginInvoke(); Index = $Index
         Clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -1086,7 +1160,7 @@ function Invoke-PSMutationLoop {
         # How often each mutant was started, by its index.
         Runs = @{}
         RunClock = [System.Diagnostics.Stopwatch]::StartNew()
-        MarkTests = Test-PSMutationDefinesType -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique)
+        TypeFile = Get-PSMutationTypeFile -MutateFile @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique) -SandboxRoot $SandboxRoot
         # More than one worker runs each in a pwsh process of its own (#256); one runs in this process,
         # where it is as fast and starts without paying for a process, until it has to be replaced.
         Process = $roots.Count -gt 1
