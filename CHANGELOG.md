@@ -5,8 +5,7 @@
 **With several workers, tests that use the same file in the temp folder no longer cause wrong kills.** The
 workers shared that folder, so a file that a test in one worker had there for a moment failed a test in another.
 Each worker process now has a temp folder of its own. It starts empty, so a test that needs a file that is already
-in your temp folder must make it. A fixed path elsewhere is still shared. Tests that use many files there can take
-a few percent longer.
+in your temp folder must make it. A fixed path elsewhere is still shared.
 
 **A run with several workers no longer leaves files in the temp folder.** On Windows small folders stayed until the
 next run, and on Linux four small files for each worker stayed for good.

@@ -602,9 +602,8 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     replaced it goes on in a process, with an empty one. Tests that need a file that was there before then
     fail unmutated, and the run stops with that as a possible reason. A warning on every such run was not
     worth it.
-  - **It costs a few percent where tests use many files there.** PowerShell looks at each folder of a path, and
-    these paths are two folders deeper. PSComplexity, 359 mutants with 3 workers on Linux: 199 and 221 s against
-    193 and 212 s, with the same verdicts.
+  - **It costs no measurable time.** PSComplexity, 359 mutants with 3 workers on Linux: 184 and 184 s against 179
+    and 185 s with a shared folder, with the same verdicts.
   - **It is not emptied between mutants.** A module that stays loaded may have put a file there. What a mutant
     leaves is found by the check.
   - **The folder is removed as a sandbox is**: links first, since a test can leave one that leads to the user's
