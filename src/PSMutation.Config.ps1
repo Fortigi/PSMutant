@@ -837,7 +837,7 @@ function Test-PSMutationOtherDriveTwin {
 
 function Get-PSMutationStamp {
     # When a file or folder was made and last written, as one text. On two drives, two that are the same
-    # file or folder agree on it, and others in practice do not: a copy is made at a moment of its own.
+    # file or folder agree on it. So does a copy made by a tool that keeps both times, such as robocopy; most copies do not.
     # Empty for what is not there, because Windows throws for a network share it cannot reach.
     [OutputType([string])]
     [CmdletBinding()]

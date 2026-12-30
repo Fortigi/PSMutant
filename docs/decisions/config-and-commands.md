@@ -132,7 +132,8 @@
   pattern found it** (#436). A path can be taken out of the config; a pattern cannot skip a link.
   A drive made with `subst` is no link, so there a file counts as the same one when it is on another drive and
   its name, both its times and its content are equal (#445). Content alone would leave out a file of a
-  project with two equal copies. A `tests` key with the name left out is refused, not moved to the kept name:
+  project with two equal copies. A copy on another drive that keeps both times, as robocopy makes, counts as the
+  same file too. Its content is equal, so little is lost, and the run says so. A `tests` key with the name left out is refused, not moved to the kept name:
   both names can have a key.
 
 - **Two files whose paths differ only in capitals are refused in `mutate`** (#447). Settings, equivalents and reports
