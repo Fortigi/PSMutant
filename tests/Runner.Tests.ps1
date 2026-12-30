@@ -1378,7 +1378,9 @@ Describe 'covering tests marked per mutant where a class is under test (#270)' {
         Should-BeCollection -Actual $found -Expected @(@($f) | Select-Object -First $Expected)
     }
 
-    It 'finds none for no files, and for a file that is not there, as an array' {
+    It 'finds none for no files, and for a file that is not there, as an array, and reads no other script' {
+        # A run without classes must not pay for a search through its whole sandbox.
+        Mock Get-ChildItem { throw 'must not look' }
         $null = Put 'user.ps1' '[K]::new()'
         foreach ($files in @(), @(Join-Path $script:mk 'missing.ps1')) {
             $found = Get-PSMutationTypeFile -MutateFile $files -SandboxRoot $script:mk
