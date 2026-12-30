@@ -22,6 +22,6 @@ foreach ($job in $result.Keys | Sort-Object) { Write-Output "${job}: $($result[$
 $line = @(Get-Content -LiteralPath $WorkflowFile)
 $faults = @(Get-GateJobResultFault -Result $result) + @(Get-PSMutantUngatedJobFault -Line $line) +
 @(Get-PSMutantSwallowedFailureFault -Line $line) + @(Get-PSMutantStepConditionFault -Line $line) +
-@(Get-PSMutantMissingCheckFault -Line $line)
+@(Get-PSMutantMissingCheckFault -Line $line) + @(Get-PSMutantStepCommandFault -Line $line)
 if ($faults) { throw ($faults -join [Environment]::NewLine) }
 Write-Output 'Every job succeeded.'

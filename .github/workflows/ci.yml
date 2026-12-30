@@ -257,9 +257,9 @@ jobs:
         # than reporting a pass over zero versions.
         run: ./tools/Test-PSMutantPesterCompatibility.ps1
 
-  # The suite twice more: reversed, and measured for coverage. Each takes as long as the unit tests
-  # above, and one machine doing all three was the slowest part of the whole run. Both systems, like
-  # the job above and for the same reason. No gate plan: nothing here is ever skipped.
+  # The suite once more: reversed, and measured for coverage. A job of its own, because one machine doing
+  # both runs of the suite was the slowest part of the whole workflow. Both systems, like the job above
+  # and for the same reason. No gate plan: nothing here is ever skipped.
   suite:
     strategy:
       fail-fast: false
@@ -273,24 +273,19 @@ jobs:
       - *module-cache
       - *modules
 
-      # `gates` runs the suite alphabetically. The mutation job runs the mapped
-      # covering suites in config order, and those two orders differ -- which is how a variable
-      # one file cleared and never restored made the suite green locally and red in the gate,
-      # for three CI rounds. Runs on every leg: an order dependency can be platform-specific.
-      - name: Order independence (the suite, reversed)
+      # `gates` runs the suite alphabetically. The mutation job runs the mapped covering suites in
+      # config order, and those two orders differ, so a variable that one file clears can make the
+      # suite green in one and red in the other. On both systems: such a dependency
+      # can exist on only one of them.
+      #
+      # One run for both checks, because a run of the suite takes 5 to 9 minutes. So coverage is that of
+      # the reversed order. It differs from the normal order only when a test chooses its path by what
+      # another file left behind, and nothing here sees that.
+      - name: Order independence and coverage (the suite reversed, 100% of src)
         shell: pwsh
         run: |
           Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
-          ./tools/Test-PSMutantOrderIndependence.ps1
-
-      # Coverage is measured by a committed script, not by a snippet living only here, so
-      # that a developer checking by hand runs exactly what the gate runs. The figure used
-      # to be folklore; it is now enforced at 100.
-      - name: Coverage gate (100%)
-        shell: pwsh
-        run: |
-          Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
-          ./tools/Measure-PSMutantCoverage.ps1
+          ./tools/Test-PSMutantOrderIndependence.ps1 -WithCoverage
 
   # The other PowerShell versions. The manifest promises 7.0 and later, and every other job runs on the one
   # version the runners ship. This downloads the newest patch of each minor and runs a small mutation run on
@@ -346,7 +341,7 @@ jobs:
       matrix:
         # The names from Get-PSMutantMutationPart. tests/MutationParts.Tests.ps1 fails when the two
         # lists differ, and each part refuses to run when their lengths do.
-        part: [runner, preparation, pester, report-config-operators, other-files]
+        part: [runner-report, preparation, pester, config-operators, other-files]
     runs-on: ubuntu-latest
     # The module bounds each mutant with its own timeout, but nothing else bounds the job, and a
     # wedged runner would sit on the 6-hour default. A part is about a fifth of a run that took up
