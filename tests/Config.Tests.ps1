@@ -1167,11 +1167,10 @@ Describe 'the mutate list answers for itself' {
             Should-Throw -ExceptionMessage '*more than once: src/a.ps1 and sub/a.ps1.*'
     }
 
-    It 'says that two files differ only in capitals, and what to do' -Skip:$IsWindows {
-        $root = [System.IO.Path]::GetFullPath((Join-Path $TestDrive "case-$([System.Guid]::NewGuid().ToString('N'))"))
-        New-Item -ItemType Directory -Path (Join-Path $root 'src'), (Join-Path $root 'Src') | Out-Null
-        foreach ($f in 'src/a.ps1', 'Src/a.ps1') { Set-Content -LiteralPath (Join-Path $root $f) -Value '1' }
-        Get-PSMutationDuplicateMutateFault -Name 'b.ps1', 'src/a.ps1', 'Src/a.ps1' -Real "$root/b.ps1", "$root/src/a.ps1", "$root/Src/a.ps1" |
+    It 'says that two files differ only in capitals, and what to do' {
+        # Mocked, because an ordinary folder on Windows cannot hold both.
+        Mock Get-PSMutationEntryName { 'src', 'Src' }
+        Get-PSMutationDuplicateMutateFault -Name 'b.ps1', 'src/a.ps1', 'Src/a.ps1' -Real '/r/b.ps1', '/r/src/a.ps1', '/r/Src/a.ps1' |
             Should-BeLikeString "'mutate' has src/a.ps1 and Src/a.ps1, two files whose paths differ only in capitals. PSMutant compares*mix up*Rename one*which finds both."
     }
 
@@ -1835,6 +1834,19 @@ Describe 'Get-PSMutationOneDrivePath' {
     }
 }
 
+Describe 'Get-PSMutationStamp' {
+    It 'changes with either time, and is empty for what is not there' {
+        $file = Join-Path $TestDrive 'stamp.txt'
+        Set-Content -LiteralPath $file -Value '1'
+        $before = Get-PSMutationStamp -Path $file
+        $before | Should-MatchString '^\d+ \d+$'
+        [System.IO.File]::SetLastWriteTimeUtc($file, [datetime]::UtcNow.AddDays(1))
+        Get-PSMutationStamp -Path $file | Should-NotBe $before
+        Get-PSMutationStamp -Path (Join-Path $TestDrive 'none.txt') | Should-Be ''
+        Get-PSMutationStamp -Path $TestDrive | Should-MatchString '^\d+ \d+$'
+    }
+}
+
 Describe 'Test-PSMutationCaseTwin' {
     BeforeAll {
         $script:caseRoot = [System.IO.Path]::GetFullPath((Join-Path $TestDrive 'capitals'))
@@ -1854,6 +1866,14 @@ Describe 'Test-PSMutationCaseTwin' {
     It 'says no for one drive written in two ways' {
         # Up to the top, where no folder is left to look in.
         Test-PSMutationCaseTwin -Path '/no-such-folder/a.ps1' -Other '/NO-such-folder/a.ps1' | Should-BeFalse
+    }
+
+    It 'says yes when the folder holds both names, and no when it holds one' {
+        # Mocked, because an ordinary folder on Windows cannot hold both.
+        $script:held = 'two', 'Two'
+        Mock Get-PSMutationEntryName { $script:held }
+        Twin 'two/a.ps1' 'Two/a.ps1' | Should-BeTrue
+        foreach ($script:held in 'two', 'Two') { Twin 'two/a.ps1' 'Two/a.ps1' | Should-BeFalse }
     }
 
     It 'says yes for two files: <A> and <B>' -Skip:$IsWindows -ForEach @(

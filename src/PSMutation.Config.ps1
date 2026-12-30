@@ -838,9 +838,11 @@ function Test-PSMutationOtherDriveTwin {
 function Get-PSMutationStamp {
     # When a file or folder was made and last written, as one text. On two drives, two that are the same
     # file or folder agree on it, and others in practice do not: a copy is made at a moment of its own.
+    # Empty for what is not there, because Windows throws for a network share it cannot reach.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path)
+    if (-not (Test-PSMutationEntryExist -Path $Path)) { return '' }
     return "$([System.IO.File]::GetCreationTimeUtc($Path).Ticks) $([System.IO.File]::GetLastWriteTimeUtc($Path).Ticks)"
 }
 
@@ -861,6 +863,15 @@ function Get-PSMutationOneDrivePath {
     return , [string[]]@($one)
 }
 
+function Get-PSMutationEntryName {
+    # The names of the files and folders in a folder, as the disk spells them. None for a folder that is not there.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Folder)
+    if (-not [System.IO.Directory]::Exists($Folder)) { return }
+    foreach ($entry in [System.IO.Directory]::EnumerateFileSystemEntries($Folder)) { [System.IO.Path]::GetFileName($entry) }
+}
+
 function Test-PSMutationCaseTwin {
     # Whether two full paths that differ only in capitals are two files. Asked of the disk and not of the
     # system: a folder on Windows can tell capitals apart too, and one on Linux need not.
@@ -870,8 +881,8 @@ function Test-PSMutationCaseTwin {
     # Up to the top and without it: c:\ and C:\ are one drive.
     while ($folder = [System.IO.Path]::GetDirectoryName($Path)) {
         $mine, $theirs = [System.IO.Path]::GetFileName($Path), [System.IO.Path]::GetFileName($Other)
-        if ($mine -cne $theirs -and [System.IO.Directory]::Exists($folder)) {
-            $names = @(foreach ($entry in [System.IO.Directory]::EnumerateFileSystemEntries($folder)) { [System.IO.Path]::GetFileName($entry) })
+        if ($mine -cne $theirs) {
+            $names = @(Get-PSMutationEntryName -Folder $folder)
             if ($names -ccontains $mine -and $names -ccontains $theirs) { return $true }
         }
         $Path, $Other = $folder, [System.IO.Path]::GetDirectoryName($Other)
