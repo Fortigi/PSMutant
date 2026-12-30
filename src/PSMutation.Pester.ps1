@@ -281,9 +281,8 @@ $script:PSMutationWarmUses = @{}
 # 16, with equal times at one worker. A process also gives each worker its own environment block
 # and its own $PID, which removes both documented parallel-safety hazards.
 #
-# worker id -> { Process; PipeName; Directory; Temp } from Start-PSMutationWorkerProcess; absent for an
-# in-process runspace. A runspace in another process cannot be trusted to notice that its process
-# died -- measured on Windows and Linux for the stdio transport before #309: killed, or ended by
+# worker id -> what Start-PSMutationWorkerProcess returned; absent for an in-process
+# runspace. A runspace in another process cannot be trusted to notice that its process died -- measured on Windows and Linux for the stdio transport before #309: killed, or ended by
 # [Environment]::Exit, the pipeline stayed Running and disposing the runspace hung -- so the runner
 # watches the process itself, and a dead or killed worker is released through this entry alone,
 # by Close-PSMutationWorkerProcess, which ends the process and returns at once.
@@ -372,9 +371,11 @@ function Close-PSMutationWorkerProcess {
     # and on 7.0 and 7.1 that throws for a process that has ended, so a mutant that ends its worker would
     # stop the whole run.
     Stop-Process -InputObject ([System.Diagnostics.Process[]]$worker.Process) -Force -ErrorAction Ignore
+    # Closed first, because Windows does not remove a folder with an open file in it.
+    $worker.ErrorFile.Dispose()
     # As a sandbox is removed, because the tests' temp folder is in it: a link that a test left there may
-    # lead to the user's own files. Not waited for. On Windows Start-Process keeps the redirected files
-    # open in THIS process until a garbage collection, so what stays is tried again at the end of the run.
+    # lead to the user's own files. Not waited for: on Windows a process that is ending can still have files
+    # open there, so what stays is tried again at the end of the run.
     Remove-PSMutationSandbox -SandboxRoot $worker.Directory
 }
 
@@ -537,6 +538,10 @@ function Get-PSMutationWorkerEndText {
     param([Parameter(Mandatory)] [int]$WorkerId, [Parameter(Mandatory)] [bool]$Ended)
     if (-not $Ended) { return 'Its process was still running.' }
     $worker = $script:PSMutationWarmProcess[$WorkerId]
+    # Its last words are often the only cause given, and they may still be on their way to the file. Not
+    # without a limit: a process that a test started can hold the stream open.
+    $null = $worker.ErrorCopy.Wait($script:PSMutationWorkerEndWaitMs)
+    $worker.ErrorFile.Flush()
     $wrote = Get-Content -LiteralPath (Join-Path $worker.Directory 'stderr') -Raw -ErrorAction Ignore
     return "Its process had ended with exit code $($worker.Process.ExitCode) and wrote: $($wrote ? $wrote.Trim() : 'nothing')"
 }
@@ -628,9 +633,9 @@ function New-PSMutationWorkerRunspace {
     # and its standard error an error of the runspace; a child process the code under test starts
     # without redirecting a stream inherits it, and then reads the channel (the mutant hangs) or
     # writes into it (the runspace breaks and the run stops). Measured on 0.9.0: Git for Windows
-    # reads its input on a missing object. Over a pipe the streams are plain files that nobody
-    # reads, so a child inherits an empty input and outputs that go nowhere, as a child of a
-    # service does. Public PowerShell API only: -CustomPipeName and NamedPipeConnectionInfo are
+    # reads its input on a missing object. Over a pipe the streams carry nothing that
+    # anybody waits for, so a child inherits an empty input and outputs that go nowhere, as a child
+    # of a service does. Public PowerShell API only: -CustomPipeName and NamedPipeConnectionInfo are
     # what Enter-PSHostProcess uses, on every supported version from 7.0.
     $worker = Start-PSMutationWorkerProcess -WorkerId $WorkerId
     $script:PSMutationWarmProcess[$WorkerId] = $worker
@@ -692,10 +697,10 @@ function Start-PSMutationWorkerProcess {
     .SYNOPSIS
         Start one worker's pwsh process, serving a runspace on a named pipe of its own (#309).
     .DESCRIPTION
-        Its standard input is an empty file and its outputs are files, all in a directory of its
-        own that Close-PSMutationWorkerProcess removes. The temp folder of its tests is in there too.
-        The process ends by itself once the process that started it is gone, so a run that is killed does not leave its workers behind -- which
-        a PowerShellProcessInstance's worker did on its own, by losing its standard input.
+        Its standard input is empty, its output is thrown away and its errors go to a file, in a directory
+        of its own that Close-PSMutationWorkerProcess removes. The temp folder of its tests is in there too.
+        The process ends by itself once the process that started it is gone, so a run that is killed does
+        not leave its workers behind.
 
         The pipe name is unique to this start. It is short, and so is the name of the temp folder, because
         on Unix the pipe is a socket file in that folder and its path has a length limit (104 bytes on
@@ -712,39 +717,36 @@ function Start-PSMutationWorkerProcess {
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) $name
     $temp = Join-Path $dir 't'
     $null = New-Item -ItemType Directory -Path $dir, $temp -ErrorAction Stop
-    $stdin = Join-Path $dir 'stdin'
-    $null = New-Item -ItemType File -Path $stdin
     # The pwsh running this one, so the same PowerShell version -- and not this process's own path,
-    # which is dotnet when PowerShell runs as a dotnet tool. No .exe: Windows supplies it (measured),
-    # and one name for every platform leaves no branch that only one CI leg could judge.
-    $pwsh = Join-Path $PSHOME 'pwsh'
+    # which is dotnet when PowerShell runs as a dotnet tool. Looked up, because only PowerShell adds the
+    # .exe on Windows, and one name for every platform leaves no branch that only one CI leg could judge.
+    $pwsh = $ExecutionContext.InvokeCommand.GetCommand((Join-Path $PSHOME 'pwsh'), 'Application').Source
+    $start = [System.Diagnostics.ProcessStartInfo]::new($pwsh)
     $watch = "while (Get-Process -Id $PID -ErrorAction Ignore) { Start-Sleep -Seconds 1 }"
-    # -NoNewWindow: on Windows the process then has no console of its own; without it every worker
-    # would open a window.
-    #
-    # Its environment is set here and put back, because Start-Process takes one only from PowerShell 7.4.
+    foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', $watch) {
+        $start.ArgumentList.Add($argument)
+    }
+    $start.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+    # Given to the new process only. Set in this process and put back, a run beside this one in the same
+    # process takes the worker's folder for the user's, and leaves TEMP naming a folder that is gone.
+    # Start-Process can give them so only from PowerShell 7.4.
     $variables = Get-PSMutationWorkerEnvironment -Temp $temp
-    $before = @{}
-    foreach ($setting in $variables.Keys) {
-        $before[$setting] = [System.Environment]::GetEnvironmentVariable($setting)
+    foreach ($setting in $variables.Keys) { $start.Environment[$setting] = $variables[$setting] }
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $proc = [System.Diagnostics.Process]::Start($start)
+    $proc.StandardInput.Close()
+    # Readable while it is open, for the message about a worker that ended.
+    $errorFile = [System.IO.File]::Open((Join-Path $dir 'stderr'), [System.IO.FileMode]::CreateNew,
+        [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+    # Both are read all the time, or a worker that writes much stops until somebody does.
+    $null = $proc.StandardOutput.BaseStream.CopyToAsync([System.IO.Stream]::Null)
+    $errorCopy = $proc.StandardError.BaseStream.CopyToAsync($errorFile)
+    return [pscustomobject]@{
+        Process = $proc; PipeName = (Get-PSMutationPipeAddress -Name $pipe -Temp $temp); Directory = $dir; Temp = $temp
+        ErrorFile = $errorFile; ErrorCopy = $errorCopy
     }
-    try {
-        foreach ($setting in $before.Keys) { [System.Environment]::SetEnvironmentVariable($setting, $variables[$setting]) }
-        $proc = Start-Process -FilePath $pwsh -PassThru -NoNewWindow `
-            -ArgumentList '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', $watch `
-            -RedirectStandardInput $stdin -RedirectStandardOutput (Join-Path $dir 'stdout') -RedirectStandardError (Join-Path $dir 'stderr')
-    }
-    # NullString, because PowerShell hands a string parameter '' for $null, and from .NET 9 that sets
-    # an empty variable instead of removing it.
-    finally {
-        foreach ($setting in $before.Keys) {
-            [System.Environment]::SetEnvironmentVariable($setting, $before[$setting] ?? [NullString]::Value)
-        }
-    }
-    # Asked for while the process runs, which keeps it known to Windows after its end. Without that, 7.0 to
-    # 7.3 give no exit code there, and the message about a worker that ended says nothing of the cause.
-    $null = $proc.Handle
-    return [pscustomobject]@{ Process = $proc; PipeName = (Get-PSMutationPipeAddress -Name $pipe -Temp $temp); Directory = $dir; Temp = $temp }
 }
 
 function Get-PSMutationWarmPesterScript {

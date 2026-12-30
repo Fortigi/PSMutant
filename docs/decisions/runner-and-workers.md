@@ -595,6 +595,13 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     waited until they ran out of time. The worker's own pipe is a socket file in that folder too, so this
     process asks for it by its whole path. Such a path has a length limit, 104 bytes on macOS, which is why
     the names are short.
+  - **Given through `ProcessStartInfo`, not by setting it in this process and putting it back.** That was built
+    first. Runs side by side in one process (`ForEach-Object -Parallel`) then saw each other's: on Windows 6 of
+    12 runs stopped because their folder was gone, on Linux a worker's start waited a minute, and on both the
+    process kept a temp folder that no longer existed. Anything else in the user's session would see it too, so
+    a lock between runs was not enough. `Start-Process -Environment` needs PowerShell 7.4. The price is that
+    the worker's output comes through this process, which reads it all the time and throws it away, or a test
+    that writes much would wait. Its errors go to a file, for the message about a worker that did not start.
   - **What .NET leaves in the temp folder goes with it.** On Linux each worker that was ended left four files in
     the user's: two debugger pipes, a diagnostics socket and PowerShell's own pipe.
   - **`TMP` and `TEMP` only where they are set.** Code on Linux may ask for them to learn where it runs.
@@ -607,9 +614,9 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **It is not emptied between mutants.** A module that stays loaded may have put a file there. What a mutant
     leaves is found by the check.
   - **The folder is removed as a sandbox is**: links first, since a test can leave one that leads to the user's
-    files. On Windows this process keeps the files of a worker's input and output open until a garbage
-    collection (#442), so the end of the run asks for one and tries again for at most two seconds. Its next
-    run in the same session tries once more.
+    files. On Windows a process that is ending can still have files open there (#442), so the end of the run
+    tries 20 times, with 0.1 s between them. When a program that a test left running holds a file there, that
+    takes about 4 s, and the folder stays until the next run.
 
 - **The scheduler waits on the SOONEST deadline, not on a fixed poll interval.**
   `Get-PSMutationWaitBudget` returns the least budget any in-flight mutant has left, and `WaitAny`

@@ -663,8 +663,8 @@ reasoning about.
 **It is opt-in, and the default is 1.** Your covering suite runs N times concurrently, and file
 isolation is complete. Two hazards that bit PSMutant's own suite are gone since 0.8.0, because each
 worker is a process: **an environment variable a test writes** is written in that worker's own
-environment, and **a file in the temp folder** is written in that worker's own temp folder. What no process isolates is anything outside it -- a fixed path outside the sandbox, a
-network port, a database, a registry key -- and a suite that writes one races itself.
+environment. Since 0.11.2 **a file in the temp folder** is written in a temp folder of that worker's own. What
+no process isolates is anything outside it -- a fixed path outside the sandbox, a network port, a database, a registry key -- and a suite that writes one races itself.
 
 The symptom is a **verdict**, not an error: a flipped value fails an assertion that should have
 passed, which is scored as a killed mutant. So turning this on by default could move your score for
@@ -742,6 +742,9 @@ which run after a failure too, and not in the last lines of the test.
 several workers. It starts empty and goes with the worker. A test that needs a file which is already in your
 temp folder must make it. This covers `TMPDIR`, `TMP`, `TEMP`, `[System.IO.Path]::GetTempPath()`, `Temp:` and
 Pester's `TestDrive`. With one worker the tests start in your own temp folder, until that worker is replaced.
+The path is about 30 characters longer than your own. That matters only on macOS, where the path of a named pipe
+or socket has at most 104 bytes: a test that makes one with a long name, such as a whole GUID, can fail in a
+worker. The run then stops before the first mutant; use a shorter name.
 
 A fixed path anywhere else, such as `/tmp/x` written out, is still shared. A file that one worker's test
 left there can fail the tests of another worker, and a later test can remove it before the check. Those mutants

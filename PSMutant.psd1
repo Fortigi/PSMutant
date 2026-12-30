@@ -43,7 +43,7 @@
             ReleaseNotes = 'PSMutant 0.11.2
 
 - With several workers, tests that use the same file in the temp folder no longer cause wrong kills.
-- A run with several workers no longer leaves files in the temp folder.
+- A run with several workers normally leaves no files in the temp folder any more.
 - -ChangedFile no longer misses a file that mutate reaches through a link to another drive for the same project.
 - The line about changed files that are not on disk is shown with -Quiet too.
 - A file named twice in mutate, once through a folder link, is refused.

@@ -492,10 +492,6 @@ function Remove-PSMutationDoneSandbox {
         $left = [string[]]@($script:PSMutationDoneSandbox | Where-Object { Test-Path -LiteralPath $_ })
         $script:PSMutationDoneSandbox.Clear()
         if (-not $left) { return }
-        # On Windows Start-Process holds the files of a worker's input and output open in this process until
-        # the objects behind them are finalized.
-        [System.GC]::Collect()
-        [System.GC]::WaitForPendingFinalizers()
         foreach ($d in $left) { Remove-PSMutationSandbox -SandboxRoot $d }
         if ($i -lt $Attempts) { Start-Sleep -Milliseconds $script:PSMutationRemovePauseMs }
     }
