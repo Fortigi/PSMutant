@@ -2645,63 +2645,47 @@ Describe 'b' {
 }
 
 Describe 'tests that use the same file name in the temp folder' {
-    # Every mutant survives its own tests, so each kill here is one that a file in the temp folder made.
-    It 'do not meet each other, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
-        $id = [System.Guid]::NewGuid().ToString('N')
-        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-shared-$id"
-        try {
-            foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
-            foreach ($n in 'a', 'b') {
-                "function Get-$n(`$x) { if (`$x -gt 1) { return 5 + 1 } return 7 + 2 }" | Set-Content -LiteralPath "$proj/src/$n.ps1"
-                @"
-BeforeAll { . "`$PSScriptRoot/../src/$n.ps1" }
-Describe '$n' { It 'has the file to itself' {
-    `$file = Join-Path ([System.IO.Path]::GetTempPath()) 'psmut-fixed-$id'
-    `$file | Should -Not -Exist
-    'x' > `$file; `$null = Get-$n 3; Start-Sleep -Milliseconds 300; Remove-Item `$file
-} }
-"@ | Set-Content -LiteralPath "$proj/tests/$n.Tests.ps1"
+    BeforeAll {
+        function script:Invoke-SharedName {
+            # Source files a and b with one test each, and the counts of a run over them. In a test, $file is
+            # the same path for both.
+            param([string]$SourceA, [string]$TestA, [string]$SourceB, [string]$TestB, [int]$Workers)
+            $id = [System.Guid]::NewGuid().ToString('N')
+            $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-shared-$id"
+            $fixed = "`$file = Join-Path ([System.IO.Path]::GetTempPath()) 'psmut-fixed-$id'"
+            try {
+                foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+                foreach ($f in @{ N = 'a'; Source = $SourceA; Test = $TestA }, @{ N = 'b'; Source = $SourceB; Test = $TestB }) {
+                    "function Get-$($f.N) $($f.Source)" | Set-Content -LiteralPath "$proj/src/$($f.N).ps1"
+                    "BeforeAll { . `"`$PSScriptRoot/../src/$($f.N).ps1`" }`nDescribe '$($f.N)' { It 'works' { $fixed; $($f.Test) } }" |
+                        Set-Content -LiteralPath "$proj/tests/$($f.N).Tests.ps1"
+                }
+                @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
+                    tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
+                } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+                $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+                "$($r.Killed) killed, $($r.Survived) survived"
             }
-            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
-                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
-            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
-            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
-            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '0 killed, 6 survived'
+            finally {
+                Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore
+                Remove-Item -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) "psmut-fixed-$id") -ErrorAction Ignore
+            }
         }
-        finally { Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore }
     }
 
-    It 'do not stop the run when a failed test leaves the file, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
-        $id = [System.Guid]::NewGuid().ToString('N')
-        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-shared-$id"
-        try {
-            foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
-            'function Get-A { return 1 + 1 }' | Set-Content -LiteralPath "$proj/src/a.ps1"
-            'function Get-B($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 }' | Set-Content -LiteralPath "$proj/src/b.ps1"
-            @"
-BeforeAll { . "`$PSScriptRoot/../src/a.ps1" }
-Describe 'a' { It 'counts' {
-    `$file = Join-Path ([System.IO.Path]::GetTempPath()) 'psmut-fixed-$id'
-    'x' > `$file; Get-A | Should -Be 2; Remove-Item `$file
-} }
-"@ | Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
-            @"
-BeforeAll { . "`$PSScriptRoot/../src/b.ps1" }
-Describe 'b' { It 'finds no file' {
-    `$null = Get-B 3; Join-Path ([System.IO.Path]::GetTempPath()) 'psmut-fixed-$id' | Should -Not -Exist
-} }
-"@ | Set-Content -LiteralPath "$proj/tests/b.Tests.ps1"
-            @{ mutate = @('src/a.ps1', 'src/b.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; workers = $Workers
-                tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/b.Tests.ps1') }
-            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
-            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
-            "$($r.Killed) killed, $($r.Survived) survived" | Should-Be '1 killed, 3 survived'
-            @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-*").Count | Should-Be 0
-        }
-        finally {
-            Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore
-            Remove-Item -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) "psmut-fixed-$id") -ErrorAction Ignore
-        }
+    It 'do not meet each other, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        # Every mutant survives its own tests, so a kill here is one that the file made.
+        $source = '($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 }'
+        $test = '$file | Should -Not -Exist; "x" > $file; $null = Get-{0} 3; Start-Sleep -Milliseconds 300; Remove-Item $file'
+        Invoke-SharedName -SourceA $source -TestA $test.Replace('{0}', 'a') -SourceB $source -TestB $test.Replace('{0}', 'b') -Workers $Workers |
+            Should-Be '0 killed, 6 survived'
+    }
+
+    It 'do not fail on the file that a failed test left, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        Invoke-SharedName -SourceA '{ return 1 + 1 }' -TestA '"x" > $file; Get-A | Should -Be 2; Remove-Item $file' `
+            -SourceB '($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 }' -TestB '$null = Get-B 3; $file | Should -Not -Exist' `
+            -Workers $Workers | Should-Be '1 killed, 3 survived'
+        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-*").Count | Should-Be 0
     }
 }
 

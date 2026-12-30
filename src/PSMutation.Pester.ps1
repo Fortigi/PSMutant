@@ -687,8 +687,8 @@ function Start-PSMutationWorkerProcess {
         Start one worker's pwsh process, serving a runspace on a named pipe of its own (#309).
     .DESCRIPTION
         Its standard input is an empty file and its outputs are files, all in a directory of its
-        own that Close-PSMutationWorkerProcess removes. The temp folder of its tests is in there too. The process ends by itself once the process
-        that started it is gone, so a run that is killed does not leave its workers behind -- which
+        own that Close-PSMutationWorkerProcess removes. The temp folder of its tests is in there too.
+        The process ends by itself once the process that started it is gone, so a run that is killed does not leave its workers behind -- which
         a PowerShellProcessInstance's worker did on its own, by losing its standard input.
 
         The pipe name is unique to this process AND to this start. It stays short, because on Unix

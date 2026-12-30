@@ -1300,6 +1300,12 @@ Describe 'the standard streams of a worker process (#309)' {
         Test-Path -LiteralPath $worker.Directory | Should-BeTrue
         Get-PSMutationSandboxOwnerId -Name (Split-Path -Leaf $worker.Directory) | Should-Be $PID
         Get-PSMutationSandboxOwnerId -Name "CoreFxPipe_$($worker.PipeName)" | Should-Be $PID
+        # A test can leave a link to a file of the user's own in the temp folder, which keeps its read-only
+        # mark. A plain Remove-Item -Force takes that away.
+        $own = Join-Path $TestDrive 'own.txt'
+        Set-Content -LiteralPath $own -Value 'mine'
+        [System.IO.File]::SetAttributes($own, [System.IO.FileAttributes]::ReadOnly)
+        New-Item -ItemType HardLink -Path (Join-Path $worker.Temp 'link.txt') -Value $own | Out-Null
         Close-PSMutationWarmRunspace -WorkerId 31
         # Ended, not waited for: closing kills and moves on, as the other process tests show.
         Should-BeTrue -Actual $worker.Process.WaitForExit(5000)
@@ -1310,6 +1316,9 @@ Describe 'the standard streams of a worker process (#309)' {
         # end of the run removes the directory.
         Remove-PSMutationDoneSandbox
         Test-Path -LiteralPath $worker.Directory | Should-BeFalse
+        Get-Content -LiteralPath $own | Should-Be 'mine'
+        [System.IO.File]::GetAttributes($own).HasFlag([System.IO.FileAttributes]::ReadOnly) | Should-BeTrue
+        [System.IO.File]::SetAttributes($own, [System.IO.FileAttributes]::Normal)
     }
 
     It 'gives a renewed worker a pipe of its own, never the one it replaces' {
