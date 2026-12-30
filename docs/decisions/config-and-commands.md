@@ -146,7 +146,8 @@
   time on every run, and any limit is wrong for some project. Links deeper in a subtree are not judged,
   because a package manager may put a link to the project there. The top of a network share is allowed: it
   is often an ordinary folder. Through a `subst` drive, the project and the folders above it are known by
-  their two times (#445).
+  their two times (#445). When the project itself is on such a drive, the folders above the drive's own are
+  not in its path. `subst` is then asked where the drive leads (#450), only for a subtree that is a link.
 
 - **`-ChangedFile`, never `-ChangedSince <ref>`.** A diff is not a fact this module can compute:
   it needs a base, and every failure -- shallow clone, detached HEAD, wrong merge base -- happens

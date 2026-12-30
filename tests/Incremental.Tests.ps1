@@ -8,7 +8,7 @@ BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     foreach ($f in 'PSMutation.Output.ps1', 'PSMutation.Sandbox.ps1', 'PSMutation.Operators.ps1', 'PSMutation.Pester.ps1',
         'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Schedule.ps1', 'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1',
-        'PSMutation.Report.ps1', 'PSMutation.Config.ps1', 'PSMutation.Recheck.ps1',
+        'shared/Link.ps1', 'shared/Document.ps1', 'PSMutation.Report.ps1', 'PSMutation.Config.ps1', 'PSMutation.Recheck.ps1',
         'PSMutation.Incremental.ps1') {
         . (Join-Path $src $f)
     }

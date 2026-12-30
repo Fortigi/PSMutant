@@ -5,6 +5,7 @@ BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
     . (Join-Path $src 'PSMutation.Operators.ps1')
     . (Join-Path $src 'PSMutation.Output.ps1')
+    . (Join-Path $src 'shared/Document.ps1')
     . (Join-Path $src 'PSMutation.Report.ps1')
     . (Join-Path $src 'PSMutation.Sarif.ps1')
 
@@ -126,6 +127,16 @@ Describe 'Get-PSMutationSarifResult' {
         $r.partialFingerprints.psMutantMutant | Should-Be 'src/a.ps1:Get-Thing:-eq -> -ne'
     }
 
+    It 'writes the file as a URI, and the fingerprint with the name as it is' {
+        # As written, the name ends at the # for a reader, which then points at no file.
+        $row = Row 7
+        $row.File = 'src/a b#1 %41.ps1'
+        $r = (Get-PSMutationSarifResult -Operators @('BinaryOperator') -Results @($row))[0]
+        $r.locations[0].physicalLocation.artifactLocation.uri | Should-Be 'src/a%20b%231%20%2541.ps1'
+        # An alert keeps its identity: an encoded name here would close and reopen every one.
+        $r.partialFingerprints.psMutantMutant | Should-Be 'src/a b#1 %41.ps1:Get-Thing:-eq -> -ne'
+    }
+
     It 'says no function for code at file scope rather than an empty "in"' {
         $r = (Get-PSMutationSarifResult -Operators @('BinaryOperator') -Results @((Row 7 -Function '')))[0]
         $r.message.text | Should-Be 'Mutant survived: -eq -> -ne. No test failed when the code was changed this way.'
@@ -190,24 +201,17 @@ Describe 'Get-PSMutationSarifDocument' {
     }
 }
 
-Describe 'Save-PSMutationSarifDocument' {
+Describe 'the SARIF log as written' {
     It 'writes the deepest value as a value, not a .NET type name' {
         # ConvertTo-Json truncates past its depth SILENTLY. The location uri is the deepest leaf
         # in the log; read back as text so a truncated object shows up as its type name.
         $path = Join-Path $TestDrive "deep/$([guid]::NewGuid().ToString('N')).sarif"
-        Save-PSMutationSarifDocument -Path $path -Document (Get-PSMutationSarifDocument -Results @((Row 3)) `
-                -Operators @('BinaryOperator') -Summary $script:summary -ModuleVersion '1.0.0')
+        Export-PSMutationSarif -Path $path -Results @((Row 3)) -Operators @('BinaryOperator') `
+            -Summary $script:summary -ModuleVersion '1.0.0' | Out-Null
         $text = Get-Content -LiteralPath $path -Raw
         $text | Should-NotBeLikeString '*System.Collections*'
         ($text | ConvertFrom-Json).runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri |
             Should-Be 'src/a.ps1'
-    }
-
-    It 'takes a bracket in the path literally' {
-        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        $path = Join-Path $dir 'run[1].sarif'
-        Save-PSMutationSarifDocument -Path $path -Document ([ordered]@{ version = '2.1.0' })
-        Should-BeTrue -Actual (Test-Path -LiteralPath $path)
     }
 }
 

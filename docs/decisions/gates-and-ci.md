@@ -200,6 +200,16 @@ be withdrawn — and runs, in order:
   order mark do not count as a difference there. A function that has to differ
   moves out of the folder, and one that is only alike never goes in.
 
+- **`src/shared/` is the same agreement for code that ships.** Both modules follow links and write
+  documents in the same way, and a fault repaired in one copy only is still in the other: PSComplexity
+  encoded file names in its SARIF log while this module still wrote them as they are. The names there
+  start with `Shared`. Each file has a test file of its own, `tests/<name>.Tests.ps1`, which loads nothing
+  else and is compared too: a covering suite has to kill the file's mutants in both repositories. Each
+  module still ships its own copy, because neither may depend on the other being installed.
+
+  One pattern for a volume id stays in `Get-PSMutationLinkAboveFault`. It asks whether a path that is already
+  worked out is the top of a drive, which PSComplexity never asks, and no shared function may be unused there.
+
 - **Every other tested gate decision lives in `tools/GateDecisions.ps1`, and there is no third place.**
   It loads the shared ones, so a script needs that one file.
   Nine release and changelog decisions used to sit inside `tools/Test-PSMutantRelease.ps1`, so the

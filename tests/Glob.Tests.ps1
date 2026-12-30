@@ -6,6 +6,7 @@
 
 BeforeAll {
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
+    . (Join-Path $src 'shared/Link.ps1')
     . (Join-Path $src 'PSMutation.Config.ps1')
     . (Join-Path $src 'PSMutation.Glob.ps1')
 
@@ -252,6 +253,15 @@ Describe 'a pattern in mutate that finds a file twice, through a folder link' {
             "'tests' has the key './link/a.ps1', but 'mutate' has that file as 'src/a.ps1'.*Use 'src/a.ps1' as the key, or name 'link/a.ps1' in 'mutate' itself.")
         $cfg.tests = [pscustomobject]@{ 'src/a.ps1' = @('t.ps1') }
         (Resolve-PSMutationConfigPattern -Cfg $cfg -Root $script:twin).Cfg.tests.'src/a.ps1' | Should-BeCollection @('t.ps1')
+    }
+
+    It 'takes a tests key for a real folder that differs from the link only in capitals' {
+        $key = @{ Key = 'LINK/a.ps1'; Twin = [pscustomobject]@{ Name = 'link/a.ps1'; Kept = 'src/a.ps1' }; Root = $script:twin }
+        # Mocked, because an ordinary folder on Windows cannot hold both.
+        Mock Get-PSMutationEntryName { 'link', 'LINK' }
+        Should-BeFalsy -Actual (Get-PSMutationLeftOutKeyFault @key)
+        Mock Get-PSMutationEntryName { 'link' }
+        Get-PSMutationLeftOutKeyFault @key | Should-BeLikeString "'tests' has the key 'LINK/a.ps1', but 'mutate' has that file as 'src/a.ps1'.*"
     }
 
     It 'takes a file once that a pattern finds through two drives' {

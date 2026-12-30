@@ -7,6 +7,7 @@ BeforeAll {
     . (Join-Path $src 'PSMutation.Operators.ps1')
     . (Join-Path $src 'PSMutation.Sandbox.ps1')
     . (Join-Path $src 'PSMutation.Output.ps1')
+    . (Join-Path $src 'shared/Document.ps1')
     . (Join-Path $src 'PSMutation.Report.ps1')
     . (Join-Path $src 'PSMutation.MutationTestingReport.ps1')
     $script:schemaText = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'vendor/mutation-testing-elements/mutation-testing-report-schema-3.9.0.json')
@@ -202,21 +203,14 @@ Describe 'Get-PSMutationMutationTestingDocument' {
     }
 }
 
-Describe 'Save-PSMutationMutationTestingDocument' {
-    It 'writes the deepest value as a value, not a .NET type name, creating the directory' {
-        $doc = Get-PSMutationMutationTestingDocument -Results @((Row $script:candB[0] 'src/b.ps1')) -Candidates $script:candB `
-            -SandboxRoot $script:root -High 80 -Low 60
+Describe 'the mutation testing report as written' {
+    It 'writes the deepest value as a value, not a .NET type name' {
         $path = Join-Path $TestDrive "out-$([System.Guid]::NewGuid().ToString('N'))/r.json"
-        Save-PSMutationMutationTestingDocument -Document $doc -Path $path
+        Export-PSMutationMutationTestingReport -Path $path -Results @((Row $script:candB[0] 'src/b.ps1')) `
+            -Candidates $script:candB -SandboxRoot $script:root -High 80 -Low 60 | Out-Null
         $back = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
         [int]$back.files.'src/b.ps1'.mutants[0].location.start.column | Should-Be 8
         Test-Json -Json (Get-Content -Raw -LiteralPath $path) -Schema $script:schemaText | Should-BeTrue
-    }
-
-    It 'fails when the file cannot be written' {
-        $dir = Join-Path $TestDrive "dir-$([System.Guid]::NewGuid().ToString('N'))"
-        $null = New-Item -ItemType Directory -Path $dir
-        { Save-PSMutationMutationTestingDocument -Document ([ordered]@{ a = 1 }) -Path $dir } | Should-Throw
     }
 }
 

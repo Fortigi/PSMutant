@@ -29,8 +29,17 @@ BeforeAll {
         # Patterns in mutate and tests, and pairing by name (#265): expanded once at start-up
         # into the plain lists the rest reads.
         'Invoke-PSMutation.ps1 -> PSMutation.Glob.ps1'
-        # A pattern finds files behind a link too, so it asks for the real path of what it found.
+        # A pattern finds files behind a link too, so it asks for the real path of what it found, and
+        # Config whether two names that differ in capitals are two files.
+        'PSMutation.Glob.ps1 -> Link.ps1'
         'PSMutation.Glob.ps1 -> PSMutation.Config.ps1'
+        # Following links and writing a document are the same code as in PSComplexity, in src/shared/.
+        # Those files call nothing outside themselves.
+        'PSMutation.Config.ps1 -> Link.ps1'
+        'PSMutation.Report.ps1 -> Document.ps1'
+        'PSMutation.Recheck.ps1 -> Document.ps1'
+        'PSMutation.Sarif.ps1 -> Document.ps1'
+        'PSMutation.MutationTestingReport.ps1 -> Document.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Incremental.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Operators.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Output.ps1'
@@ -123,7 +132,7 @@ BeforeAll {
 
     function Get-SrcAst {
         $out = @{}
-        foreach ($f in Get-ChildItem $script:srcDir -Filter *.ps1) {
+        foreach ($f in Get-ChildItem $script:srcDir -Filter *.ps1 -Recurse) {
             $out[$f.Name] = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
         }
         return $out

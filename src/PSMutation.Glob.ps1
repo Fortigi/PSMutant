@@ -165,8 +165,8 @@ function Get-PSMutationLinkedTwin {
         [Parameter(Mandatory)] [string]$Root
     )
     $known = [System.Collections.Generic.Dictionary[string, object]]::new()
-    $realRoot = Get-PSMutationRealPath -Path $Root -Known $known
-    $real = [string[]]@(foreach ($f in $File) { Get-PSMutationRealPath -Path ([System.IO.Path]::GetFullPath($f, $realRoot)) -Known $known })
+    $realRoot = Get-SharedRealPath -Path $Root -Known $known
+    $real = [string[]]@(foreach ($f in $File) { Get-SharedRealPath -Path ([System.IO.Path]::GetFullPath($f, $realRoot)) -Known $known })
     $one = Get-PSMutationOneDrivePath -Real $real
     $all = @(for ($i = 0; $i -lt $File.Count; $i++) {
             $linked = $real[$i] -ne [System.IO.Path]::GetFullPath($File[$i], $realRoot)
@@ -196,7 +196,8 @@ function Get-PSMutationLeftOutKeyFault {
     foreach ($k in $Key) {
         $name = ConvertTo-PSMutationRootRelative -Path $k -Root $Root
         foreach ($t in $Twin) {
-            if ($t.Name -ne $name) { continue }
+            # A real folder can differ from the link only in capitals, and its key is then right.
+            if ($t.Name -ne $name -or (Test-PSMutationCaseTwin -Path (Join-Path $Root $t.Name) -Other (Join-Path $Root $name))) { continue }
             return ("'tests' has the key '$k', but 'mutate' has that file as '$($t.Kept)'. A pattern found it under both paths, through a link. " +
                 "Use '$($t.Kept)' as the key, or name '$($t.Name)' in 'mutate' itself.")
         }

@@ -42,7 +42,7 @@ BeforeAll {
         # Every pipeline in src/ whose first element is a bare property access feeding
         # ForEach-Object. Returned as `File -> expression`, matching the allowlist.
         $found = [System.Collections.Generic.List[string]]::new()
-        foreach ($f in Get-ChildItem $script:srcDir -Filter *.ps1) {
+        foreach ($f in Get-ChildItem $script:srcDir -Filter *.ps1 -Recurse) {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
             foreach ($p in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.PipelineAst] }, $true)) {
                 if ($p.PipelineElements.Count -lt 2) { continue }
@@ -102,7 +102,7 @@ Describe 'what this rule deliberately leaves out' {
         # being read. A property is different: it is null when its OWNER chose not to populate
         # it, which is exactly what Pester does with .CodeCoverage.
         $script:variableSourced = 0
-        foreach ($f in Get-ChildItem $script:srcDir -Filter *.ps1) {
+        foreach ($f in Get-ChildItem $script:srcDir -Filter *.ps1 -Recurse) {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
             foreach ($p in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.PipelineAst] }, $true)) {
                 if ($p.PipelineElements.Count -lt 2) { continue }
@@ -131,7 +131,7 @@ Describe 'what this rule deliberately leaves out' {
         # Every property-sourced Where-Object in src/ today is the `{ $_ }` form, so widening
         # the rule now would add four entries that all say "this is the guard".
         $bare = 0
-        foreach ($f in Get-ChildItem $script:srcDir -Filter *.ps1) {
+        foreach ($f in Get-ChildItem $script:srcDir -Filter *.ps1 -Recurse) {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
             foreach ($p in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.PipelineAst] }, $true)) {
                 if ($p.PipelineElements.Count -lt 2) { continue }

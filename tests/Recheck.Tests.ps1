@@ -18,9 +18,11 @@ BeforeAll {
     # What the loop would keep its sandbox copies in; it is mocked, so nothing is copied.
     $script:spare = New-PSMutationSpareSandbox
     . (Join-Path $src 'PSMutation.Preparation.ps1') # Assert-PSMutationWorkerGreen, mocked below
+    . (Join-Path $src 'shared/Document.ps1')
     . (Join-Path $src 'PSMutation.Report.ps1')     # the equivalence key, to skip declared ones
     . (Join-Path $src 'PSMutation.Output.ps1')
     . (Join-Path $src 'PSMutation.Recheck.ps1')
+    . (Join-Path $src 'shared/Link.ps1')
     . (Join-Path $src 'PSMutation.Config.ps1')     # per-file deadlines (#253)
 
     # The unmutated suite check (#248) runs real suites in real runspaces, and every run here is
@@ -448,7 +450,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Get-PSMutationRecheckReportPath { Join-Path $TestDrive 'out.recheck.json' }
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 1; StillSurviving = 0 } }
         Mock Get-PSMutationMergeFault { , @() }
-        Mock Save-PSMutationReportDocument { }
+        Mock Save-SharedDocument { }
 
         $exclusion = [pscustomobject]@{ IgnoredRow = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'F'; Line = 3; Description = 'g' }) }
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
@@ -458,10 +460,10 @@ Describe 'Invoke-PSMutationRecheckRun' {
             -Provenance { @{ generatedAt = '2026-12-29T10:00:00Z' } } | Out-Null
 
         # The mutants inside ignored calls reach the merge: the report itself does not hold them.
-        Should-Invoke Save-PSMutationReportDocument -Times 1 -ParameterFilter { "$($Document.staleEquivalents)" -like '*F:g*not evaluated: it is inside a call*' }
+        Should-Invoke Save-SharedDocument -Times 1 -ParameterFilter { "$($Document.staleEquivalents)" -like '*F:g*not evaluated: it is inside a call*' }
         # Written back to the BASELINE path, not the recheck path -- that is the whole difference.
-        Should-Invoke Save-PSMutationReportDocument -Times 1 -ParameterFilter {
-            $ReportPath -eq $script:reportFile -and $Document.mergedAt -eq '2026-12-29T10:00:00Z'
+        Should-Invoke Save-SharedDocument -Times 1 -ParameterFilter {
+            $Path -eq $script:reportFile -and $Document.mergedAt -eq '2026-12-29T10:00:00Z'
         }
         # The COUNT, not just the phrase. The baseline holds two mutants and one was rechecked, so
         # exactly one is carried over -- and a message that got the arithmetic backwards would
@@ -477,26 +479,26 @@ Describe 'Invoke-PSMutationRecheckRun' {
         '{ "mode": "Recheck", "survivors": [], "mutants": [] }' | Set-Content $script:reportFile -Encoding utf8
         Mock Test-PSMutationRecheckCompatible { , @() }
         Mock Invoke-PSMutationLoop { throw 'the loop must not run' }
-        Mock Save-PSMutationReportDocument { }
+        Mock Save-SharedDocument { }
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage "Cannot merge into*that report is 'Recheck'*full report instead."
-        Should-Invoke Save-PSMutationReportDocument -Times 0 -Exactly
+        Should-Invoke Save-SharedDocument -Times 0 -Exactly
     }
 
     It 'refuses to merge into a report of an older version, before running a mutant' {
         '{ "producedBy": { "version": "0.9.2" }, "survivors": [], "mutants": [] }' | Set-Content $script:reportFile -Encoding utf8
         Mock Test-PSMutationRecheckCompatible { , @() }
         Mock Invoke-PSMutationLoop { throw 'the loop must not run' }
-        Mock Save-PSMutationReportDocument { }
+        Mock Save-SharedDocument { }
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage 'Cannot merge into*does not record whether killersFirst was on*'
-        Should-Invoke Save-PSMutationReportDocument -Times 0 -Exactly
+        Should-Invoke Save-SharedDocument -Times 0 -Exactly
     }
 
     It 'still rechecks from such a report when nothing is merged into it' {
@@ -528,13 +530,13 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Get-PSMutationRecheckReportPath { Join-Path $TestDrive 'out.recheck.json' }
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 1; StillSurviving = 0 } }
         Mock Get-PSMutationMergeFault { , @('tests/a.Tests.ps1 is shorter than when the baseline was written') }
-        Mock Save-PSMutationReportDocument { }
+        Mock Save-SharedDocument { }
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
                 -SourceHashes @{} -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage '*Run the full set to get a report that measured all of them*'
-        Should-Invoke Save-PSMutationReportDocument -Times 0
+        Should-Invoke Save-SharedDocument -Times 0
     }
 
     It 'lists every merge fault on its own line' {
@@ -547,7 +549,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Get-PSMutationRecheckReportPath { Join-Path $TestDrive 'out.recheck.json' }
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 1; StillSurviving = 0 } }
         Mock Get-PSMutationMergeFault { , @('tests/a.Tests.ps1 is shorter than when the baseline was written', 'tests/b.Tests.ps1 is gone') }
-        Mock Save-PSMutationReportDocument { }
+        Mock Save-SharedDocument { }
 
         $nl = [Environment]::NewLine
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
