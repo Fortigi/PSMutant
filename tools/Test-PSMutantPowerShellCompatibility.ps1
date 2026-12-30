@@ -428,6 +428,10 @@ try {
             try {
                 $start = [System.Diagnostics.ProcessStartInfo]::new(($using:exeOf)[$_.Version])
                 $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+                # A temp folder of its own. Every run of the module first removes abandoned sandboxes from temp,
+                # and a test makes one to see that happen. Another process in the same folder can be first.
+                $temp = (New-Item -ItemType Directory -Path (Join-Path $using:root "t-$([System.Guid]::NewGuid().ToString('N').Substring(0, 8))")).FullName
+                foreach ($name in 'TEMP', 'TMP', 'TMPDIR') { $start.Environment[$name] = $temp }
                 foreach ($argument in '-NoProfile', '-File', $using:script, '-Child', '-SuitePester', $pester,
                     '-TestFile', (Join-Path $using:repoRoot "tests/$($_.File)"), '-ResultFile', $passedFile) { $start.ArgumentList.Add($argument) }
                 $process = [System.Diagnostics.Process]::Start($start)

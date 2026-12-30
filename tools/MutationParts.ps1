@@ -14,12 +14,12 @@
 #>
 
 # How the work is divided. Only the balance depends on this, never what is covered: a file left out
-# is in the last part. The files that take the most time come first, each on a machine of its own.
+# is in the last part.
 $script:PSMutantMutationNamedPart = [ordered]@{
-    'runner'                  = @('src/PSMutation.Runner.ps1')
-    'preparation'             = @('src/PSMutation.Preparation.ps1')
-    'pester'                  = @('src/PSMutation.Pester.ps1')
-    'report-config-operators' = @('src/PSMutation.Report.ps1', 'src/PSMutation.Config.ps1', 'src/PSMutation.Operators.ps1')
+    'runner-report'    = @('src/PSMutation.Runner.ps1', 'src/PSMutation.Report.ps1')
+    'preparation'      = @('src/PSMutation.Preparation.ps1')
+    'pester'           = @('src/PSMutation.Pester.ps1')
+    'config-operators' = @('src/PSMutation.Config.ps1', 'src/PSMutation.Operators.ps1')
 }
 
 function Get-PSMutantMutationPart {

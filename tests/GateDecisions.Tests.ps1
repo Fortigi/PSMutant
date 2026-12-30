@@ -1247,6 +1247,32 @@ Describe 'Get-PSMutantStepConditionFault' {
     }
 }
 
+Describe 'Get-PSMutantStepCommandFault' {
+    BeforeAll {
+        $script:ciLine = @(Get-Content -LiteralPath (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'))
+        $script:command = '          ./tools/Test-PSMutantOrderIndependence.ps1 -WithCoverage'
+    }
+
+    It 'holds for ci.yml as shipped' {
+        $script:ciLine -ccontains $script:command | Should-BeTrue
+        @(Get-PSMutantStepCommandFault -Line $script:ciLine) -join ' ' | Should-Be ''
+    }
+
+    It 'catches the command as <_>' -ForEach @(
+        './tools/Test-PSMutantOrderIndependence.ps1', '# ./tools/Test-PSMutantOrderIndependence.ps1 -WithCoverage'
+        './tools/Test-PSMutantOrderIndependence.ps1 -WithCoverage:$false', ''
+    ) {
+        $f = @(Get-PSMutantStepCommandFault -Line @(foreach ($l in $script:ciLine) { if ($l -ceq $script:command) { "          $_" } else { $l } }))
+        $f.Count | Should-Be 1
+        $f[0] | Should-BeLikeString "The step 'Order independence and coverage*' does not run*"
+    }
+
+    It 'does not accept the command in another step' {
+        $edited = @(foreach ($l in $script:ciLine) { if ($l -cne $script:command) { $l } }) + '      - name: Other', '        run: |', $script:command
+        @(Get-PSMutantStepCommandFault -Line $edited).Count | Should-Be 1
+    }
+}
+
 Describe 'Get-PSMutantMissingCheckFault' {
     BeforeAll {
         $script:ciLine = @(Get-Content -LiteralPath (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'))
@@ -1313,7 +1339,7 @@ Describe 'Get-PSMutantMissingCheckFault' {
 
     It 'catches a step that is gone from the job <Job>: <Step>' -ForEach @(
         @{ Job = 'gates'; Step = 'Unit tests'; Line = '      - name: Unit tests' }
-        @{ Job = 'suite'; Step = 'Coverage gate (100%)'; Line = '      - name: Coverage gate (100%)' }
+        @{ Job = 'suite'; Step = 'Order independence and coverage (the suite reversed, 100% of src)'; Line = '      - name: Order independence and coverage (the suite reversed, 100% of src)' }
         @{ Job = 'mutation'; Step = 'Keep the self-mutation report'; Line = '      - name: Keep the self-mutation report' }
         @{ Job = 'test'; Step = 'Every job passed'; Line = '      - name: Every job passed' }
     ) {
@@ -1485,7 +1511,8 @@ Describe 'Test-PSMutantJobResult.ps1' {
                     @{ At = '  gates:'; Add = '  gates:', '    continue-on-error: true'; Say = "*'gates' has continue-on-error*" }
                     @{ At = '    needs: [gates, suite, powershell, mutation]'; Add = @('    needs: [mutation]'); Say = "*does not wait for the job 'gates'*" }
                     @{ At = "        if: steps.plan.outputs.selfmutation != 'false'"; Add = @('        if: false'); Say = "*has the condition 'false'*" }
-                    @{ At = '        id: plan'; Add = @(); Say = '*reads steps.plan*' })) {
+                    @{ At = '        id: plan'; Add = @(); Say = '*reads steps.plan*' }
+                    @{ At = '          ./tools/Test-PSMutantOrderIndependence.ps1 -WithCoverage'; Add = '          ./tools/Test-PSMutantOrderIndependence.ps1'; Say = '*checks less than its name says*' })) {
                 @(foreach ($l in $lines) { if ($l -eq $e.At) { $e.Add } else { $l } }) | Set-Content -LiteralPath $file
                 { & $script:tool -NeedsJson $script:good -WorkflowFile $file } | Should-Throw -ExceptionMessage $e.Say
             }

@@ -1254,7 +1254,7 @@ $script:PSMutantJobStep = @{
         'Complexity gate (PSComplexity)'
         'Pester compatibility guard (runs under the version the suite does not use)'
     )
-    suite      = @('*checkout', '*pins', '*module-cache', '*modules', 'Order independence (the suite, reversed)', 'Coverage gate (100%)')
+    suite      = @('*checkout', '*pins', '*module-cache', '*modules', 'Order independence and coverage (the suite reversed, 100% of src)')
     powershell = @('*checkout', '*plan', '*pins', '*module-cache', '*modules', 'Cache downloaded PowerShell runtimes',
         'PowerShell compatibility (every supported PowerShell, one leg per minor)')
     mutation   = @('*checkout', '*plan', '*pins', '*module-cache', '*modules', "Main's self-mutation report, for reuse",
@@ -1265,6 +1265,31 @@ $script:PSMutantJobStep = @{
 # The jobs that must run on both systems. The parity rule looks at the workflow as a whole, so one job
 # with both would hide another that lost Windows.
 $script:PSMutantJobOnBothSystems = @('gates', 'suite')
+
+# The steps whose name promises more than their script does by itself, and the exact line that must be in them.
+$script:PSMutantStepCommand = @{
+    'Order independence and coverage (the suite reversed, 100% of src)' = './tools/Test-PSMutantOrderIndependence.ps1 -WithCoverage'
+}
+
+function Get-PSMutantStepCommandFault {
+    # The steps that lost the command they are named for. Without its switch the script still passes, and
+    # nothing measures coverage. Only the listed steps are read.
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]]$Line,
+        [hashtable]$Required = $script:PSMutantStepCommand
+    )
+    $step = ''
+    $found = @(foreach ($l in $Line) {
+            if ($l -match '^      - ') { $step = '' }
+            if ($l -match '^      (?:- |  )name:\s*(.+?)\s*$') { $step = $Matches[1] }
+            if ($Required.ContainsKey($step) -and $l.Trim() -ceq $Required[$step]) { $step }
+        })
+    return [string[]]@(foreach ($s in $Required.Keys | Sort-Object) {
+            if ($found -cnotcontains $s) { "The step '$s' does not run '$($Required[$s])' on a line of its own, so it checks less than its name says." }
+        })
+}
 
 function Get-PSMutantMissingCheckFault {
     <#
@@ -1278,7 +1303,7 @@ function Get-PSMutantMissingCheckFault {
         - A job that must run on both systems and lists only one.
         - A step that runs, but not on this change, or in a way that hides its failure.
 
-        A step whose `run` is emptied is NOT seen. That takes reading what each command does.
+        A step whose `run` is emptied is NOT seen, except for the few in Get-PSMutantStepCommandFault.
     #>
     [OutputType([string[]])]
     [CmdletBinding()]
