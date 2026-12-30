@@ -730,7 +730,8 @@ Other things a test leaves cannot be put back: a global function, a static prope
 outside the sandbox. They would fail the tests of every later mutant. So the covering tests also run without
 a mutant: after at most 25 mutants, and before the worker goes on to other tests. When they fail, the
 kills since the last time they passed do not count. The worker is replaced, and those mutants run again one
-by one, each right after unmutated tests that passed.
+by one, each right after unmutated tests that passed. The line of a killed mutant appears only after that
+check, so the log grows in batches; the progress bar counts every mutant that ran.
 
 When they fail in a new worker too, with nothing beside them, something was left outside it, such as a file
 in the temp folder. The run then stops and names the failing test. Clean up in `AfterEach` or `AfterAll`,

@@ -293,6 +293,16 @@ function Add-PSMutationFinished {
     $open.Add([pscustomobject]@{ Index = $Job.Index; Done = $Finished })
 }
 
+function Get-PSMutationFinishedCount {
+    # How many mutants have run, recorded or not. It goes down when a failed check makes some run again. Pure.
+    [OutputType([int])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Schedule)
+    $count = $Schedule.Retired + $Schedule.Parked.Count
+    foreach ($w in $Schedule.Worker) { $count += $w.Open.Count }
+    return $count
+}
+
 function Add-PSMutationCheckResult {
     <#
     .SYNOPSIS

@@ -129,6 +129,16 @@ Describe 'a kill waits for a check' {
         $s.Worker[0].Last | Should-Be 0
     }
 
+    It 'counts what has run, also when it waits' {
+        $s = NewSchedule 'aaaaaaaa' -Workers 2
+        $s.Retired = 2
+        $s.Pending.RemoveRange(0, 2)
+        Run $s 0 -Status 'Survived'
+        Run $s 0; Run $s 0
+        Run $s 1
+        Get-PSMutationFinishedCount -Schedule $s | Should-Be 6
+    }
+
     It 'keeps the mutants of two workers apart' {
         $s = NewSchedule -Workers 2
         Run $s 0

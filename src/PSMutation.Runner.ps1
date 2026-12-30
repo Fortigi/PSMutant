@@ -964,10 +964,6 @@ function Complete-PSMutationRetirement {
         $Context.Sink.Add($done.Row)
         Write-PSMutationOutput -Quiet:$Context.Quiet -Lines (Get-PSMutationProgressLine -Index $Schedule.Retired `
                 -Total $Context.Total -Result $done.Row -DisplayFile (Split-Path $done.Row.File -Leaf))
-        # Not passed -Quiet: a non-interactive host renders no progress at all, so there is
-        # nothing for -Quiet to silence, and a local run keeps the one signal that tells a hung
-        # run from a slow one even when the log is off.
-        Write-PSMutationProgress -Index $Schedule.Retired -Total $Context.Total -Activity 'Evaluating mutants'
         # Checked AFTER the row is in the sink. A run stopped here has already recorded
         # everything it finished, so the partial report written on the way out says how far it
         # got -- which is the difference between a diagnosable stop and the zero-byte report an
@@ -977,6 +973,10 @@ function Complete-PSMutationRetirement {
             -Index $Schedule.Retired -Total $Context.Total
         if ($fault) { throw $fault }
     }
+    # Every finished mutant and not only the recorded ones: kills wait for a check, so the lines above come
+    # in batches, and without this a slow run looks hung. Not passed -Quiet: a non-interactive host
+    # renders no progress at all, so there is nothing for -Quiet to silence.
+    Write-PSMutationProgress -Index (Get-PSMutationFinishedCount -Schedule $Schedule) -Total $Context.Total -Activity 'Evaluating mutants'
 }
 
 function Invoke-PSMutationLoop {
