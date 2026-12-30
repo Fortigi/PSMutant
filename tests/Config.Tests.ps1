@@ -907,9 +907,57 @@ Describe 'a config path answers for itself before anything uses it' {
         Should-BeFalse -Actual (Test-PSMutationPathOutsideRoot -Path 'src/../src' -Root (Join-Path ([System.IO.Path]::GetTempPath()) 'anchor'))
     }
 
+    It 'does not see an escape in a folder named .. and an invisible character' {
+        $root = Join-Path ([System.IO.Path]::GetTempPath()) 'anchor'
+        Test-PSMutationPathOutsideRoot -Path "..$([char]0xAD)/a.ps1" -Root $root | Should-BeFalse
+        Test-PSMutationPathOutsideRoot -Path '../a.ps1' -Root $root | Should-BeTrue
+    }
+
     It 'refuses a sandboxSubtree that escapes the source root' {
         { Get-PSMutationSubtree -Cfg ([pscustomobject]@{ sandboxSubtrees = @('src', '../outside') }) -SourceRoot $script:tempRoot } |
             Should-Throw -ExceptionMessage '*resolves outside the source root*'
+    }
+
+    It 'refuses a subtree that is a link to <Target>' -ForEach @(
+        @{ Target = 'the project'; To = 'p' }
+        @{ Target = 'a folder above the project'; To = '.' }
+    ) {
+        $base = [System.IO.Path]::GetFullPath((Join-Path $TestDrive "above-$([System.Guid]::NewGuid().ToString('N'))"))
+        New-Item -ItemType Directory -Path (Join-Path $base 'p') | Out-Null
+        $target = [System.IO.Path]::TrimEndingDirectorySeparator([System.IO.Path]::GetFullPath($To, $base))
+        New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $base 'p/all') -Target $target | Out-Null
+        try {
+            { Get-PSMutationSubtree -Cfg ([pscustomobject]@{ sandboxSubtrees = @('all/') }) -SourceRoot (Join-Path $base 'p') } |
+                Should-Throw -ExceptionMessage "Config key 'sandboxSubtrees' names 'all/', a link to '$target'.*holds the project itself*or name that folder."
+        }
+        # Pester lists TestDrive through links, and would go round.
+        finally { (Get-Item -LiteralPath (Join-Path $base 'p/all')).Delete() }
+    }
+
+    It 'judges a link that leads to <Real>' -ForEach @(
+        @{ Real = 'P:\'; Refused = $true }
+        # An ordinary shared folder can be a share of its own.
+        @{ Real = '\\server\lib'; Refused = $false }
+        @{ Real = 'P:\lib'; Refused = $false }
+    ) {
+        # Mocked, because a drive with a letter exists on Windows only.
+        $root = [System.IO.Path]::GetFullPath($TestDrive)
+        $script:leadsTo = $Real
+        Mock Get-PSMutationRealPath { $Path }
+        Mock Get-PSMutationRealPath { $script:leadsTo } -ParameterFilter { $Path -like '*lnk' }
+        [bool](Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot $root) | Should-Be $Refused
+    }
+
+    It 'takes a subtree that is <Case>' -ForEach @(
+        @{ Case = 'the project itself, without a link'; Subtree = '.' }
+        @{ Case = 'a folder, written with a separator behind it'; Subtree = 'src/' }
+        @{ Case = 'a link to a folder beside the project'; Subtree = 'lib' }
+        @{ Case = 'not there'; Subtree = 'gone' }
+    ) {
+        $base = [System.IO.Path]::GetFullPath((Join-Path $TestDrive "beside-$([System.Guid]::NewGuid().ToString('N'))"))
+        New-Item -ItemType Directory -Path (Join-Path $base 'p/src'), (Join-Path $base 'lib') | Out-Null
+        New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $base 'p/lib') -Target (Join-Path $base 'lib') | Out-Null
+        Get-PSMutationLinkAboveFault -Subtree $Subtree -SourceRoot (Join-Path $base 'p') | Should-Be ''
     }
 
     It 'says the WHOLE refusal, from its first word to its advice' {
@@ -1062,22 +1110,34 @@ Describe 'the mutate list answers for itself' {
     # other silently runs the entire suite for every mutant of the file it affects.
 
     It 'refuses the same file listed twice, naming it' {
-        $why = Get-PSMutationDuplicateMutateFault -Resolved @('/r/src/a.ps1', '/r/src/b.ps1', '/r/src/a.ps1')
-        $why | Should-MatchString ([regex]::Escape('a.ps1'))
+        $why = Get-PSMutationDuplicateMutateFault -Name 'src/a.ps1', 'src/b.ps1', 'link/a.ps1' -Real '/r/src/a.ps1', '/r/src/b.ps1', '/r/SRC/a.ps1'
         # The consequence, not just the fact: (File, Id) is what -RecheckFrom matches on.
-        $why | Should-MatchString 'RecheckFrom'
+        $why | Should-BeLikeString "The 'mutate' list names the same file more than once: src/a.ps1 and link/a.ps1. Every mutant in it *-RecheckFrom matches on."
     }
 
     It 'refuses two spellings that resolve to one file' {
         # The reason this asks the RESOLVED list rather than the config strings. A validator
         # comparing raw text would pass this, and the run would still be doubled.
-        $same = [System.IO.Path]::GetFullPath('/r/src/a.ps1')
-        Should-NotBeNull -Actual (Get-PSMutationDuplicateMutateFault -Resolved @($same, $same))
+        $cfg = [pscustomobject]@{ mutate = @('src/a.ps1', 'src/../src/a.ps1'); tests = [pscustomobject]@{} }
+        { Get-PSMutationSandboxPlan -Cfg $cfg -SourceRoot $script:tempRoot -SandboxRoot (Join-Path $script:tempRoot 'sb') } |
+            Should-Throw -ExceptionMessage '*more than once: src/a.ps1 and src/../src/a.ps1.*'
+    }
+
+    It 'refuses a file named directly and through a folder link' {
+        $root = [System.IO.Path]::GetFullPath((Join-Path $TestDrive "twice-$([System.Guid]::NewGuid().ToString('N'))"))
+        New-Item -ItemType Directory -Path (Join-Path $root 'src') | Out-Null
+        foreach ($f in 'a.ps1', 'b.ps1') { Set-Content -LiteralPath (Join-Path $root "src/$f") -Value '1' }
+        New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $root 'link') -Target (Join-Path $root 'src') | Out-Null
+        $sb = Join-Path $root 'sb'
+        $cfg = [pscustomobject]@{ mutate = @('src/a.ps1', 'link/a.ps1'); tests = [pscustomobject]@{} }
+        { Get-PSMutationSandboxPlan -Cfg $cfg -SourceRoot $root -SandboxRoot $sb } | Should-Throw -ExceptionMessage '*more than once: src/a.ps1 and link/a.ps1.*'
+        $cfg.mutate = @('src/a.ps1', 'link/b.ps1')
+        (Get-PSMutationSandboxPlan -Cfg $cfg -SourceRoot $root -SandboxRoot $sb).Mutate.Count | Should-Be 2
     }
 
     It 'says nothing when every file appears once' {
         # The kept half: a check that fired on any list would refuse every valid config.
-        Should-BeNull -Actual (Get-PSMutationDuplicateMutateFault -Resolved @('/r/src/a.ps1', '/r/src/b.ps1'))
+        Should-BeNull -Actual (Get-PSMutationDuplicateMutateFault -Name 'src/a.ps1', 'src/b.ps1' -Real '/r/src/a.ps1', '/r/src/b.ps1')
     }
 
     It 'throws through the plan, not just the predicate' {
@@ -1744,6 +1804,30 @@ Describe 'a changed file on another drive than the project' {
         $out.Count | Should-Be 0
     }
 
+    It 'finds a changed file that mutate reaches through another drive, by its name and content' {
+        # The drive can be the project itself, made with subst.
+        $changed = Join-Path $script:odRoot 'c/repo/pkg/b.ps1'
+        New-Item -ItemType File -Path $changed -Force | Out-Null
+        (OtherDrive -Name 'pkg/b.ps1') | Should-BeCollection @($script:odMutate[1])
+        Set-Content -LiteralPath $changed -Value 'another file'
+        (OtherDrive -Name 'pkg/b.ps1').Count | Should-Be 0
+        Remove-Item -LiteralPath $changed
+        (OtherDrive -Name 'pkg/b.ps1').Count | Should-Be 0
+    }
+
+    It 'passes over what cannot be the same file, and goes on to one that can: <Why>' -ForEach @(
+        @{ Why = 'a changed file with another name'; First = 'c/repo/pkg/other.ps1' }
+        @{ Why = 'one on the same drive, where a file has one real path'; First = 'd/pkg/b.ps1' }
+        @{ Why = 'one that is deleted'; First = 'c/repo/gone/b.ps1' }
+    ) {
+        foreach ($f in 'c/repo/pkg/other.ps1', 'd/pkg/b.ps1', 'c/repo/twin/b.ps1') { New-Item -ItemType File -Path (Join-Path $script:odRoot $f) -Force | Out-Null }
+        $key = Join-Path $script:odRoot 'd/lib/b.ps1'
+        $one = Join-Path $script:odRoot $First
+        Test-PSMutationOtherDriveTwin -Key $key -Changed @($one) | Should-BeFalse
+        Test-PSMutationOtherDriveTwin -Key $key -Changed @($one, (Join-Path $script:odRoot 'c/repo/twin/b.ps1')) | Should-BeTrue
+        Test-PSMutationOtherDriveTwin -Key "$key-gone" -Changed @($one) | Should-BeFalse
+    }
+
     It 'finds a file by its full path on the drive behind a link in the project' {
         $out = OtherDrive -Name (Join-Path $script:odRoot 'd/lib/b.ps1')
         $out | Should-BeCollection @($script:odMutate[1])
@@ -2243,21 +2327,24 @@ Describe 'Get-PSMutationRealPath' {
 Describe 'a link that names a volume by its id' {
     # Any junction can be made that way, and a mounted folder always is. Windows only.
     It 'turns <Target> into <Path>' -ForEach @(
-        @{ Target = 'Volume{1-a}\src\a'; Path = 'D:\src\a' }
-        @{ Target = 'Volume{1-a}\'; Path = 'D:\' }
-        @{ Target = '\\?\Volume{1-a}\src'; Path = 'D:\src' }
+        @{ Target = 'Volume{0123abcd-0000-11AA-8f00-0123456789ab}\src\a'; Path = 'D:\src\a' }
+        @{ Target = 'Volume{0123abcd-0000-11AA-8f00-0123456789ab}\'; Path = 'D:\' }
+        @{ Target = '\\?\Volume{0123abcd-0000-11AA-8f00-0123456789ab}\src'; Path = 'D:\src' }
         # No letter: only its id names it.
-        @{ Target = 'Volume{2-b}\src'; Path = '\\?\Volume{2-b}\src' }
-        @{ Target = 'C:\Volume{1-a}\src'; Path = 'C:\Volume{1-a}\src' }
+        @{ Target = 'Volume{99999999-0000-11AA-8f00-0123456789ab}\src'; Path = '\\?\Volume{99999999-0000-11AA-8f00-0123456789ab}\src' }
+        @{ Target = 'C:\Volume{0123abcd-0000-11AA-8f00-0123456789ab}\src'; Path = 'C:\Volume{0123abcd-0000-11AA-8f00-0123456789ab}\src' }
+        # Folders that are called that, and no ids: a relative link can lead to one.
+        @{ Target = 'Volume{old}\src'; Path = 'Volume{old}\src' }
+        @{ Target = 'Volume{0123abcd-0000-11AA-0123456789ab}\src'; Path = 'Volume{0123abcd-0000-11AA-0123456789ab}\src' }
         @{ Target = '..\src'; Path = '..\src' }
     ) {
-        Mock Get-PSMutationVolumeLetter { $Volume -eq '\\?\Volume{1-a}\' ? 'D:' : $null }
+        Mock Get-PSMutationVolumeLetter { $Volume -eq '\\?\Volume{0123abcd-0000-11AA-8f00-0123456789ab}\' ? 'D:' : $null }
         Resolve-PSMutationVolumeTarget -Target $Target | Should-Be $Path
     }
 
     It 'asks Windows for the letter' {
         # Not a command on Linux, so there is nothing to mock without this.
-        Set-Item -Path function:Get-CimInstance -Value { }
+        Set-Item -Path function:Get-CimInstance -Value { [CmdletBinding()] param($ClassName, $Property) $null = $ClassName, $Property }
         Mock Get-CimInstance {
             [pscustomobject]@{ DeviceID = '\\?\Volume{0}\'; DriveLetter = 'C:' }
             [pscustomobject]@{ DeviceID = '\\?\Volume{1}\'; DriveLetter = 'D:' }
@@ -2266,6 +2353,14 @@ Describe 'a link that names a volume by its id' {
         Get-PSMutationVolumeLetter -Volume '\\?\Volume{1}\' | Should-Be 'D:'
         Get-PSMutationVolumeLetter -Volume '\\?\Volume{2}\' | Should-BeFalsy
         Get-PSMutationVolumeLetter -Volume '\\?\Volume{3}\' | Should-BeFalsy
+        Should-Invoke Get-CimInstance -Exactly 3 -ParameterFilter { $PesterBoundParameters['ErrorAction'] -eq 'Stop' }
+    }
+
+    It 'says what it asked and what helps, when Windows does not answer' {
+        Set-Item -Path function:Get-CimInstance -Value { [CmdletBinding()] param($ClassName, $Property) $null = $ClassName, $Property }
+        Mock Get-CimInstance { throw 'Access denied' }
+        { Get-PSMutationVolumeLetter -Volume '\\?\Volume{1}\' } |
+            Should-Throw -ExceptionMessage "Cannot ask Windows which drive letter '*' has.*by their real path, not through the link. Windows says: Access denied"
     }
 
     It 'follows one <Case> on this disk' -Skip:(-not $IsWindows) -ForEach @(@{ Case = 'by its letter' }, @{ Case = 'without a letter' }) {

@@ -760,6 +760,9 @@ function Select-PSMutationScopedMutateFile {
         A changed file that is not in `mutate` is dropped without comment. That is the ordinary
         case: a pull request touches tests, documentation and source together, and only the last
         is this module's business.
+
+        The exception is a mutate file on another drive than the changed one, with the same name and
+        content: see Test-PSMutationOtherDriveTwin. It is mutated whole, also with -ChangedLine.
     #>
     # BOTH types, and the second is the price of the comma-wrap: `, $x` is statically an
     # Object[] wrapper that PowerShell unrolls on return, so PSUseOutputTypeCorrectly
@@ -795,9 +798,40 @@ function Select-PSMutationScopedMutateFile {
     # request, which is the case this whole mode has to get right. The caller ASSIGNS this; it
     # must never wrap it in @( ) again.
     $scoped = [string[]]@(foreach ($m in $Mutate) {
-            if ($wanted.Contains($keyOf[$m])) { $m }
+            if ($wanted.Contains($keyOf[$m]) -or (Test-PSMutationOtherDriveTwin -Key $keyOf[$m] -Changed @($wanted))) { $m }
         })
     return , $scoped
+}
+
+function Test-PSMutationOtherDriveTwin {
+    <#
+    .SYNOPSIS
+        Whether a changed file can be this mutate file, reached through another drive or network share.
+    .DESCRIPTION
+        A folder in the project can be a link to a drive made with subst, and that drive can be the
+        project itself. The file then has two real paths, and nothing in them says that they are one
+        file. Without this the changed file matches nothing in `mutate`, and the run passes unchecked.
+
+        The same name and the same content is not proof either. But two files that differ are never one,
+        and a file taken in wrongly is only mutated without need.
+    #>
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param(
+        # The real path of the mutate file.
+        [Parameter(Mandatory)] [string]$Key,
+        # The real paths the changed names can mean.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Changed
+    )
+    if (-not [System.IO.File]::Exists($Key)) { return $false }
+    foreach ($path in $Changed) {
+        if ([System.IO.Path]::GetFileName($path) -ne [System.IO.Path]::GetFileName($Key)) { continue }
+        # On one drive a file has one real path, so there another path is another file.
+        if ((Get-PSMutationPathRoot -Path $path) -eq (Get-PSMutationPathRoot -Path $Key)) { continue }
+        if (-not [System.IO.File]::Exists($path)) { continue }
+        if ((Get-FileHash -LiteralPath $path).Hash -eq (Get-FileHash -LiteralPath $Key).Hash) { return $true }
+    }
+    return $false
 }
 
 function Get-PSMutationOtherDriveFault {
@@ -940,10 +974,11 @@ function Resolve-PSMutationVolumeTarget {
     # A link target on Windows as a path. One that names a volume by its id (mountvol shows them) comes from
     # Get-Item without the \\?\ in front, and so looks like a relative path. It gets its drive letter, because
     # that is how every other path names the volume; one without a letter keeps the id.
+    # Only a real id counts: a relative target can lead to a folder that is called Volume{old}.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Target)
-    if ($Target -notmatch '^(?:\\\\\?\\)?(Volume\{[^\\]+\}\\)(.*)$') { return $Target }
+    if ($Target -notmatch '^(?:\\\\\?\\)?(Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}\\)(.*)$') { return $Target }
     $volume, $rest = ('\\?\' + $Matches[1]), $Matches[2]
     $letter = Get-PSMutationVolumeLetter -Volume $volume
     return ($letter ? "$letter\" : $volume) + $rest
@@ -954,7 +989,11 @@ function Get-PSMutationVolumeLetter {
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Volume)
-    foreach ($v in Get-CimInstance -ClassName Win32_Volume -Property DeviceID, DriveLetter) {
+    try { $all = Get-CimInstance -ClassName Win32_Volume -Property DeviceID, DriveLetter -ErrorAction Stop }
+    catch {
+        throw "Cannot ask Windows which drive letter '$Volume' has. A link names that volume by its id. Name the project and the changed files by their real path, not through the link. Windows says: $($_.Exception.Message)"
+    }
+    foreach ($v in $all) {
         if ($v.DeviceID -eq $Volume) { return $v.DriveLetter }
     }
 }
@@ -1484,8 +1523,10 @@ function Test-PSMutationPathOutsideRoot {
     $full = if ([System.IO.Path]::IsPathRooted($Path)) { [System.IO.Path]::GetFullPath($Path) }
     else { [System.IO.Path]::GetFullPath((Join-Path $Root $Path)) }
     $back = [System.IO.Path]::GetRelativePath($Root, $full)
+    # Ordinal: the rules of a language skip invisible characters, and a folder named .. plus one of those
+    # would count as outside. -eq skips none.
     return [System.IO.Path]::IsPathRooted($back) -or $back -eq '..' -or
-        $back.StartsWith('..' + [System.IO.Path]::DirectorySeparatorChar)
+        $back.StartsWith('..' + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::Ordinal)
 }
 
 function Resolve-PSMutationOutputPath {
@@ -1627,21 +1668,29 @@ function Get-PSMutationDuplicateMutateFault {
     #>
     [OutputType([string])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Resolved)
-    # Asked on the RESOLVED paths, not the raw config strings: `src/a.ps1` and
-    # `src/../src/a.ps1` are the same file and double the run just as surely, and a validator
-    # comparing strings would pass the second one. Case-insensitively, because Windows would
+    param(
+        # The mutate list as the config names it.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Name,
+        # The real path in the project of each, in the same order.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Real
+    )
+    # Asked on the REAL paths, not the raw config strings: `src/a.ps1`, `src/../src/a.ps1` and
+    # `link/a.ps1` can be the same file and double the run just as surely, and a validator
+    # comparing strings would pass the last two. Case-insensitively, because Windows would
     # otherwise let `SRC/a.ps1` through and Linux would not -- a config that fails on one
     # platform and not the other is worse than one that fails on both.
-    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $first = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $dupes = [System.Collections.Generic.List[string]]::new()
-    foreach ($r in $Resolved) { if (-not $seen.Add($r)) { $dupes.Add($r) } }
+    for ($i = 0; $i -lt $Real.Count; $i++) {
+        # Both names, because through a link they need not look alike.
+        if (-not $first.TryAdd($Real[$i], $Name[$i])) { $dupes.Add("$($first[$Real[$i]]) and $($Name[$i])") }
+    }
     if ($dupes.Count -eq 0) { return $null }
     # Every mutant is generated twice, so `total`, `killed` and `survived` in the report -- a
     # published contract -- are all doubled, the run costs twice what it should, and (File, Id)
     # stops identifying one mutant, which is what a recheck dedupes on.
     return ("The 'mutate' list names the same file more than once: " +
-        "$(($dupes | Sort-Object -Unique) -join ', '). Every mutant in it would be generated " +
+        "$($dupes -join ', '). Every mutant in it would be generated " +
         'and evaluated twice, doubling the run and the counts the report publishes, and ' +
         '(File, Id) would no longer identify one mutant -- which is what -RecheckFrom matches on.')
 }
@@ -1738,7 +1787,9 @@ function Get-PSMutationSandboxPlan {
     # one path are only equal once resolved, and this is the first place that is true. The orphan
     # check below is here for the same reason and needs the resolved mutate list, so both now
     # happen before the tests map is walked.
-    $dupe = Get-PSMutationDuplicateMutateFault -Resolved $mutate
+    $known = [System.Collections.Generic.Dictionary[string, object]]::new()
+    $real = @(foreach ($m in $mutate) { Get-PSMutationMutateKey -File $m -SourceRoot $SourceRoot -SandboxRoot $SandboxRoot -Known $known })
+    $dupe = Get-PSMutationDuplicateMutateFault -Name @($Cfg.mutate) -Real $real
     if ($dupe) { throw $dupe }
     # The inverse of the mapping just done, built HERE because this is the only place holding both
     # spellings at once. A scoped run needs its files named the way the resolved config names them --
@@ -1793,8 +1844,37 @@ function Get-PSMutationSubtree {
                 'directory inside the source root, or point -SourceRoot at the directory that ' +
                 'contains them all.')
         }
+        $above = Get-PSMutationLinkAboveFault -Subtree $t -SourceRoot $SourceRoot
+        if ($above) { throw $above }
     }
     return $subtrees
+}
+
+function Get-PSMutationLinkAboveFault {
+    <#
+    .SYNOPSIS
+        The message refusing a subtree that is a link to the top of a drive, or to the project or a folder
+        above it, or empty.
+    .DESCRIPTION
+        What a link leads to is copied, so such a one copies a whole drive to the temp folder without a word.
+
+        Only a link. The project itself may be the top of a drive, as in a container, and `.` is then an
+        ordinary subtree. And only the subtree itself, not the links below it: a package manager may put a
+        link to the project in there, and those projects work.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Subtree, [Parameter(Mandatory)] [string]$SourceRoot)
+    $known = [System.Collections.Generic.Dictionary[string, object]]::new()
+    $root = Get-PSMutationRealPath -Path ([System.IO.Path]::GetFullPath($SourceRoot)) -Known $known
+    $named = [System.IO.Path]::GetFullPath($Subtree, $root)
+    $real = Get-PSMutationRealPath -Path $named -Known $known
+    if ($real -eq [System.IO.Path]::TrimEndingDirectorySeparator($named)) { return '' }
+    # A drive letter alone. The top of a network share is as likely an ordinary folder.
+    if ($real -notmatch '^[a-z]:\\$' -and (Test-PSMutationPathOutsideRoot -Path $root -Root $real)) { return '' }
+    return ("Config key 'sandboxSubtrees' names '$Subtree', a link to '$real'. That is the top of a drive, or holds the " +
+        'project itself, and everything in it would be copied to the temp folder. Let the link lead to the folder ' +
+        'the tests need, or name that folder.')
 }
 
 function Get-PSMutationScoreBand {

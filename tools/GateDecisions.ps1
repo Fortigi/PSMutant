@@ -1590,3 +1590,28 @@ function Get-PSMutantCiRunVerdict {
     }
     return [pscustomobject]@{ State = $state; Message = $message }
 }
+
+function Get-PSMutantScheduleFault {
+    <#
+    .SYNOPSIS
+        Why the scheduled checks can not be trusted to have run, or $null when all of them are on. Pure.
+    .DESCRIPTION
+        GitHub switches a scheduled workflow off in a public repository after 60 days without activity. The
+        weekly tests and the pin check then stop, and the silence looks the same as nothing being wrong.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        # The workflow files of this repository that have a schedule, as .github/workflows/<name>.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Scheduled,
+        # The workflows as GitHub's API returns them: path and state. $null when GitHub did not answer.
+        [Parameter(Mandatory)] [AllowNull()] [AllowEmptyCollection()] [object[]]$Workflow
+    )
+    if ($Scheduled.Count -eq 0) { return 'No workflow with a schedule was found, so nothing was checked.' }
+    if ($null -eq $Workflow) { return 'GitHub did not say which workflows are on.' }
+    $active = @($Workflow | Where-Object { $_.state -eq 'active' } | ForEach-Object { $_.path })
+    $off = @($Scheduled | Where-Object { $_ -notin $active })
+    if ($off.Count -eq 0) { return $null }
+    return "These scheduled checks are switched off, so what they watch was not looked at: $($off -join ', '). " +
+        'Switch them on under Actions, or with `gh workflow enable`, run each once, and start this job again.'
+}

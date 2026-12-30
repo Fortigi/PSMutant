@@ -50,6 +50,7 @@ function Get-PSMutationRunContext {
 
         A name that is no file on disk is listed in the output and does not fail the run: it is
         ordinary for a deleted file, and the only sign of a name that was damaged on its way here.
+        -Quiet does not hide that line.
 
         The score is real but it is not the project's: it covers the files named and nothing else.
         So the report goes to <report>.changed.json, never the project's file, `mode` is 'Changed',
@@ -113,7 +114,9 @@ function Get-PSMutationRunContext {
     $missingLines = foreach ($text in Get-PSMutationMissingNameText -ChangedFile $ChangedFile -SourceRoot $SourceRoot) {
         New-PSMutationLine -Role 'Muted' -Text $text
     }
-    Write-PSMutationOutput -Quiet:$Quiet -Lines @($missingLines)
+    # NOT passed -Quiet: this line is the only sign of a damaged name or a submodule, whose files pass
+    # unchecked, and a run in CI is often quiet.
+    Write-PSMutationOutput -Quiet:$false -Lines @($missingLines)
     # Resolved against the NARROWED set, so only a file this run mutates carries a line filter, and
     # recorded under the mutant rows' file names for the report. Both stay $null without -ChangedLine:
     # absent says every file of the scope was mutated whole.
@@ -691,7 +694,8 @@ function Invoke-PSMutation {
     .PARAMETER Quiet
         Suppress the console output: the banner, the per-mutant progress lines and the
         closing summary. The JSON report is still written and the result object is still
-        returned, so nothing is lost -- only the narration.
+        returned, so nothing is lost -- only the narration. A line about something that was not
+        checked, such as a -ChangedFile name that is no file on disk, is still shown.
 
         Worth using in CI, where a build log gains nothing from a line per mutant. Worth
         leaving OFF interactively, where those lines are the only sign of progress during

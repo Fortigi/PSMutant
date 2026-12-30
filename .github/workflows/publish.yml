@@ -126,6 +126,14 @@ jobs:
           "RELEASE_NOTES_FILE=$file" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Release notes captured ($($notes.Length) chars)."
 
+      # GitHub switches scheduled workflows off after 60 days without activity, and nothing says so. Here,
+      # because this is the workflow that still runs then.
+      - name: Require the scheduled checks to be on
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/Test-PSMutantSchedule.ps1
+
       # Everything ci.yml checks has to have passed for THIS commit: coverage, complexity,
       # self-mutation, Windows and the compatibility legs, none of which run here. A tag can be
       # pushed at any commit, so "main was green recently" is not enough.

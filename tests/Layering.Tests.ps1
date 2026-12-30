@@ -27,8 +27,10 @@ BeforeAll {
         # The one rule for when two declaration keys are the same key.
         'PSMutation.Inline.ps1 -> PSMutation.Report.ps1'
         # Patterns in mutate and tests, and pairing by name (#265): expanded once at start-up
-        # into the plain lists the rest reads. Reaches no other file.
+        # into the plain lists the rest reads.
         'Invoke-PSMutation.ps1 -> PSMutation.Glob.ps1'
+        # A pattern finds files behind a link too, so it asks for the real path of what it found.
+        'PSMutation.Glob.ps1 -> PSMutation.Config.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Incremental.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Operators.ps1'
         'Invoke-PSMutation.ps1 -> PSMutation.Output.ps1'

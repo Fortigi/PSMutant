@@ -91,7 +91,7 @@ function Get-PSMutationGlobStart {
 
 function Expand-PSMutationPathList {
     # A config list with every pattern replaced by the files it matches: [pscustomobject]@{ Files;
-    # Faults; Expanded }. A path is kept as written, so the checks that already refuse a missing or
+    # Faults; Expanded; Listed }, the last being how many of the files are paths. A path is kept as written, so the checks that already refuse a missing or
     # repeated file still answer for it. A file a pattern adds that the list already holds is not
     # added again; Expanded says what each pattern became, for the start-up lines.
     [OutputType([pscustomobject])]
@@ -112,6 +112,7 @@ function Expand-PSMutationPathList {
         $files.Add($e)
         [void]$seen.Add((ConvertTo-PSMutationRootRelative -Path ([string]$e) -Root $Root))
     }
+    $listed = $files.Count
     foreach ($e in $Entry) {
         if (-not ($e -is [string] -and (Test-PSMutationGlob -Value $e))) { continue }
         # Assigned, not wrapped: the comma-wrapped return would nest inside @().
@@ -123,7 +124,34 @@ function Expand-PSMutationPathList {
         $expanded.Add([pscustomobject]@{ Pattern = $e; Files = $matched })
         foreach ($m in $matched) { if ($seen.Add($m)) { $files.Add($m) } }
     }
-    return [pscustomobject]@{ Files = $files.ToArray(); Faults = $faults.ToArray(); Expanded = $expanded.ToArray() }
+    return [pscustomobject]@{ Files = $files.ToArray(); Faults = $faults.ToArray(); Expanded = $expanded.ToArray(); Listed = $listed }
+}
+
+function Get-PSMutationLinkedTwin {
+    # The files a pattern added to `mutate` that are in the list already under another name, through a link.
+    # A pattern also finds what is behind a link, so one that covers a folder and a link to it finds each file
+    # twice. Kept is a listed path, then the name without a link in it, because equivalents and baselines use that.
+    #
+    # Only what a pattern added. A path listed twice is refused later, because its author can take one out.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        # The names in `mutate`, relative to Root, the listed ones first.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$File,
+        [Parameter(Mandatory)] [int]$Listed,
+        [Parameter(Mandatory)] [string]$Root
+    )
+    $known = [System.Collections.Generic.Dictionary[string, object]]::new()
+    $realRoot = Get-PSMutationRealPath -Path $Root -Known $known
+    $all = @(for ($i = 0; $i -lt $File.Count; $i++) {
+            $real = Get-PSMutationRealPath -Path ([System.IO.Path]::GetFullPath($File[$i], $realRoot)) -Known $known
+            $rank = $i -lt $Listed ? 0 : ($real -eq [System.IO.Path]::GetFullPath($File[$i], $realRoot) ? 1 : 2)
+            [pscustomobject]@{ Name = $File[$i]; Real = $real; Rank = $rank }
+        })
+    $taken = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rank in 0, 1, 2) {
+        foreach ($f in $all) { if ($f.Rank -eq $rank -and -not $taken.Add($f.Real) -and $rank -gt 0) { $f.Name } }
+    }
 }
 
 function Get-PSMutationConventionTest {
@@ -166,7 +194,10 @@ function Resolve-PSMutationConfigPattern {
     # that left `mutate`, and a scoped run passes over a declaration that went stale.
     #
     # A foreach STATEMENT: a pipeline over an empty list runs its body once, with $null.
-    $copy.mutate = [string[]]@(foreach ($f in $mutate.Files) { ConvertTo-PSMutationRootRelative -Path $f -Root $Root })
+    $names = [string[]]@(foreach ($f in $mutate.Files) { ConvertTo-PSMutationRootRelative -Path $f -Root $Root })
+    $twins = @(Get-PSMutationLinkedTwin -File $names -Listed $mutate.Listed -Root $Root)
+    if ($twins) { $lines.Add("  mutate leaves out, as another path to a file it already has: $($twins -join ', ')") }
+    $copy.mutate = [string[]]@(foreach ($n in $names) { if ($n -notin $twins) { $n } })
     $tests = [ordered]@{}
     foreach ($p in @($Cfg.tests.PSObject.Properties | Where-Object { $_ })) {
         $list = Expand-PSMutationPathList -Entry @($p.Value) -Root $Root -Key "tests['$($p.Name)']"

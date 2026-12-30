@@ -65,3 +65,38 @@ Describe 'a test file keeps its fixtures inside a Pester block' {
         @($script:testFiles.Name) | Should-ContainCollection 'Config.Tests.ps1'
     }
 }
+
+Describe 'the tag that keeps a test from an older PowerShell' {
+    # Such a test is left out there without a word, so the tag on a test of the module itself hides a fault.
+    BeforeAll {
+        function script:WronglyTagged {
+            # The tagged tests in a file that do not use Test-Json, directly or through a function of that file.
+            param([Parameter(Mandatory)] [System.Management.Automation.Language.Ast]$Ast)
+            $command = { param($n) $n -is [System.Management.Automation.Language.CommandAst] }
+            $uses = { param($a, $name) @($a.FindAll($command, $true) | Where-Object { $_.GetCommandName() -in $name }).Count -gt 0 }
+            $tool = @('Test-Json') + @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) |
+                    Where-Object { & $uses $_ 'Test-Json' } | ForEach-Object Name)
+            $tagged = @($Ast.FindAll($command, $true) | Where-Object {
+                    $_.GetCommandName() -in 'It', 'Context', 'Describe' -and
+                    @($_.CommandElements | Where-Object { $_.Extent.Text -match 'NeedsPowerShell7\.4' -and $_ -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst] }).Count -gt 0 })
+            [pscustomobject]@{ Tagged = $tagged.Count; Wrong = @($tagged | Where-Object { -not (& $uses $_ $tool) } | ForEach-Object { $_.CommandElements[1].Extent.Text }) }
+        }
+    }
+
+    It 'is only on tests that use Test-Json' {
+        $all = @(foreach ($f in $script:testFiles) { WronglyTagged -Ast ([System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)) })
+        ($all | Measure-Object -Property Tagged -Sum).Sum | Should-BeGreaterThan 5
+        @($all.Wrong) -join ', ' | Should-Be ''
+    }
+
+    It 'is found on a test of anything else' {
+        $text = "function Read-It { Test-Json 'x' }
+            It 'direct' -Tag 'NeedsPowerShell7.4' { Test-Json 'x' }
+            It 'through a function' -Tag 'NeedsPowerShell7.4' { Read-It }
+            It 'of the module' -Tag 'NeedsPowerShell7.4' { Get-Thing }
+            It 'untagged' { Get-Thing }"
+        $r = WronglyTagged -Ast ([System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null))
+        $r.Tagged | Should-Be 3
+        $r.Wrong | Should-BeCollection @("'of the module'")
+    }
+}

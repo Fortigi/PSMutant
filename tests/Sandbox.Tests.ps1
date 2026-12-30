@@ -117,6 +117,32 @@ Describe 'New/Remove-PSMutationSandbox' {
         }
     }
 
+    It 'copies a file that is a link as an ordinary file, so that nothing written to the copy reaches the original' -Skip:$IsWindows {
+        # Not on Windows, where an ordinary user can make no symbolic link.
+        $base = Join-Path $TestDrive "filelink-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $base 'p/src'), (Join-Path $base 'p/data') | Out-Null
+        $mine = Join-Path $base 'mine.ps1'
+        $data = Join-Path $base 'p/data/d.ps1'
+        foreach ($f in $mine, $data) { Set-Content -LiteralPath $f -Value 'original' -NoNewline }
+        New-Item -ItemType SymbolicLink -Path (Join-Path $base 'p/src/out.ps1') -Target $mine | Out-Null
+        New-Item -ItemType SymbolicLink -Path (Join-Path $base 'p/src/in.ps1') -Target $data | Out-Null
+        $mine, $data | ForEach-Object { (Get-Item -LiteralPath $_).IsReadOnly = $true }
+        $sb = New-PSMutationSandbox -RepoRoot (Join-Path $base 'p') -Subtrees @('src')
+        try {
+            foreach ($f in 'src/out.ps1', 'src/in.ps1') {
+                $copy = Join-Path $sb $f
+                [System.IO.File]::ReadAllText($copy) | Should-Be 'original'
+                (Get-Item -LiteralPath $copy).LinkType | Should-BeNull
+                [System.IO.File]::WriteAllText($copy, 'mutant')
+            }
+        }
+        finally { Remove-PSMutationSandbox -SandboxRoot $sb }
+        foreach ($f in $mine, $data) {
+            [System.IO.File]::ReadAllText($f) | Should-Be 'original'
+            (Get-Item -LiteralPath $f).IsReadOnly | Should-BeTrue
+        }
+    }
+
     It 'REFUSES a path that already exists rather than clearing it' {
         # This replaces a test that asserted the opposite, and the reversal is the security fix.
         #
