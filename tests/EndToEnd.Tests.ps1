@@ -2682,10 +2682,13 @@ Describe 'tests that use the same file name in the temp folder' {
     }
 
     It 'do not fail on the file that a failed test left, with <Workers> worker(s)' -ForEach @(@{ Workers = 1 }, @{ Workers = 2 }) {
+        # Not those of other test files in this process: they end a worker without the end of a run, which is
+        # what waits for Windows to let go of its folder.
+        $older = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-*").Name
         Invoke-SharedName -SourceA '{ return 1 + 1 }' -TestA '"x" > $file; Get-A | Should -Be 2; Remove-Item $file' `
             -SourceB '($x) { if ($x -gt 1) { return 5 + 1 } return 7 + 2 }' -TestB '$null = Get-B 3; $file | Should -Not -Exist' `
             -Workers $Workers | Should-Be '1 killed, 3 survived'
-        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-*").Count | Should-Be 0
+        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-*" | Where-Object Name -NotIn $older).Count | Should-Be 0
     }
 }
 
