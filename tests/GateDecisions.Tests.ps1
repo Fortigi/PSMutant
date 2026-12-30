@@ -330,6 +330,21 @@ Describe 'Get-PSMutantHostSuitePlan' {
     }
 }
 
+Describe 'Get-PSMutantHostLegFault' {
+    It 'passes a leg that ran as the version meant, and says otherwise why not: <Say>' -ForEach @(
+        @{ Code = 0; Output = @('STARTED 7.2.24', 'PowerShell 7.2.24: identical'); Say = $null }
+        # Another version in the folder of this one: its own small run passes, and 7.2 was never tried.
+        @{ Code = 0; Output = @('STARTED 7.1.7', 'PowerShell 7.1.7: identical'); Say = 'PowerShell 7.2.24: another version ran (STARTED 7.1.7)*' }
+        @{ Code = 0; Output = @(); Say = 'PowerShell 7.2.24: that PowerShell never started (exit code 0)*' }
+        @{ Code = 3; Output = @('STARTED 7.2.24'); Say = 'PowerShell 7.2.24: Pester 5.7.1 not visible*' }
+        @{ Code = 4; Output = @('STARTED 7.2.24'); Say = 'PowerShell 7.2.24: the FIXTURE does not run there*' }
+        @{ Code = 1; Output = @('STARTED 7.2.24'); Say = 'PowerShell 7.2.24: PSMutant does not behave identically on it (exit code 1).' }
+    ) {
+        $fault = Get-PSMutantHostLegFault -Version '7.2.24' -ExitCode $Code -Output $Output -PesterVersion '5.7.1'
+        if ($null -eq $Say) { $fault | Should-BeNull } else { $fault | Should-BeLikeString $Say }
+    }
+}
+
 Describe 'Get-PSMutantHostSuiteFault' {
     BeforeAll {
         function LegFault {

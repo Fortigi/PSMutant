@@ -638,6 +638,53 @@ function Get-PSMutantHostSuitePlan {
     }
 }
 
+function Get-PSMutantHostStartFault {
+    # Why a child proved nothing about the version it was meant to be, or $null when it ran as that version.
+    # The folder a runtime is in says which version it should be, not which one it is.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Version,
+        [Parameter(Mandatory)] [int]$ExitCode,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [object[]]$Output
+    )
+    $started = @(@($Output) -match '^STARTED ')
+    if (-not $started) {
+        return "that PowerShell never started (exit code $ExitCode), so nothing was proven about this module. On Linux this is usually a missing system library the old runtime needs."
+    }
+    if ("$($started[0])" -cne "STARTED $Version") {
+        return "another version ran ($($started[0])), so nothing was proven. Delete the downloaded runtimes and run again."
+    }
+    return $null
+}
+
+function Get-PSMutantHostLegFault {
+    <#
+    .SYNOPSIS
+        Why the small mutation run failed on one PowerShell, or $null when it passed. Pure.
+    .DESCRIPTION
+        The exit codes are the child's own: 3 and 4 are about the machine and the fixture, not this module.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Version,
+        [Parameter(Mandatory)] [int]$ExitCode,
+        # Everything the child wrote.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [object[]]$Output,
+        [Parameter(Mandatory)] [string]$PesterVersion
+    )
+    $where = "PowerShell ${Version}:"
+    $start = Get-PSMutantHostStartFault -Version $Version -ExitCode $ExitCode -Output $Output
+    if ($start) { return "$where $start" }
+    switch ($ExitCode) {
+        0 { return $null }
+        3 { return "$where Pester $PesterVersion not visible from that host; the gate could not run." }
+        4 { return "$where the FIXTURE does not run there, so nothing was proven about this module." }
+    }
+    return "$where PSMutant does not behave identically on it (exit code $ExitCode)."
+}
+
 function Get-PSMutantHostSuiteFault {
     <#
     .SYNOPSIS
@@ -667,12 +714,8 @@ function Get-PSMutantHostSuiteFault {
     )
     $where = "PowerShell $Version, ${File}:"
     if ($TimedOut) { return "$where still running at its time limit, so it was stopped. A test hangs there, or the machine was very slow." }
-    $started = @(@($Output) -match '^STARTED ')
-    if (-not $started) { return "$where that PowerShell never started (exit code $ExitCode), so nothing was proven about this module." }
-    # The folder a runtime is in says which version it should be, not which one it is.
-    if ("$($started[0])" -cne "STARTED $Version") {
-        return "$where another version ran ($($started[0])), so nothing was proven. Delete the downloaded runtimes and run again."
-    }
+    $start = Get-PSMutantHostStartFault -Version $Version -ExitCode $ExitCode -Output $Output
+    if ($start) { return "$where $start" }
     if ($ExitCode -eq 2) { return "$where Pester did not load there, so nothing was proven about this module." }
     if ($ExitCode -ne 0) { return "$where a test fails there, named above (exit code $ExitCode)." }
     if ($null -eq $Passed) { return "$where the tests stopped before their end, although the exit code is 0. A test may have ended the process." }

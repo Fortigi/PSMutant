@@ -2386,7 +2386,8 @@ Describe 'a link whose target has .. in it' {
         BeforeDiscovery {
             # Windows makes a symbolic link only for an administrator or in developer mode.
             $probe = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-link-$([System.Guid]::NewGuid().ToString('N'))"
-            if ($IsWindows) { cmd /c mklink /D $probe . *> $null }
+            # Sent away by cmd itself: 7.0 and 7.1 make a terminating error of what PowerShell redirects.
+            if ($IsWindows) { cmd /c "mklink /D $probe . >nul 2>&1" }
             $canLink = -not $IsWindows -or (Test-Path -LiteralPath $probe)
             if ($IsWindows -and $canLink) { [System.IO.Directory]::Delete($probe) }
         }

@@ -393,22 +393,14 @@ try {
             $faults.Add("PowerShell ${v}: could not be downloaded or unpacked -- $($_.Exception.Message)")
             continue
         }
-        # Captured rather than streamed, so the STARTED marker can be looked for. Written out
+        # Captured rather than streamed, so the STARTED line can be looked for. Written out
         # afterwards either way: a leg that fails is exactly when its output is wanted.
         $out = & $exe -NoProfile -File $PSCommandPath -Version $v -FixtureRoot $root `
             -PesterVersion $PesterVersion -Expected $expected -Child 2>&1
         $code = $LASTEXITCODE
         $out | ForEach-Object { Write-Output "  $_" }
-        if (-not (@($out) -match '^STARTED ')) {
-            $faults.Add("PowerShell ${v}: the host never started, so nothing was proven about this module. On Linux this is usually a missing system library the old runtime needs.")
-            continue
-        }
-        switch ($code) {
-            0 { $exeOf[$v] = $exe }
-            3 { $faults.Add("PowerShell ${v}: Pester $PesterVersion not visible from that host; the gate could not run.") }
-            4 { $faults.Add("PowerShell ${v}: the FIXTURE does not run there, so nothing was proven about this module.") }
-            default { $faults.Add("PowerShell ${v}: PSMutant does not behave identically on it.") }
-        }
+        $fault = Get-PSMutantHostLegFault -Version $v -ExitCode $code -Output $out -PesterVersion $PesterVersion
+        if ($fault) { $faults.Add($fault) } else { $exeOf[$v] = $exe }
     }
     if ($exeOf.Count -gt 0) {
         # Older than 7.4 is .NET 7 or lower, where the installed Pester does not load.
