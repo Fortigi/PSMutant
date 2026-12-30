@@ -1526,7 +1526,11 @@ Describe 'the unmutated suite, in every worker, before any mutant' {
             [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = [powershell]::Create().AddScript('1'); Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
         }
         Mock Wait-PSMutationGreenJob { foreach ($j in $Job) { $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } } }
-        try { $null = Invoke-GreenForTest -OneWorker }
+        # Two test files cover the class, so the whole list has to match and not one name.
+        $map = @{} + $script:greenMap
+        $ofClass = $script:greenCand.File | Where-Object { $_ -like '*b.ps1' } | Select-Object -First 1
+        $map[$ofClass] = @($map[$ofClass]) + @($map[$ofClass] -replace 'b\.Tests', 'c.Tests')
+        try { $null = Assert-PSMutationWorkerGreen -Candidates $script:greenCand -TestsByFile $map -AllTests @() -TimeoutSeconds 30 -SandboxRoot $script:primary }
         finally { Remove-Item -LiteralPath $src -Recurse }
         @($script:rounds | Select-Object -First 2) | Should-BeCollection @('a False', 'b True')
         # The second pass looks at what one suite leaves behind for another, so they share a process.

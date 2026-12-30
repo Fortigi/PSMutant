@@ -444,6 +444,8 @@ Describe 'the warm mutant runspace pool' {
         try {
             $shared = Get-PSMutationWarmShell -WorkerId $id -Process
             $own = Get-PSMutationWarmShell -WorkerId $id -OwnProcess -Keep
+            # The one value that no lifetime can be above.
+            $script:PSMutationWarmUses[$id] | Should-Be 0
             [object]::ReferenceEquals($shared, $own) | Should-BeFalse
             [object]::ReferenceEquals($own, (Get-PSMutationWarmShell -WorkerId $id -OwnProcess)) | Should-BeFalse
             # Not even for a run that asks to stay where it was.
