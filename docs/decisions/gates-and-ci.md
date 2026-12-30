@@ -335,10 +335,13 @@ be withdrawn — and runs, in order:
   a job of its own.
 
   - **Coverage is measured in the reversed run.** As two runs they took 18 minutes on Windows once the suite
-    had grown to 9. Which lines the tests reach does not depend on their order, and the run in the normal
-    order is the unit tests of `gates`, so no test and no order was dropped. Dividing the test files over two
+    had grown to 9. The run in the normal order is the unit tests of `gates`, so no test and no order was
+    dropped. One gap is accepted: coverage that is complete only in the reversed order passes. That takes a
+    test that chooses its path by what another file left behind, without failing in either order. Dividing the test files over two
     jobs instead would have cost two machines, and a leak between two files in different halves would stay
     unseen. `Test-PSMutantOrderIndependence.ps1 -WithCoverage` does both; by hand each still runs alone.
+    Without that switch the step stays green and measures nothing, so `Get-PSMutantStepCommandFault` holds
+    its command.
 
   - **Both jobs run on both systems.** The parity rule reads the workflow as a whole, so one job with both
     systems would hide that the other lost Windows. `Get-PSMutantMissingCheckFault` holds it per job.

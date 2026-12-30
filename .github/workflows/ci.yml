@@ -275,10 +275,12 @@ jobs:
 
       # `gates` runs the suite alphabetically. The mutation job runs the mapped covering suites in
       # config order, and those two orders differ, so a variable that one file clears can make the
-      # suite green in one and red in the other. On both systems: such a dependency can be about one.
+      # suite green in one and red in the other. On both systems: such a dependency
+      # can exist on only one of them.
       #
-      # One run for both checks. Which lines the tests reach does not depend on their order, and a run
-      # of the suite takes 5 to 9 minutes.
+      # One run for both checks, because a run of the suite takes 5 to 9 minutes. So coverage is that of
+      # the reversed order. It differs from the normal order only when a test chooses its path by what
+      # another file left behind, and nothing here sees that.
       - name: Order independence and coverage (the suite reversed, 100% of src)
         shell: pwsh
         run: |

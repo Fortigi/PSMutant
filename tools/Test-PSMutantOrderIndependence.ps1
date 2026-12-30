@@ -42,8 +42,8 @@
 #   not read as ambient input by anything today, which is the difference between untidy and broken.
 [CmdletBinding()]
 param(
-    # Measure the coverage of src/ in the same run, and fail below 100%. Which lines the tests reach does
-    # not depend on their order, so CI needs no run of its own for it.
+    # Measure the coverage of src/ in the same run, and fail below 100%, so that CI needs no run of its own
+    # for it. It is the coverage of the reversed order.
     [switch]$WithCoverage
 )
 
