@@ -457,13 +457,14 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **The run limit gives every mutant one more budget that is not divided by the workers**, because a
     second run is alone. Left out, a run on 32 workers at the 15-second floor would be stopped as hung when
     about 6 in 100 mutants ran out of time.
-  - **The run limit grows with what it cannot foresee**: the time limit of every check with unmutated tests and of
-    every further run of a mutant, and the time it takes to start a worker. How often those happen is known only
-    during the run. Two mutants with a limit of 5 seconds, of which one timed out twice, were stopped after 31
-    seconds on a slow Windows machine, when both had their verdict. A larger factor for every mutant was
-    declined: it stops a run that hangs hours later, and a limit in hours no longer helps. A hang adds nothing,
-    because then nothing starts. A run whose last mutant is done is never stopped, and a limit from
-    the config does not grow.
+  - **The run limit grows with what it cannot foresee**: the time limit of every check with unmutated tests
+    and of every run of a mutant after its second, and the time it takes to start a worker. How often those
+    happen is known only during the run. Two mutants with a limit of 5 seconds, of which one timed out
+    twice, were stopped after 31 seconds on a slow Windows machine, when both had their verdict. A larger
+    factor for every mutant was declined: it stops a run that hangs hours later, and a limit in hours no
+    longer helps. A hang adds nothing, because then nothing starts. A run in which every mutant has its
+    verdict is never stopped, also when verdicts still wait to be recorded in order, and a limit from the
+    config does not grow.
   - **The stall check looks only at the run that decides.** A first run whose bound did not fire, as after a
     machine slept, is repaired by the second one, so there is nothing to stop the run for.
   - **What it cannot see** is another program that keeps the machine busy through both runs.

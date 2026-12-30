@@ -24,7 +24,7 @@ not the first also got extra time that way. When your tests need almost their wh
 **A small project on a slow machine is no longer stopped as if it hangs.** The limit for a whole run did not count
 the time for new workers after a mutant ran out of time, and with a low `timeoutFloorSeconds` that could be
 enough to pass it, even when every mutant had its verdict. The limit now grows with that work. One that you set yourself
-with `runTimeoutSeconds` stays as it is, but no longer stops a run whose last mutant is done.
+with `runTimeoutSeconds` stays as it is, but no longer stops a run in which every mutant has its verdict.
 
 **A run no longer deletes the files of another run after the system clock was set back.** Every run first cleans up
 what runs that were killed left behind. When the clock had been set back by more than two seconds, or summer

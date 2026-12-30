@@ -197,17 +197,17 @@ Describe 'Get-PSMutationLoopFault' {
         # names the CAUSE; a run past its total budget names only the symptom, and both are true
         # at once on a machine that slept mid-run.
         Get-PSMutationLoopFault -MutantSeconds 52500 -ElapsedSeconds 60000 -TimeoutSeconds 15 `
-            -DeadlineSeconds 100 -Index 3 -Total 9 | Should-MatchString 'suspended or wedged'
+            -DeadlineSeconds 100 -Index 3 -Total 9 -Left 6 | Should-MatchString 'suspended or wedged'
     }
 
     It 'falls through to the run budget when no single mutant is to blame' {
         Get-PSMutationLoopFault -MutantSeconds 2 -ElapsedSeconds 600 -TimeoutSeconds 15 `
-            -DeadlineSeconds 100 -Index 3 -Total 9 | Should-MatchString 'passed its wall-clock budget'
+            -DeadlineSeconds 100 -Index 3 -Total 9 -Left 6 | Should-MatchString 'passed its wall-clock budget'
     }
 
     It 'says nothing about a run that is merely working' {
         Should-BeNull -Actual (Get-PSMutationLoopFault -MutantSeconds 2 -ElapsedSeconds 30 `
-                -TimeoutSeconds 15 -DeadlineSeconds 100 -Index 3 -Total 9)
+                -TimeoutSeconds 15 -DeadlineSeconds 100 -Index 3 -Total 9 -Left 6)
     }
 }
 
@@ -1017,20 +1017,29 @@ Describe 'the run bounds at their boundaries' {
     It 'treats elapsed exactly AT the run budget as fine, and past it as over' {
         # The reason this decision was extracted from the loop: elapsed wall-clock never lands
         # exactly on the budget, so inline nothing could tell -gt from -ge.
-        Should-BeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 100 -DeadlineSeconds 100 -Index 1 -Total 2)
-        Should-NotBeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 100.5 -DeadlineSeconds 100 -Index 1 -Total 2)
+        Should-BeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 100 -DeadlineSeconds 100 -Index 1 -Total 2 -Left 1)
+        Should-NotBeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 100.5 -DeadlineSeconds 100 -Index 1 -Total 2 -Left 1)
     }
 
-    It 'does not stop a run whose last mutant is done' {
-        Should-BeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 200 -DeadlineSeconds 100 -Index 9 -Total 9)
-        Should-NotBeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 200 -DeadlineSeconds 100 -Index 8 -Total 9)
+    It 'does not stop a run in which every mutant has its verdict, and stops one that still has a mutant to do (<Waiting> waiting to be recorded)' -ForEach @(
+        @{ Waiting = 0 }, @{ Waiting = 1 }
+    ) {
+        # Two mutants. The first is recorded long past the limit, while the second has its verdict or not.
+        $row = [pscustomobject]@{ Id = 1; File = 'a.ps1'; Line = 1; Description = 'x'; Status = 'Survived' }
+        $context = [pscustomobject]@{ Total = 2; Quiet = $true; Sink = [System.Collections.Generic.List[object]]::new(); DeadlineSeconds = 100
+            RunClock = [pscustomobject]@{ Elapsed = [timespan]::FromSeconds(200) } }
+        $schedule = New-PSMutationSchedule -Workers 2 -Suite 't', 't'
+        for ($i = 0; $i -le $Waiting; $i++) { $schedule.Parked[$i] = [pscustomobject]@{ Row = $row; Seconds = 1; TimeoutSeconds = 5 } }
+        $retire = { Complete-PSMutationRetirement -Schedule $schedule -Context $context }
+        if ($Waiting) { & $retire; $context.Sink.Count | Should-Be 2 }
+        else { $retire | Should-Throw -ExceptionMessage '*after 1 of 2*' }
     }
 
     It 'never fires when the budget is zero or negative' {
         # Zero is "disabled". Without this arm a disabled budget would read as a budget of zero
         # seconds, which every run exceeds immediately.
         foreach ($d in 0, -1) {
-            Should-BeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 9999 -DeadlineSeconds $d -Index 1 -Total 2)
+            Should-BeNull -Actual (Get-PSMutationOverBudgetFault -ElapsedSeconds 9999 -DeadlineSeconds $d -Index 1 -Total 2 -Left 1)
         }
     }
 
@@ -1039,7 +1048,7 @@ Describe 'the run bounds at their boundaries' {
         # a string subtraction by converting to Int32 and quotes the whole left operand back, so a
         # wildcard matching early text still passes for a message that was never built -- the trap
         # this repo has already paid for once.
-        $f = Get-PSMutationOverBudgetFault -ElapsedSeconds 200 -DeadlineSeconds 100 -Index 7 -Total 9
+        $f = Get-PSMutationOverBudgetFault -ElapsedSeconds 200 -DeadlineSeconds 100 -Index 7 -Total 9 -Left 2
         $f | Should-MatchString 'set it to 0 if something else already kills wedged runs'
         $f | Should-MatchString 'after 7 of 9'
     }
@@ -1536,23 +1545,27 @@ Describe 'Wait-PSMutationWorker wakes for the soonest OWN deadline (#253)' {
 Describe 'the derived limit of a whole run' {
     BeforeAll {
         function LimitContext([bool]$Grows = $true) {
-            [pscustomobject]@{ DeadlineSeconds = 100; DeadlineGrows = $Grows; Begun = [System.Collections.Generic.HashSet[int]]::new() }
+            [pscustomobject]@{ DeadlineSeconds = 100; DeadlineGrows = $Grows; Runs = @{} }
         }
     }
 
-    It 'grows with every start, every check and every run of a mutant after its first' {
+    It 'grows with every start, every check and every run of a mutant after its second' {
         $c = LimitContext
         $mutant = [pscustomobject]@{ Index = 0; TimeoutSeconds = 5 }
-        # A worker that was replaced and then had nothing to do. That starts no mutant, so the next line
-        # is still the first run of mutant 0.
+        # A worker that was replaced and then had nothing to do.
         Add-PSMutationRunTime -Context $c -Job $null -StartSeconds 0.25
         Add-PSMutationRunTime -Context $c -Job $mutant -StartSeconds 0.25
+        $c.DeadlineSeconds | Should-Be 100.5
+        # The limit already has room for a second run.
+        Add-PSMutationRunTime -Context $c -Job $mutant -StartSeconds 0
         $c.DeadlineSeconds | Should-Be 100.5
         Add-PSMutationRunTime -Context $c -Job $mutant -StartSeconds 0
         $c.DeadlineSeconds | Should-Be 105.5
         # Of a mutant that did not run yet, so only the check itself can be what counts.
         Add-PSMutationRunTime -Context $c -Job ([pscustomobject]@{ IsCheck = $true; Index = 1; TimeoutSeconds = 7 }) -StartSeconds 0
         $c.DeadlineSeconds | Should-Be 112.5
+        # Nor does a check count as a run of that mutant, which still has room for two.
+        Add-PSMutationRunTime -Context $c -Job ([pscustomobject]@{ Index = 1; TimeoutSeconds = 5 }) -StartSeconds 0
         Add-PSMutationRunTime -Context $c -Job ([pscustomobject]@{ Index = 1; TimeoutSeconds = 5 }) -StartSeconds 0
         $c.DeadlineSeconds | Should-Be 112.5
     }
@@ -1593,8 +1606,9 @@ Describe 'the loop is bounded as a whole' {
         # 600ms a mutant against a 1s budget: the check after the first passes, the one after the
         # second does not. Three candidates so the throw is demonstrably mid-loop rather than
         # something that only happens once there is nothing left to do.
+        # Survivors, because kills wait for one check and are then all done at once.
         Mock Start-PSMutantEvaluation { StubJob -Source $Source -Index $Index -WorkerId $WorkerId }
-        Mock Complete-PSMutantEvaluation { Start-Sleep -Milliseconds 600; [pscustomobject]@{ Status = 'Killed'; Killers = @('t') } }
+        Mock Complete-PSMutantEvaluation { Start-Sleep -Milliseconds 600; [pscustomobject]@{ Status = 'Survived'; Killers = @() } }
         { Invoke-PSMutationLoop -Spare (NewSpare) -Sink ([System.Collections.Generic.List[object]]::new()) `
                 -Candidates @($script:dCand, $script:dCand, $script:dCand) -TestsByFile @{} -AllTests @('t.ps1') `
                 -TimeoutSeconds 5 -SandboxRoot $TestDrive -Quiet -DeadlineSeconds 1 } |
@@ -1606,7 +1620,7 @@ Describe 'the loop is bounded as a whole' {
         # finally writes a partial report from this list, so a hang now says how far it got
         # instead of leaving the zero-byte report the observed case did.
         Mock Start-PSMutantEvaluation { StubJob -Source $Source -Index $Index -WorkerId $WorkerId }
-        Mock Complete-PSMutantEvaluation { Start-Sleep -Milliseconds 600; [pscustomobject]@{ Status = 'Killed'; Killers = @('t') } }
+        Mock Complete-PSMutantEvaluation { Start-Sleep -Milliseconds 600; [pscustomobject]@{ Status = 'Survived'; Killers = @() } }
         $sink = [System.Collections.Generic.List[object]]::new()
         try {
             Invoke-PSMutationLoop -Spare (NewSpare) -Sink $sink -Candidates @($script:dCand, $script:dCand, $script:dCand) `

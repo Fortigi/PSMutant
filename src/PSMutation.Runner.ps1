@@ -347,7 +347,9 @@ function Get-PSMutationOverBudgetFault {
         [Parameter(Mandatory)] [double]$ElapsedSeconds,
         [Parameter(Mandatory)] [int]$DeadlineSeconds,
         [Parameter(Mandatory)] [int]$Index,
-        [Parameter(Mandatory)] [int]$Total
+        [Parameter(Mandatory)] [int]$Total,
+        # How many mutants have no proven verdict yet. Not Total - Index: a verdict can wait for its turn to be recorded.
+        [Parameter(Mandatory)] [int]$Left
     )
     # A pure decision rather than an inline comparison on a stopwatch, so its BOUNDARY can be
     # tested. Written inline it could not: elapsed wall-clock never lands exactly on the budget,
@@ -355,7 +357,7 @@ function Get-PSMutationOverBudgetFault {
     if ($DeadlineSeconds -le 0) { return $null }
     if ($ElapsedSeconds -le $DeadlineSeconds) { return $null }
     # Every mutant has its verdict, so there is nothing left to stop, only a result to lose.
-    if ($Index -eq $Total) { return $null }
+    if ($Left -eq 0) { return $null }
     return ("This run passed its wall-clock budget of ${DeadlineSeconds}s after $Index of " +
         "$Total mutant(s). Every mutant is bounded and the run was not, so a suspended or wedged " +
         'run used to sit there indefinitely and look exactly like a slow one. Raise ' +
@@ -773,7 +775,7 @@ function Start-PSMutationDispatch {
 function Add-PSMutationRunTime {
     # Give the run the time that its derived limit cannot foresee, as it is spent: what it took to start a
     # step, most of it a new worker, and the time limit of every check and of every run of a mutant after its
-    # first. Without it a small project on a slow machine is stopped as hung while nothing hangs. A hang
+    # second. The limit has room for two from the start. Without it a small project on a slow machine is stopped as hung while nothing hangs. A hang
     # adds nothing here, because then nothing starts.
     [OutputType([void])]
     [CmdletBinding()]
@@ -786,7 +788,8 @@ function Add-PSMutationRunTime {
     if (-not $Context.DeadlineGrows) { return }
     $Context.DeadlineSeconds += $StartSeconds
     if ($null -eq $Job) { return }
-    if ($Job.IsCheck -or -not $Context.Begun.Add($Job.Index)) { $Context.DeadlineSeconds += $Job.TimeoutSeconds }
+    if (-not $Job.IsCheck) { $Context.Runs[$Job.Index]++ }
+    if ($Job.IsCheck -or $Context.Runs[$Job.Index] -gt 2) { $Context.DeadlineSeconds += $Job.TimeoutSeconds }
 }
 
 function Get-PSMutationFinishedMutant {
@@ -954,13 +957,15 @@ function Get-PSMutationLoopFault {
         [Parameter(Mandatory)] [int]$TimeoutSeconds,
         [Parameter(Mandatory)] [int]$DeadlineSeconds,
         [Parameter(Mandatory)] [int]$Index,
-        [Parameter(Mandatory)] [int]$Total
+        [Parameter(Mandatory)] [int]$Total,
+        # How many mutants have no proven verdict yet. Not Total - Index: a verdict can wait for its turn to be recorded.
+        [Parameter(Mandatory)] [int]$Left
     )
     $stalled = Get-PSMutationStalledFault -MutantSeconds $MutantSeconds -TimeoutSeconds $TimeoutSeconds `
         -Index $Index -Total $Total
     if ($stalled) { return $stalled }
     return Get-PSMutationOverBudgetFault -ElapsedSeconds $ElapsedSeconds -DeadlineSeconds $DeadlineSeconds `
-        -Index $Index -Total $Total
+        -Index $Index -Total $Total -Left $Left
 }
 
 function Complete-PSMutationRetirement {
@@ -999,7 +1004,7 @@ function Complete-PSMutationRetirement {
         # overnight hang leaves.
         $fault = Get-PSMutationLoopFault -MutantSeconds $done.Seconds -TimeoutSeconds $done.TimeoutSeconds `
             -ElapsedSeconds $Context.RunClock.Elapsed.TotalSeconds -DeadlineSeconds $Context.DeadlineSeconds `
-            -Index $Schedule.Retired -Total $Context.Total
+            -Index $Schedule.Retired -Total $Context.Total -Left ($Context.Total - $Schedule.Retired - $Schedule.Parked.Count)
         if ($fault) { throw $fault }
     }
     # Every finished mutant and not only the recorded ones: kills wait for a check, so the lines above come
@@ -1078,8 +1083,8 @@ function Invoke-PSMutationLoop {
         TestsByFile = $TestsByFile; AllTests = $AllTests; TimeoutSeconds = $TimeoutSeconds; TimeoutByFile = $TimeoutByFile
         RecordAllKillers = [bool]$RecordAllKillers; Quiet = [bool]$Quiet
         DeadlineSeconds = $DeadlineSeconds; DeadlineGrows = [bool]$DeadlineGrows; Originals = @{}; Sink = $Sink
-        # The mutants that were started at least once.
-        Begun = [System.Collections.Generic.HashSet[int]]::new()
+        # How often each mutant was started, by its index.
+        Runs = @{}
         RunClock = [System.Diagnostics.Stopwatch]::StartNew()
         MarkTests = Test-PSMutationDefinesType -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique)
         # More than one worker runs each in a pwsh process of its own (#256); one runs in this process,
