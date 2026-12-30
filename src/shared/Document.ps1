@@ -54,7 +54,7 @@ function Save-SharedText {
 }
 
 function Get-SharedSarifUri {
-    # A record's File as the URI SARIF asks for. As written, `x#1.ps1` would end at the `#` and a
+    # A record's File, with forward slashes, as the URI SARIF asks for. As written, `x#1.ps1` would end at the `#` and a
     # literal `%41` would be read as another letter. A full path that starts with a drive letter gets
     # its scheme, or `C:` would be read as one; so does a share, whose server is the URI's host.
     [OutputType([string])]
