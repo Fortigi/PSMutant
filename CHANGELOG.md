@@ -50,6 +50,15 @@ argument to parameter 'Tokens' because it is null".
 line breaks were not found there, so positions were wrong or writing the report failed. On Windows only 7.1
 had this.
 
+**`-ChangedFile` no longer misses a file behind a link with `..` in its target.** On Linux and macOS that happened
+when the target went through another link first, such as `hop/../deep`. On Windows it happened for such a
+link in a folder that is reached through a junction. The run then said that there was nothing to mutate, and passed.
+
+**On Windows, a changed file behind a junction that names its volume by an id is no longer passed over.** Such a
+target starts with `\\?\Volume{`, and a drive mounted in a folder always has one. When the path and the changed
+file reached the file in two ways, one of them through such a junction, `-ChangedFile` matched nothing
+and the run passed.
+
 ## [0.11.0] - 2026-12-29
 
 ### For consumers

@@ -55,6 +55,8 @@
 - On Windows with PowerShell 7.0 to 7.3 the message about a worker that did not start gives its exit code.
 - On PowerShell 7.0 ConditionForcing works on a switch with a default.
 - On PowerShell 7.0 and 7.1 the mutation testing report also works for files with Windows line endings.
+- -ChangedFile no longer misses a file behind a link with .. in its target.
+- On Windows, a changed file behind a junction that names its volume by an id is no longer passed over.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.1'
         }
