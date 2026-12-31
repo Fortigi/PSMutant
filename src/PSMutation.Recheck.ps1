@@ -32,6 +32,11 @@
     Compatibility, selection and the run itself, in one file.
 #>
 
+# The first version that numbers mutants as this one does. A report names a mutant by its number, and a change
+# in which code gets mutants moves the numbers with no change in the source or the operators. Move this
+# with every such change.
+$script:PSMutationNumberedSince = [version]'0.12.0'
+
 function Get-PSMutationSourceHash {
     # SHA256 of a file's bytes, lowercase hex. Used to prove the source a report
     # was produced from is byte-identical to the source in front of us now.
@@ -355,6 +360,17 @@ function Update-PSMutationMergedRunRecord {
     }
 }
 
+function Get-PSMutationNumberingFault {
+    # Why the numbers of the mutants in this report do not mean what they mean now, or nothing. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Report)
+    # Read as text and then as a version: a report without one, or from before it was recorded, has none.
+    $version = "$($Report.producedBy.version)" -as [version]
+    if ($version -ge $script:PSMutationNumberedSince) { return }
+    return "the report was made by PSMutant $($version ?? 'of an unknown version'), which numbers mutants in another way than versions from $($script:PSMutationNumberedSince) on"
+}
+
 function Test-PSMutationRecheckCompatible {
     # Pure. Compare a prior report against the current source hashes + operator set
     # and return the reasons a recheck would be unsound (empty = compatible).
@@ -382,6 +398,8 @@ function Test-PSMutationRecheckCompatible {
         $reasons.Add("the report carries no source hashes ($schema), so the mutants it lists cannot be matched to the current source -- run the full set once to regenerate it")
         return , $reasons.ToArray()
     }
+
+    $reasons.AddRange([string[]]@(Get-PSMutationNumberingFault -Report $Report))
 
     $priorOps = @($Report.operators)
     if (($priorOps -join ',') -ne (($Operators | Sort-Object) -join ',')) {

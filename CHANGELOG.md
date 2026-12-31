@@ -2,6 +2,16 @@
 
 ### For consumers
 
+**Your score can go down without a change in your code: the list of a `foreach` now gets mutants.** In
+`foreach ($x in $items | Where-Object { $_.Size -gt 10 })` the filter was never mutated, and nothing said so. A
+survivor there is a filter that no test checks. Most lists are only a variable and get none. An equivalent that
+now matches two mutants is refused; name it by its line instead. A survivor baseline can fail for the same reason.
+Write a test for the new survivor, or accept it with `-UpdateBaseline`.
+
+**`-RecheckFrom`, `-MergeIntoBaseline` and `-ResumeFrom` refuse a report made by an older version.** The new mutants
+change the numbers by which a report names them. To use these three again, make a new report with one run of the
+full set.
+
 **Your tests no longer run in your own PowerShell session, also with one worker.** Up to now that was so only with
 several workers. A test, or mutated code, that ends its process now ends only a worker: before, your session was
 gone, without a report. Your environment variables stay as they were. Each run starts at least one PowerShell process, so with one worker it
@@ -15,11 +25,12 @@ so three workers use up to about 1.1 GB of memory instead of 0.6.
 **A run no longer hangs when a worker process ends while it starts.** PSMutant could wait for it for a minute, or
 forever. It now starts another one, and says so. Ctrl-C now also ends nearly every worker process that was still starting.
 
-**A run with `-ChangedFile` or `-RecheckFrom` no longer runs all your tests first.** It starts with the tests that cover
-the files in the run. In a project with 12 files that took 5 seconds instead of 18. The other tests run only when a mutant
-is on a line that these tests do not reach, so you see the same mutants as before. A red test of another file then
-no longer stops the run, and when no file in `mutate` changed, no test runs at all. Run your whole suite as a
-step of its own.
+**A run with `-ChangedFile` or `-RecheckFrom` no longer runs all your tests first.** It starts with the tests that
+cover the files in the run. In a project with 12 files and one changed file, the first run of the tests took 5 seconds
+instead of 18, and the whole run 12 instead of 23. The other tests run only when a mutant is on a line that these
+tests do not reach, so you see the same mutants as before. A red test of another file stops the run only when those
+other tests have to run. When no file in `mutate` changed, no test runs at all. Run your whole suite as a step of its
+own.
 
 **What you set up by hand in your session is not there for the tests any more.** Examples are a type made with
 `Add-Type`, a login that a module keeps in memory, and a global variable. With several workers this was already so. Set it up in the

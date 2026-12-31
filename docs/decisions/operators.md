@@ -118,6 +118,16 @@ Two consequences worth knowing before you touch the operator set:
   can put an `if` or a `return` inside a loop condition — `tests/Operators.Tests.ps1`
   pins each one with the construct appearing both inside the condition and in the body.
 
+  **The list of a `foreach` is not in that zone** (#459, since 0.12.0). PowerShell's syntax tree calls it a
+  condition too, so it was left out by accident until then. It is read once and then ends. Taeke chose on
+  2026-12-31 to change this in a minor version, although a score can go down with no change in the
+  user's code: it adds few mutants, 22 to the 3,791 in this module's own source and 3 to
+  PSComplexity's 2,016. Counted by giving every file in `mutate` to `Get-PSMutationCandidate` with the operators
+  of the self config, so before equivalents or coverage take any away.
+
+  It moves the numbers of the mutants behind it, while the source and the operators stay the same. A recheck, a
+  merge and a resume therefore refuse a report made before `$script:PSMutationNumberedSince`.
+
 - **A new operator is a function plus a map entry.** `Get-PSMutation*Candidate` +
   `$script:PSMutationOperatorMap`, with `New-PSMutationCandidate` as the only place a
   candidate is shaped. Three operators were added without touching the dispatcher. Keep

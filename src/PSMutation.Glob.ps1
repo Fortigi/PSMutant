@@ -129,7 +129,8 @@ function Expand-PSMutationPathList {
     $expanded = [System.Collections.Generic.List[object]]::new()
     $patterns = @(foreach ($e in $Entry) { if ($e -is [string] -and (Test-PSMutationGlob -Value $e)) { $e } })
     # Paths first, so a file both listed and matched keeps the place its explicit entry gives it.
-    foreach ($e in @($Entry | Where-Object { $_ -cnotin $patterns })) {
+    # Without case: what makes an entry a pattern is not a letter.
+    foreach ($e in @($Entry | Where-Object { $_ -notin $patterns })) {
         $files.Add($e)
         $name = ConvertTo-PSMutationRootRelative -Path ([string]$e) -Root $Root
         [void]$seen.Add($name)
