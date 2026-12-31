@@ -113,28 +113,28 @@ Describe 'Get-PSMutantReleaseSection' {
     }
 }
 
-Describe 'Get-PSMutantChangelogBody' {
+Describe 'Get-GateChangelogBody' {
     It 'returns nothing for a heading that is not there' {
         # $null rather than an empty string, so a caller can tell "no such section" from
-        # "section with no content" -- Test-PSMutantUnreleasedEmpty treats them alike, but
+        # "section with no content" -- Test-GateUnreleasedEmpty treats them alike, but
         # only because it has decided to.
-        Should-BeNull -Actual (Get-PSMutantChangelogBody -Changelog $script:good -Name '9.9.9')
+        Should-BeNull -Actual (Get-GateChangelogBody -Changelog $script:good -Name '9.9.9')
     }
 
     It 'carries no ordering rules, unlike the release check' {
-        # The bug this prevents: the first version of Test-PSMutantUnreleasedEmpty asked the
+        # The bug this prevents: the first version of Test-GateUnreleasedEmpty asked the
         # release check for the Unreleased section, which can never be the newest VERSIONED
         # heading -- so it threw, the catch swallowed it, and every changelog was reported
         # as having nothing stranded. Extraction must stay free of those rules.
-        Get-PSMutantChangelogBody -Changelog $script:good -Name '0.2.2' |
+        Get-GateChangelogBody -Changelog $script:good -Name '0.2.2' |
             Should-BeLikeString '*the other thing*'
     }
 }
 
-Describe 'Test-PSMutantUnreleasedEmpty' {
+Describe 'Test-GateUnreleasedEmpty' {
     It 'is true when Unreleased holds nothing' {
         # The normal resting state, and it must not produce a warning.
-        Test-PSMutantUnreleasedEmpty -Changelog $script:good | Should-BeTrue
+        Test-GateUnreleasedEmpty -Changelog $script:good | Should-BeTrue
     }
 
     It 'is false when entries were left under Unreleased' {
@@ -148,11 +148,11 @@ Describe 'Test-PSMutantUnreleasedEmpty' {
 ## [0.3.0] - 2026-08-18
 - the thing
 '@
-        Test-PSMutantUnreleasedEmpty -Changelog $stranded | Should-BeFalse
+        Test-GateUnreleasedEmpty -Changelog $stranded | Should-BeFalse
     }
 
     It 'is true when there is no Unreleased heading at all' {
-        Test-PSMutantUnreleasedEmpty -Changelog "## [0.3.0] - 2026-08-18`n- thing" | Should-BeTrue
+        Test-GateUnreleasedEmpty -Changelog "## [0.3.0] - 2026-08-18`n- thing" | Should-BeTrue
     }
 }
 
@@ -233,7 +233,7 @@ Describe 'Get-PSMutantBoundedReleaseNotes' {
 }
 
 
-Describe 'Get-PSMutantConsumerNotes' {
+Describe 'Get-GateConsumerNotes' {
     # CHANGELOG.md is written for a maintainer: issue numbers, the argument behind a
     # decision, what a stated reason used to claim. A gallery page is permanent and gets
     # whatever this returns, and its reader has no access to the issue tracker. 0.3.0
@@ -249,7 +249,7 @@ Upgrade freely. Nothing breaks.
 ### Changed
 - maintainer detail with ([#48]) in it
 "@
-        $out = Get-PSMutantConsumerNotes -Section $section
+        $out = Get-GateConsumerNotes -Section $section
         $out | Should-Be 'Upgrade freely. Nothing breaks.'
     }
 
@@ -264,7 +264,7 @@ The consumer part.
 ### Fixed
 - something with ([#83]) that a consumer cannot resolve
 "@
-        $out = Get-PSMutantConsumerNotes -Section $section
+        $out = Get-GateConsumerNotes -Section $section
         $out | Should-NotBeLikeString '*#83*'
         $out | Should-Be 'The consumer part.'
     }
@@ -275,28 +275,28 @@ The consumer part.
         @{ Heading = '### Fixed' }
     ) {
         $section = "### For consumers`n`nkeep this`n`n$Heading`n- drop this"
-        (Get-PSMutantConsumerNotes -Section $section) | Should-Be 'keep this'
+        (Get-GateConsumerNotes -Section $section) | Should-Be 'keep this'
     }
 
     It 'returns null when the section has no block' {
         # Null, not empty string: the caller REFUSES on this, and refusing is what stops the
         # maintainer entry reaching a page that cannot be corrected.
-        Should-BeNull -Actual (Get-PSMutantConsumerNotes -Section "### Fixed`n- a thing")
+        Should-BeNull -Actual (Get-GateConsumerNotes -Section "### Fixed`n- a thing")
     }
 
     It 'returns null for an empty section' {
-        Should-BeNull -Actual (Get-PSMutantConsumerNotes -Section '')
+        Should-BeNull -Actual (Get-GateConsumerNotes -Section '')
     }
 
     It 'does not match a heading that merely starts with the same words' {
         # "### For consumers upgrading from 0.2" is a different heading, and treating it as
         # the block would publish a section nobody wrote for that purpose.
-        Should-BeNull -Actual (Get-PSMutantConsumerNotes -Section "### For consumers upgrading`n`ntext")
+        Should-BeNull -Actual (Get-GateConsumerNotes -Section "### For consumers upgrading`n`ntext")
     }
 
     It 'keeps blank lines and list structure inside the block' {
         $section = "### For consumers`n`n- one`n`n- two`n`n### Changed`n- x"
-        (Get-PSMutantConsumerNotes -Section $section) | Should-Be "- one`n`n- two"
+        (Get-GateConsumerNotes -Section $section) | Should-Be "- one`n`n- two"
     }
 }
 
@@ -319,18 +319,18 @@ Describe 'Get-GateReleaseHeadline' {
     }
 }
 
-Describe 'Get-PSMutantGalleryNotes' {
+Describe 'Get-GateGalleryNotes' {
     It 'names the release, lists the headlines and appends the link' {
-        Get-PSMutantGalleryNotes -Notes "**A thing.** Why.`n`n**Another.** How." -Version '1.2.3' -ReleaseUrl 'https://x/releases/tag/v1.2.3' |
+        Get-GateGalleryNotes -Module PSMutant -Notes "**A thing.** Why.`n`n**Another.** How." -Version '1.2.3' -ReleaseUrl 'https://x/releases/tag/v1.2.3' |
             Should-Be "PSMutant 1.2.3`n`n- A thing.`n- Another.`n`nFull release notes: https://x/releases/tag/v1.2.3"
     }
     It 'omits the link entirely when there is no url' {
         # Paired with the case above: an empty url would publish a dangling "Full release notes:".
-        Get-PSMutantGalleryNotes -Notes '**A thing.** Why.' -Version '1.2.3' -ReleaseUrl '' |
+        Get-GateGalleryNotes -Module PSMutant -Notes '**A thing.** Why.' -Version '1.2.3' -ReleaseUrl '' |
             Should-Be "PSMutant 1.2.3`n`n- A thing."
     }
     It 'refuses a block that does not open with a bold sentence, which the list would drop' {
-        { Get-PSMutantGalleryNotes -Notes "A thing.`n`n**Another.** b" -Version '1.2.3' -ReleaseUrl '' } |
+        { Get-GateGalleryNotes -Module PSMutant -Notes "A thing.`n`n**Another.** b" -Version '1.2.3' -ReleaseUrl '' } |
             Should-Throw -ExceptionMessage '*under 1.2.3 does not open with a bold sentence*'
     }
 }
@@ -341,8 +341,8 @@ Describe 'the real CHANGELOG, as the gallery will see it' {
     BeforeAll {
         $script:changelog = Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) 'CHANGELOG.md') -Raw
         $script:version = (Import-PowerShellDataFile (Join-Path (Split-Path -Parent $PSScriptRoot) 'PSMutant.psd1')).ModuleVersion
-        $script:section = Get-PSMutantChangelogBody -Changelog $script:changelog -Name $script:version
-        $script:consumer = Get-PSMutantConsumerNotes -Section $script:section
+        $script:section = Get-GateChangelogBody -Changelog $script:changelog -Name $script:version
+        $script:consumer = Get-GateConsumerNotes -Section $script:section
     }
 
     It 'has a consumer block for the version in the manifest' {
@@ -353,7 +353,7 @@ Describe 'the real CHANGELOG, as the gallery will see it' {
         # A merge or a rebase readily produces two '### For consumers' blocks under one release,
         # because git resolves the two insertions independently and neither side is a textual
         # conflict. The result is a document that reads as two separate changelogs stapled
-        # together, and Get-PSMutantConsumerNotes takes the FIRST block -- so the second one's
+        # together, and Get-GateConsumerNotes takes the FIRST block -- so the second one's
         # entries are silently absent from what the gallery publishes.
         #
         # Happened three times while writing one feature, every time recovered by hand. Asserted
@@ -389,7 +389,7 @@ Describe 'the real CHANGELOG, as the gallery will see it' {
     }
 }
 
-Describe 'Get-PSMutantRewrittenManifest' {
+Describe 'Get-GateRewrittenManifest' {
     BeforeAll {
         $script:Manifest = @'
 @{
@@ -410,7 +410,7 @@ Describe 'Get-PSMutantRewrittenManifest' {
         # The whole reason this exists instead of Update-ModuleManifest, which regenerates the
         # file: the comment about RequiredModules is the most load-bearing line in the real
         # manifest, and regenerating drops it.
-        $out = Get-PSMutantRewrittenManifest -ManifestText $script:Manifest -Notes 'new notes'
+        $out = Get-GateRewrittenManifest -ManifestText $script:Manifest -Notes 'new notes'
         $out | Should-BeLikeString "*ReleaseNotes = 'new notes'*"
         $out | Should-BeLikeString '*NO RequiredModules entry for Pester, deliberately.*'
         $out | Should-BeLikeString "*ModuleVersion     = '9.9.9'*"
@@ -420,7 +420,7 @@ Describe 'Get-PSMutantRewrittenManifest' {
     It 'doubles a quote so the manifest still parses' {
         # An apostrophe would otherwise close the string and leave a manifest that cannot be
         # read at all -- found at publish, on the step that cannot be undone.
-        $out = Get-PSMutantRewrittenManifest -ManifestText $script:Manifest -Notes "it's fixed"
+        $out = Get-GateRewrittenManifest -ManifestText $script:Manifest -Notes "it's fixed"
         $f = Join-Path ([System.IO.Path]::GetTempPath()) "psd-$([System.Guid]::NewGuid().ToString('N')).psd1"
         try {
             Set-Content -LiteralPath $f -Value $out -Encoding utf8
@@ -433,7 +433,7 @@ Describe 'Get-PSMutantRewrittenManifest' {
     It 'keeps a multi-line block intact, which is the shape that ships' {
         # The published notes are the CHANGELOG block, newlines and markdown included.
         $notes = "First line.`nSecond line."
-        $out = Get-PSMutantRewrittenManifest -ManifestText $script:Manifest -Notes $notes
+        $out = Get-GateRewrittenManifest -ManifestText $script:Manifest -Notes $notes
         $f = Join-Path ([System.IO.Path]::GetTempPath()) "psd-$([System.Guid]::NewGuid().ToString('N')).psd1"
         try {
             Set-Content -LiteralPath $f -Value $out -Encoding utf8
@@ -446,7 +446,7 @@ Describe 'Get-PSMutantRewrittenManifest' {
     It 'refuses a manifest with no ReleaseNotes rather than silently doing nothing' {
         # Returning the text unchanged would make -Apply a no-op while the verify step failed
         # forever, with no way to reconcile them.
-        { Get-PSMutantRewrittenManifest -ManifestText '@{ ModuleVersion = ''1.0.0'' }' -Notes 'x' } |
+        { Get-GateRewrittenManifest -ManifestText '@{ ModuleVersion = ''1.0.0'' }' -Notes 'x' } |
             Should-Throw
     }
 }
@@ -475,7 +475,7 @@ Describe 'Get-PSMutantManifestNotesFault' {
     }
 }
 
-Describe 'Get-PSMutantRewrittenManifest' {
+Describe 'Get-GateRewrittenManifest' {
     # This function had NO tests, which is how #171 shipped: a pattern that reads correctly
     # against a manifest whose ReleaseNotes hold no apostrophe, and corrupts the file the
     # moment they do. The corruption only appears on the SECOND -Apply, because it is the
@@ -517,8 +517,8 @@ Describe 'Get-PSMutantRewrittenManifest' {
         # ` }` satisfied the old `(?=\s*(\r?\n|\}))`. The match ended INSIDE the stored value,
         # the new one was spliced in there, and the tail survived as bare tokens.
         $notes = "forcing 1 { 'one' } is the case"
-        $once = Get-PSMutantRewrittenManifest -ManifestText $script:Shell -Notes $notes
-        $twice = Get-PSMutantRewrittenManifest -ManifestText $once -Notes $notes
+        $once = Get-GateRewrittenManifest -ManifestText $script:Shell -Notes $notes
+        $twice = Get-GateRewrittenManifest -ManifestText $once -Notes $notes
         Test-ManifestSyntax -Text $twice | Should-BeTrue
         Get-NotesFromManifest -Text $twice | Should-Be $notes
     }
@@ -528,8 +528,8 @@ Describe 'Get-PSMutantRewrittenManifest' {
         # like `'strict'` closing a line escapes to `''strict''` followed by a newline, which
         # satisfied the other arm of that lookahead.
         $notes = "the mode is called 'strict'`nand the next line follows"
-        $once = Get-PSMutantRewrittenManifest -ManifestText $script:Shell -Notes $notes
-        $twice = Get-PSMutantRewrittenManifest -ManifestText $once -Notes $notes
+        $once = Get-GateRewrittenManifest -ManifestText $script:Shell -Notes $notes
+        $twice = Get-GateRewrittenManifest -ManifestText $once -Notes $notes
         Test-ManifestSyntax -Text $twice | Should-BeTrue
         Get-NotesFromManifest -Text $twice | Should-Be $notes
     }
@@ -538,18 +538,18 @@ Describe 'Get-PSMutantRewrittenManifest' {
         # Parsing is the floor, not the bar. A pattern could recover a valid manifest while
         # still having replaced the wrong span, so pin that the second write is a no-op.
         $notes = "forcing 1 { 'one' } is the case"
-        $once = Get-PSMutantRewrittenManifest -ManifestText $script:Shell -Notes $notes
-        Get-PSMutantRewrittenManifest -ManifestText $once -Notes $notes | Should-Be $once
+        $once = Get-GateRewrittenManifest -ManifestText $script:Shell -Notes $notes
+        Get-GateRewrittenManifest -ManifestText $once -Notes $notes | Should-Be $once
     }
 
     It 'replaces only the ReleaseNotes value and leaves the rest of the manifest alone' {
-        $out = Get-PSMutantRewrittenManifest -ManifestText $script:Shell -Notes 'plain'
+        $out = Get-GateRewrittenManifest -ManifestText $script:Shell -Notes 'plain'
         $out | Should-BeLikeString "*ModuleVersion = '0.4.0'*"
         $out | Should-BeLikeString "*Tags = @('mutation')*"
     }
 
     It 'throws when there is no single-quoted ReleaseNotes value to replace' {
-        { Get-PSMutantRewrittenManifest -ManifestText '@{ ModuleVersion = "1.0" }' -Notes 'x' } |
+        { Get-GateRewrittenManifest -ManifestText '@{ ModuleVersion = "1.0" }' -Notes 'x' } |
             Should-Throw -ExceptionMessage '*no single-quoted ReleaseNotes value*'
     }
 }

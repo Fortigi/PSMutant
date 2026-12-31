@@ -167,59 +167,6 @@ function Get-PSMutantHostRow {
     return ($rows -join [Environment]::NewLine)
 }
 
-function Get-PSMutantRuntimeArchive {
-    <#
-    .SYNOPSIS
-        The download URL and archive name for one PowerShell version on this platform.
-    #>
-    [OutputType([hashtable])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [string]$PSVersion)
-    $name = $IsWindows ? "PowerShell-$PSVersion-win-x64.zip" : "powershell-$PSVersion-linux-x64.tar.gz"
-    return @{
-        Name = $name
-        Uri  = "https://github.com/PowerShell/PowerShell/releases/download/v$PSVersion/$name"
-    }
-}
-
-function Install-PSMutantRuntime {
-    <#
-    .SYNOPSIS
-        The pwsh path for one version, downloading and unpacking it only if it is not there.
-    #>
-    [OutputType([string])]
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)] [string]$PSVersion,
-        [Parameter(Mandatory)] [string]$Root
-    )
-    $dir = Join-Path $Root $PSVersion
-    # A ternary, not `(if ...)`. An if EXPRESSION is fine on the right of an assignment but not as
-    # a command ARGUMENT: PowerShell parses `Join-Path $dir (if ...)` as a call to a command named
-    # `if`, and the gate then reports every runtime as un-downloadable.
-    $exe = Join-Path $dir ($IsWindows ? 'pwsh.exe' : 'pwsh')
-    if (Test-Path -LiteralPath $exe) { return $exe }
-
-    $archive = Get-PSMutantRuntimeArchive -PSVersion $PSVersion
-    New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    $file = Join-Path $Root $archive.Name
-    # No progress written HERE: this function returns a path, and PSAvoidUsingWriteHost is not
-    # excluded in this repo. The caller narrates.
-    Invoke-WebRequest -Uri $archive.Uri -OutFile $file -UseBasicParsing
-    if ($IsWindows) {
-        Expand-Archive -LiteralPath $file -DestinationPath $dir -Force
-    }
-    else {
-        tar -xzf $file -C $dir
-        chmod +x $exe
-    }
-    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-    if (-not (Test-Path -LiteralPath $exe)) {
-        throw "PowerShell $PSVersion unpacked without producing $exe."
-    }
-    return $exe
-}
-
 if ($Child -and $SuitePester) {
     # Test files of this project on one host. Exit 2 says that Pester did not work, exit 1 that a test failed.
     Write-Output "STARTED $($PSVersionTable.PSVersion)"
@@ -238,7 +185,7 @@ if ($Child -and $SuitePester) {
     $cfg.Output.Verbosity = 'None'
     $cfg.Should.DisableV5 = $true
     $result = Invoke-Pester -Configuration $cfg
-    $fault = Get-PSMutantTestRunFault -FailedCount $result.FailedCount `
+    $fault = Get-GateTestRunFault -FailedCount $result.FailedCount `
         -ContainerResult @($result.Containers | ForEach-Object { $Discover -and $_.Result -eq 'NotRun' ? 'Skipped' : [string]$_.Result }) `
         -ContainerName @($result.Containers | ForEach-Object { Split-Path $_.Item -Leaf })
     if ($fault) {
@@ -364,7 +311,7 @@ try {
     $exeOf = @{}
     foreach ($v in $Version) {
         Write-Output "Proving PowerShell $v (downloading if absent)."
-        try { $exe = Install-PSMutantRuntime -PSVersion $v -Root $RuntimeRoot }
+        try { $exe = Install-GateRuntime -PSVersion $v -Root $RuntimeRoot }
         catch {
             # A runtime that cannot be OBTAINED is reported as that, never as the module failing.
             $faults.Add("PowerShell ${v}: could not be downloaded or unpacked -- $($_.Exception.Message)")

@@ -192,9 +192,9 @@ Describe 'Get-GatePinValue' {
     }
 }
 
-Describe 'Get-PSMutantTestRunFault' {
+Describe 'Get-GateTestRunFault' {
     It 'says nothing about a run where every container passed' {
-        Get-PSMutantTestRunFault -FailedCount 0 -ContainerResult @('Passed', 'Passed') -ContainerName @('a', 'b') |
+        Get-GateTestRunFault -FailedCount 0 -ContainerResult @('Passed', 'Passed') -ContainerName @('a', 'b') |
             Should-BeNull
     }
 
@@ -202,14 +202,14 @@ Describe 'Get-PSMutantTestRunFault' {
         # The whole point. A test file with a parse error contributes zero tests AND zero
         # failures, so every gate asking only about the failure count reports green over a
         # suite that is missing an entire file.
-        Get-PSMutantTestRunFault -FailedCount 0 -ContainerResult @('Passed', 'Failed') -ContainerName @('ok.Tests.ps1', 'broken.Tests.ps1') |
+        Get-GateTestRunFault -FailedCount 0 -ContainerResult @('Passed', 'Failed') -ContainerName @('ok.Tests.ps1', 'broken.Tests.ps1') |
             Should-BeLikeString '*broken.Tests.ps1*'
     }
 
     It 'reports failing tests FIRST when there are both' {
         # A genuinely failing test marks its container 'Failed' as well, so both conditions
         # hold. "3 tests failed" points the reader somewhere better than "a file did not run".
-        Get-PSMutantTestRunFault -FailedCount 3 -ContainerResult @('Failed') -ContainerName @('a.Tests.ps1') |
+        Get-GateTestRunFault -FailedCount 3 -ContainerResult @('Failed') -ContainerName @('a.Tests.ps1') |
             Should-BeLikeString '*3 test(s) failed*'
     }
 
@@ -217,18 +217,18 @@ Describe 'Get-PSMutantTestRunFault' {
         # Paired with the catch above: treating every non-Passed result as a fault would
         # fail the build on a legitimate -Skip, and the fix for that would be to delete the
         # check entirely.
-        Get-PSMutantTestRunFault -FailedCount 0 -ContainerResult @('Passed', 'Skipped') -ContainerName @('a', 'b') |
+        Get-GateTestRunFault -FailedCount 0 -ContainerResult @('Passed', 'Skipped') -ContainerName @('a', 'b') |
             Should-BeNull
     }
 
     It 'names every unrun file rather than only the first' {
-        Get-PSMutantTestRunFault -FailedCount 0 -ContainerResult @('Failed', 'Failed') -ContainerName @('x.Tests.ps1', 'y.Tests.ps1') |
+        Get-GateTestRunFault -FailedCount 0 -ContainerResult @('Failed', 'Failed') -ContainerName @('x.Tests.ps1', 'y.Tests.ps1') |
             Should-BeLikeString '*x.Tests.ps1, y.Tests.ps1*'
     }
 
     It 'does not claim that the file never ran, because a failing AfterAll looks the same' {
-        Get-PSMutantTestRunFault -FailedCount 0 -ContainerResult @('Failed') -ContainerName @('x.Tests.ps1') |
-            Should-Be '1 test file(s) failed without a failing test: x.Tests.ps1. The file did not load, or a setup or clean-up block in it failed, and the number of failed tests shows neither.'
+        Get-GateTestRunFault -FailedCount 0 -ContainerResult @('Failed') -ContainerName @('x.Tests.ps1') |
+            Should-Be '1 test file(s) failed without a failing test: x.Tests.ps1. Either the file did not load, for example because of a parse error, or something outside its tests failed, such as an AfterAll.'
     }
 }
 
@@ -270,25 +270,25 @@ Describe 'Get-PSMutantTestFailureLine' {
     }
 }
 
-Describe 'Get-PSMutantPesterLegFault' {
+Describe 'Get-GatePesterLegFault' {
     It 'blames the module only for a child that started and failed: exit code <Code>' -ForEach @(
-        @{ Code = 1; Say = 'Pester 5.7.1: PSMutant does not drive it correctly*' }
-        @{ Code = 134; Say = 'Pester 5.7.1: PSMutant does not drive it correctly*' }
+        @{ Code = 1; Say = 'Pester 5.7.1: PSMutant does not work correctly under it*' }
+        @{ Code = 134; Say = 'Pester 5.7.1: PSMutant does not work correctly under it*' }
         @{ Code = 2; Say = 'Pester 5.7.1: unusable on this PowerShell*' }
         @{ Code = 3; Say = 'Pester 5.7.1: not installed*' }
     ) {
-        Get-PSMutantPesterLegFault -Version '5.7.1' -ExitCode $Code -Output 'STARTED 7.6.0', 'x' | Should-BeLikeString $Say
+        Get-GatePesterLegFault -Module PSMutant -HostVersion 7.6.0 -Version '5.7.1' -ExitCode $Code -Output 'STARTED 7.6.0', 'x' | Should-BeLikeString $Say
     }
 
     It 'says that a child which wrote no STARTED line never started, whatever its exit code: <Code>' -ForEach @{ Code = 134 }, @{ Code = 0 }, @{ Code = 2 } {
         foreach ($output in $null, @(), @('No usable version of libssl was found')) {
-            Get-PSMutantPesterLegFault -Version '5.7.1' -ExitCode $Code -Output $output |
-                Should-Be "Pester 5.7.1: the child PowerShell never started (exit code $Code), so nothing was proven about this module."
+            Get-GatePesterLegFault -Module PSMutant -HostVersion 7.6.0 -Version '5.7.1' -ExitCode $Code -Output $output |
+                Should-BeLikeString "Pester 5.7.1: that PowerShell never started (exit code $Code), so nothing was proven about this module.*"
         }
     }
 
     It 'passes a leg that started and ended well' {
-        Get-PSMutantPesterLegFault -Version '5.7.1' -ExitCode 0 -Output 'STARTED 7.6.0' | Should-BeNull
+        Get-GatePesterLegFault -Module PSMutant -HostVersion 7.6.0 -Version '5.7.1' -ExitCode 0 -Output 'STARTED 7.6.0' | Should-BeNull
     }
 }
 
@@ -394,7 +394,7 @@ Describe 'Get-PSMutantHostSuiteFault' {
     }
 }
 
-Describe 'Get-PSMutantYamlText' {
+Describe 'ConvertFrom-GateYamlScalar' {
     It 'reads <Text> as <Value>' -ForEach @(
         @{ Text = ' Unit tests '; Value = 'Unit tests' }
         @{ Text = ' "Unit tests" # why'; Value = 'Unit tests' }
@@ -405,7 +405,7 @@ Describe 'Get-PSMutantYamlText' {
         # Not decoded, so it is refused instead of guessed.
         @{ Text = ' "a\tb"'; Value = '"a\tb"' }
     ) {
-        Get-PSMutantYamlText -Text $Text | Should-Be $Value
+        ConvertFrom-GateYamlScalar -Text $Text | Should-Be $Value
     }
 }
 
@@ -477,21 +477,21 @@ Describe 'a pin is watched, not just written down' {
     # one of which fixed a bug that scored every mutant killed -- and its CI stayed green.
 
     It 'reports a pin the gallery has moved past' {
-        Get-PSMutantStalePinFault -Name 'Pester' -Pinned '5.0.0' -Latest '6.1.0' |
+        Get-GateStalePinFault -Name 'Pester' -Pinned '5.0.0' -Latest '6.1.0' |
             Should-MatchString ([regex]::Escape('6.1.0 is available'))
     }
 
     It 'says nothing when the pin is the newest release' {
         # First kept case: a checker that faulted on every pin would pass the test above and
         # file an issue every week about nothing.
-        Should-BeNull -Actual (Get-PSMutantStalePinFault -Name 'Pester' -Pinned '6.1.0' -Latest '6.1.0')
+        Should-BeNull -Actual (Get-GateStalePinFault -Name 'Pester' -Pinned '6.1.0' -Latest '6.1.0')
     }
 
     It 'says nothing when the pin is ahead of the gallery' {
         # Compared as versions, not strings: as text, 6.1.0 sorts after 10.0.0. A prerelease
         # or a yanked version leaves a pin ahead, and calling that stale would send someone to
         # downgrade.
-        Should-BeNull -Actual (Get-PSMutantStalePinFault -Name 'Pester' -Pinned '10.0.0' -Latest '6.1.0')
+        Should-BeNull -Actual (Get-GateStalePinFault -Name 'Pester' -Pinned '10.0.0' -Latest '6.1.0')
     }
 
     It 'reports an unreachable gallery as unknown, not as current' {
@@ -499,7 +499,7 @@ Describe 'a pin is watched, not just written down' {
         # when a module is current and when the gallery cannot be reached, so treating them
         # alike would make every run report all-clear -- a watcher that has silently stopped
         # being able to fail, which is the very shape it was built to catch.
-        Get-PSMutantStalePinFault -Name 'Pester' -Pinned '6.1.0' -Latest '' |
+        Get-GateStalePinFault -Name 'Pester' -Pinned '6.1.0' -Latest '' |
             Should-MatchString 'freshness is unknown'
     }
 }
@@ -1060,7 +1060,7 @@ Describe 'Get-PSMutantGatePlan' {
     }
 }
 
-Describe 'Get-PSMutantUngatedJobFault' {
+Describe 'Get-GateUngatedJobFault' {
     BeforeAll {
         # `on:` holds an indented key before the jobs and a comment sits at column 0 between them:
         # read as a job, the first is a false alarm; read as the end of the jobs, the second hides one.
@@ -1072,7 +1072,7 @@ Describe 'Get-PSMutantUngatedJobFault' {
     }
 
     It 'accepts an aggregate that waits for every other job' {
-        @(Get-PSMutantUngatedJobFault -Line (JobList '[gates, mutation]')) -join ' ' | Should-Be ''
+        @(Get-GateUngatedJobFault -Line (JobList '[gates, mutation]')) -join ' ' | Should-Be ''
     }
 
     It 'reads a list over several lines, and still names what is missing from it' {
@@ -1080,8 +1080,8 @@ Describe 'Get-PSMutantUngatedJobFault' {
         $flow = @("[", '      gates,', '      mutation # why', '    ]')
         foreach ($n in $block, $flow) {
             $lines = @(foreach ($l in (JobList 'HERE')) { if ($l -eq '    needs: HERE') { "    needs: $($n[0])".TrimEnd(); $n | Select-Object -Skip 1 } else { $l } })
-            @(Get-PSMutantUngatedJobFault -Line $lines) -join ' ' | Should-Be ''
-            $f = @(Get-PSMutantUngatedJobFault -Line @($lines | Where-Object { $_ -notmatch '^      (- )?mutation' }))
+            @(Get-GateUngatedJobFault -Line $lines) -join ' ' | Should-Be ''
+            $f = @(Get-GateUngatedJobFault -Line @($lines | Where-Object { $_ -notmatch '^      (- )?mutation' }))
             $f.Count | Should-Be 1
             $f[0] | Should-BeLikeString "*does not wait for the job 'mutation'*"
         }
@@ -1090,7 +1090,7 @@ Describe 'Get-PSMutantUngatedJobFault' {
     It 'names the job that can fail unseen, and only that one' {
         # The single-value spelling too, because that is what a workflow with one job has.
         foreach ($n in 'gates', '[gates]') {
-            $f = @(Get-PSMutantUngatedJobFault -Line (JobList $n))
+            $f = @(Get-GateUngatedJobFault -Line (JobList $n))
             $f.Count | Should-Be 1
             $f[0] | Should-BeLikeString "*does not wait for the job 'mutation'*"
         }
@@ -1098,21 +1098,21 @@ Describe 'Get-PSMutantUngatedJobFault' {
 
     It 'refuses a job name it cannot read: <_>' -ForEach '  "lint":', "  'lint':", '  lint :', '  li.nt:', '  ? lint', '  lint: { runs-on: x }', '   lint:' {
         # Unread, the job would be missing from needs without anybody noticing.
-        $f = @(Get-PSMutantUngatedJobFault -Line (@(JobList '[gates, mutation]') + $_ + '    runs-on: x'))
+        $f = @(Get-GateUngatedJobFault -Line (@(JobList '[gates, mutation]') + $_ + '    runs-on: x'))
         $f.Count | Should-Be 1
-        $f[0] | Should-MatchString "^The line '$([regex]::Escape($_.Trim()))' stands where a job name does"
+        $f[0] | Should-MatchString "^The line '$([regex]::Escape($_.Trim()))' stands where a job's name does"
     }
 
     It 'refuses a workflow without the aggregate, or with nothing beside it' {
-        @(Get-PSMutantUngatedJobFault -Line @('jobs:', '  gates:', '    runs-on: x')) -join ' ' |
+        @(Get-GateUngatedJobFault -Line @('jobs:', '  gates:', '    runs-on: x')) -join ' ' |
             Should-BeLikeString "*No job named 'test'*"
-        @(Get-PSMutantUngatedJobFault -Line @('jobs:', '  test:', '    runs-on: x')) -join ' ' |
+        @(Get-GateUngatedJobFault -Line @('jobs:', '  test:', '    runs-on: x')) -join ' ' |
             Should-BeLikeString '*is the only job*'
     }
 
     It 'holds for ci.yml as shipped' {
         $ci = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'
-        @(Get-PSMutantUngatedJobFault -Line @(Get-Content -LiteralPath $ci)) -join "`n" | Should-Be ''
+        @(Get-GateUngatedJobFault -Line @(Get-Content -LiteralPath $ci)) -join "`n" | Should-Be ''
     }
 }
 
@@ -1195,25 +1195,25 @@ Describe 'Get-PSMutantSwallowedFailureFault' {
     }
 }
 
-Describe 'Get-PSMutantStepConditionFault' {
+Describe 'Get-GateStepConditionFault' {
     BeforeAll {
         $script:ciLine = @(Get-Content -LiteralPath (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath '.github/workflows/ci.yml'))
         function script:ConditionFault {
             # ci.yml with one line, which must occur once, replaced by others.
             param([string]$Find, [string[]]$Replace)
             @($script:ciLine | Where-Object { $_ -eq $Find }).Count | Should-Be 1 -Because "'$Find' must be one line of ci.yml"
-            return @(Get-PSMutantStepConditionFault -Line @(foreach ($l in $script:ciLine) { if ($l -eq $Find) { $Replace } else { $l } }))
+            return @(Get-GateStepConditionFault -Line @(foreach ($l in $script:ciLine) { if ($l -eq $Find) { $Replace } else { $l } }) -Allowed $script:PSMutantStepCondition -ListName 'the list')
         }
         $script:suite = @($script:ciLine | Where-Object { $_ -like '      - name: Unit tests*' })[0]
     }
 
     It 'holds for ci.yml as shipped' {
-        @(Get-PSMutantStepConditionFault -Line $script:ciLine) -join "`n" | Should-Be ''
+        @(Get-GateStepConditionFault -Line $script:ciLine -Allowed $script:PSMutantStepCondition -ListName 'the list') -join "`n" | Should-Be ''
     }
 
     It 'lists only steps ci.yml has, each with its condition' {
         # With nothing allowed every condition is named, which also shows that they are all read.
-        $f = @(Get-PSMutantStepConditionFault -Line $script:ciLine -Allowed @{})
+        $f = @(Get-GateStepConditionFault -Line $script:ciLine -ListName 'the list' -Allowed @{})
         $f.Count | Should-Be $script:PSMutantStepCondition.Count
         foreach ($name in $script:PSMutantStepCondition.Keys) { ($f -join "`n").Contains("'$name'") | Should-BeTrue -Because $name }
     }
@@ -1383,8 +1383,8 @@ Describe 'Get-PSMutantMissingCheckFault' {
 
     It 'sees the condition of a step whose dash stands alone, and does not lend it the name before it' {
         $line = 'jobs:', '  gates:', '    steps:', '      - name: a', '      -', '        if: false'
-        @(Get-PSMutantStepConditionFault -Line $line -Allowed @{ a = 'false' }).Count | Should-Be 1
-        @(Get-PSMutantStepConditionFault -Line $line.Where({ $_ -cne '      -' }) -Allowed @{ a = 'false' }).Count | Should-Be 0
+        @(Get-GateStepConditionFault -ListName 'the list' -Line $line -Allowed @{ a = 'false' }).Count | Should-Be 1
+        @(Get-GateStepConditionFault -ListName 'the list' -Line $line.Where({ $_ -cne '      -' }) -Allowed @{ a = 'false' }).Count | Should-Be 0
     }
 
     It 'catches a check that runs and proves nothing: <Line>' -ForEach @(
@@ -1579,7 +1579,7 @@ Describe 'Get-PSMutantUncoveredMutantFault' {
     }
 }
 
-Describe 'Get-PSMutantCiRunVerdict' {
+Describe 'Get-GateCiRunVerdict' {
     BeforeAll {
         function Get-CiRun {
             param($Id, $Conclusion, $Trigger = 'push', $Sha = 'abc')
@@ -1587,7 +1587,7 @@ Describe 'Get-PSMutantCiRunVerdict' {
         }
         function Get-CiVerdict {
             param($Run, $Test = '', $Waited = 0)
-            Get-PSMutantCiRunVerdict -Commit 'abc' -Run $Run -TestConclusion $Test -WaitedMinutes $Waited -LimitMinutes 120
+            Get-GateCiRunVerdict -Commit 'abc' -Run $Run -TestConclusion ($Test ? @{ test = $Test } : @{}) -Check 'test' -WaitedMinutes $Waited -LimitMinutes 120
         }
     }
 
@@ -1602,7 +1602,7 @@ Describe 'Get-PSMutantCiRunVerdict' {
     }
 
     It 'refuses a run that ended as <_> at once, with or without a test job' -ForEach 'failure', 'cancelled', 'skipped', 'timed_out' {
-        (Get-CiVerdict @(Get-CiRun 7 $_) 'failure').Message | Should-Be "CI run 7 did not pass: the run is '$_' and its test job 'failure'."
+        (Get-CiVerdict @(Get-CiRun 7 $_) 'failure').Message | Should-Be "CI run 7 did not pass: the run is '$_', test is 'failure'."
         (Get-CiVerdict @(Get-CiRun 7 $_)).State | Should-Be 'refused'
     }
 
@@ -1689,7 +1689,7 @@ Describe 'Wait-PSMutantCiRun.ps1' {
         $fake.Runs = @($script:done)
         $fake.Jobs = @('{"jobs":[{"name":"gates","conclusion":"success"}]}')
         { & $script:wait -Commit abc -Repository o/r -PollSeconds 0 } |
-            Should-Throw -ExceptionMessage "CI run 3 did not pass: the run is 'success' and its test job ''. Not publishing abc."
+            Should-Throw -ExceptionMessage "CI run 3 did not pass: the run is 'success', test is ''. Not publishing abc."
     }
 
     It 'is given a job that lasts longer than its own limit' {

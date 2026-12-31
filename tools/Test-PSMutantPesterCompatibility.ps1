@@ -205,7 +205,7 @@ try {
         $code = $LASTEXITCODE
         $out | ForEach-Object { Write-Output "  $_" }
         # Four different accusations, and only one is about this module.
-        $fault = Get-PSMutantPesterLegFault -Version $version -ExitCode $code -Output $out
+        $fault = Get-GatePesterLegFault -Module PSMutant -Version $version -ExitCode $code -Output $out
         if ($fault) { $faults.Add($fault) }
     }
     if ($faults.Count -gt 0) {

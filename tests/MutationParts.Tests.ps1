@@ -8,17 +8,17 @@ BeforeAll {
     $script:base = Get-Content -LiteralPath (Join-Path $script:repo 'psmutant.self.config.json') -Raw | ConvertFrom-Json
 }
 
-Describe 'Get-PSMutantMutationPart' {
+Describe 'Get-GateMutationPart' {
     It 'puts every file of the self config in exactly one part' {
         # In none, its mutants never run; in two, they run twice.
-        $files = @(Get-PSMutantMutationPart -Mutate @($script:base.mutate) | ForEach-Object { $_.File })
+        $files = @(Get-GateMutationPart -Mutate @($script:base.mutate) -NamedPart $script:PSMutantMutationNamedPart | ForEach-Object { $_.File })
         (@($files | Sort-Object) -join "`n") | Should-Be (@($script:base.mutate | Sort-Object) -join "`n")
     }
 
     It 'puts a file nobody named in the last part' {
         # What a new source file is until somebody rebalances: it must be mutated without anyone
         # remembering this list.
-        $p = @(Get-PSMutantMutationPart -Mutate 'big', 'one', 'two', 'new' -NamedPart ([ordered]@{ alone = @('big'); pair = @('one', 'two') }))
+        $p = @(Get-GateMutationPart -Mutate 'big', 'one', 'two', 'new' -NamedPart ([ordered]@{ alone = @('big'); pair = @('one', 'two') }))
         ($p.Name -join ',') | Should-Be 'alone,pair,other-files'
         ($p[0].File -join ',') | Should-Be 'big'
         ($p[1].File -join ',') | Should-Be 'one,two'
@@ -27,17 +27,17 @@ Describe 'Get-PSMutantMutationPart' {
 
     It 'makes no empty part when every file is named' {
         # A mutation config refuses an empty mutate list, so the part would fail over nothing.
-        $p = @(Get-PSMutantMutationPart -Mutate 'big' -NamedPart ([ordered]@{ alone = @('big') }))
+        $p = @(Get-GateMutationPart -Mutate 'big' -NamedPart ([ordered]@{ alone = @('big') }))
         ($p.Name -join ',') | Should-Be 'alone'
     }
 
     It 'refuses a name the self config does not mutate' {
-        { Get-PSMutantMutationPart -Mutate 'big', 'new' -NamedPart ([ordered]@{ alone = @('gone') }) } |
+        { Get-GateMutationPart -Mutate 'big', 'new' -NamedPart ([ordered]@{ alone = @('gone') }) } |
             Should-Throw -ExceptionMessage "*names 'gone', which the self config does not mutate*"
     }
 
     It 'refuses a file named in two parts' {
-        { Get-PSMutantMutationPart -Mutate 'big', 'new' -NamedPart ([ordered]@{ alone = @('big'); again = @('big') }) } |
+        { Get-GateMutationPart -Mutate 'big', 'new' -NamedPart ([ordered]@{ alone = @('big'); again = @('big') }) } |
             Should-Throw -ExceptionMessage "*names 'big' twice*"
     }
 }
@@ -53,11 +53,11 @@ Describe 'The files the self config mutates' {
     }
 }
 
-Describe 'Get-PSMutantMutationPartConfig' {
+Describe 'Get-GateMutationPartConfig' {
     It 'keeps every declaration of the self config, each in the part that holds its file' {
         # A declaration carried into the wrong part is stale there; one carried nowhere is never judged.
-        $kept = foreach ($p in Get-PSMutantMutationPart -Mutate @($script:base.mutate)) {
-            $c = Get-PSMutantMutationPartConfig -BaseConfig $script:base -Part $p -ReportPath 'r.json'
+        $kept = foreach ($p in Get-GateMutationPart -Mutate @($script:base.mutate) -NamedPart $script:PSMutantMutationNamedPart) {
+            $c = Get-GateMutationPartConfig -BaseConfig $script:base -Part $p -ReportPath 'r.json'
             foreach ($k in $c['equivalents'].Keys) {
                 @($p.File | Where-Object { $k.StartsWith("${_}:") }).Count | Should-Be 1 -Because "$k belongs to a file of $($p.Name)"
                 $k
@@ -71,7 +71,7 @@ Describe 'Get-PSMutantMutationPartConfig' {
             '$schema' = './s.json'; _comment = 'x'; workers = 3; mutate = @('a', 'b'); reportPath = 'all.json'
             tests = [pscustomobject]@{ a = @('ta', 'tb'); b = @('tb') }; equivalents = [pscustomobject]@{ 'a:F:d' = 'why'; 'b:F:d' = 'why' }
         }
-        $c = Get-PSMutantMutationPartConfig -BaseConfig $b -Part ([pscustomobject]@{ File = @('a') }) -ReportPath 'part.json'
+        $c = Get-GateMutationPartConfig -BaseConfig $b -Part ([pscustomobject]@{ File = @('a') }) -ReportPath 'part.json'
         ($c.Keys -join ',') | Should-Be 'workers,mutate,reportPath,tests,equivalents'
         $c['workers'] | Should-Be 3
         ($c['mutate'] -join ',') | Should-Be 'a'
@@ -82,14 +82,20 @@ Describe 'Get-PSMutantMutationPartConfig' {
     }
 
     It 'refuses a declaration about a file no part mutates' {
-        $b = [pscustomobject]@{ mutate = @('a'); tests = [pscustomobject]@{}; equivalents = [pscustomobject]@{ 'gone:F:d' = 'why' } }
-        { Get-PSMutantMutationPartConfig -BaseConfig $b -Part ([pscustomobject]@{ File = @('a') }) -ReportPath 'r' } |
+        $b = [pscustomobject]@{ mutate = @('a'); tests = [pscustomobject]@{ a = @('ta') }; equivalents = [pscustomobject]@{ 'gone:F:d' = 'why' } }
+        { Get-GateMutationPartConfig -BaseConfig $b -Part ([pscustomobject]@{ File = @('a') }) -ReportPath 'r' } |
             Should-Throw -ExceptionMessage "*'gone:F:d' names no file in mutate*"
+    }
+
+    It 'refuses a file without a covering suite' {
+        $b = [pscustomobject]@{ mutate = @('a'); tests = [pscustomobject]@{}; equivalents = [pscustomobject]@{} }
+        { Get-GateMutationPartConfig -BaseConfig $b -Part ([pscustomobject]@{ File = @('a') }) -ReportPath 'r' } |
+            Should-Throw -ExceptionMessage "*maps no covering suite to 'a'*"
     }
 
     It 'refuses tests for a file no part mutates, as a whole run does' {
         $b = [pscustomobject]@{ mutate = @('a'); tests = [pscustomobject]@{ a = @('ta'); b = @('tb') }; equivalents = [pscustomobject]@{} }
-        { Get-PSMutantMutationPartConfig -BaseConfig $b -Part ([pscustomobject]@{ File = @('a') }) -ReportPath 'r' } |
+        { Get-GateMutationPartConfig -BaseConfig $b -Part ([pscustomobject]@{ File = @('a') }) -ReportPath 'r' } |
             Should-Throw -ExceptionMessage '*maps tests to files it does not mutate: b.*'
     }
 }
@@ -110,7 +116,7 @@ Describe 'Get-GateMutationPartFault' {
     }
 }
 
-Describe 'Get-PSMutantSelfMutationFault' {
+Describe 'Get-GateSelfMutationFault' {
     BeforeAll {
         function script:RunResult {
             param([int]$ExitCode, [string]$Reason, [int]$Total = 10, [string[]]$Stale = @())
@@ -119,19 +125,19 @@ Describe 'Get-PSMutantSelfMutationFault' {
     }
 
     It 'accepts a run that passed' {
-        Should-BeNull -Actual (Get-PSMutantSelfMutationFault -Result (RunResult 0 'None'))
+        Should-BeNull -Actual (Get-GateSelfMutationFault -Result (RunResult 0 'None'))
     }
 
     It 'names the stale declarations rather than blaming the score' {
-        Get-PSMutantSelfMutationFault -Result (RunResult 1 'StaleEquivalents' -Stale 'a:F:d') | Should-BeLikeString '*no longer describe this run: a:F:d.*'
+        Get-GateSelfMutationFault -Result (RunResult 1 'StaleEquivalents' -Stale 'a:F:d') | Should-BeLikeString '*no longer describe this run: a:F:d.*'
     }
 
     It 'fails a score that does not pass, with its reason' {
-        Get-PSMutantSelfMutationFault -Result (RunResult 1 'BelowThreshold') | Should-Be 'Mutation score 90% does not pass (BelowThreshold).'
+        Get-GateSelfMutationFault -Result (RunResult 1 'BelowThreshold') | Should-Be 'Mutation score 90% does not pass (BelowThreshold).'
     }
 
     It 'fails a run without a mutant, which PSMutant itself passes' {
-        Get-PSMutantSelfMutationFault -Result (RunResult 0 'None' -Total 0) | Should-BeLikeString 'The run evaluated no mutants*'
+        Get-GateSelfMutationFault -Result (RunResult 0 'None' -Total 0) | Should-BeLikeString 'The run evaluated no mutants*'
     }
 }
 
@@ -141,6 +147,6 @@ Describe 'the parts ci.yml runs' {
         $line = @(Get-Content -LiteralPath (Join-Path $script:repo '.github/workflows/ci.yml') | Where-Object { $_ -match '^\s+part: \[' })
         $line.Count | Should-Be 1
         $names = (($line[0] -replace '^\s+part: \[', '') -replace '\]\s*$', '') -split ',\s*'
-        ($names -join ',') | Should-Be (@(Get-PSMutantMutationPart -Mutate @($script:base.mutate)).Name -join ',')
+        ($names -join ',') | Should-Be (@(Get-GateMutationPart -Mutate @($script:base.mutate) -NamedPart $script:PSMutantMutationNamedPart).Name -join ',')
     }
 }

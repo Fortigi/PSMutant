@@ -96,7 +96,7 @@ Write-Host ("Coverage: $percent% over $(@($covered + $missed).Count) commands in
 # A file that never RAN is rejected before the percentage is believed too, and for a
 # different reason than a red suite: it contributes no failures at all, so the coverage
 # figure is simply measured over less code than the caller asked for.
-$unrun = Get-PSMutantTestRunFault -FailedCount $result.FailedCount `
+$unrun = Get-GateTestRunFault -FailedCount $result.FailedCount `
     -ContainerResult @($result.Containers | ForEach-Object { [string]$_.Result }) `
     -ContainerName @($result.Containers | ForEach-Object { Split-Path $_.Item -Leaf })
 if ($unrun) { throw "$unrun Coverage over a suite that did not fully run means nothing." }

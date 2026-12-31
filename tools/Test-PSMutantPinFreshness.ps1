@@ -58,7 +58,7 @@ foreach ($name in ($watched.Name | Sort-Object -Unique)) {
 $faults = [System.Collections.Generic.List[string]]::new()
 foreach ($w in $watched) {
     $pinned = Get-GatePinValue -Line $pins -Name $w.Key
-    $fault = Get-PSMutantStalePinFault -Name "$($w.Name) ($($w.Key))" -Pinned $pinned -Latest $latestByName[$w.Name]
+    $fault = Get-GateStalePinFault -Name "$($w.Name) ($($w.Key))" -Pinned $pinned -Latest $latestByName[$w.Name]
     if ($fault) { $faults.Add($fault) }
 }
 

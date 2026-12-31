@@ -7,7 +7,7 @@
 #   Invoke-PSMutation -ConfigFile ./psmutant.self.config.json -SourceRoot .
 [CmdletBinding()]
 param(
-    # A name from Get-PSMutantMutationPart.
+    # A name from Get-GateMutationPart.
     [Parameter(Mandatory)] [string]$Part,
     # How many parts the caller runs. Compared with how many there are, so a workflow that runs
     # fewer fails in every part instead of leaving one out unnoticed.
@@ -22,12 +22,12 @@ $repo = (Resolve-Path -LiteralPath $Root).ProviderPath
 . (Join-Path -Path $PSScriptRoot -ChildPath 'GateDecisions.ps1')
 
 $base = Get-Content -LiteralPath (Join-Path $repo 'psmutant.self.config.json') -Raw | ConvertFrom-Json
-$parts = @(Get-PSMutantMutationPart -Mutate @($base.mutate))
+$parts = @(Get-GateMutationPart -Mutate @($base.mutate) -NamedPart $script:PSMutantMutationNamedPart)
 $fault = Get-GateMutationPartFault -Requested $Part -Of $Of -Name @($parts.Name)
 if ($fault) { throw $fault }
 $mine = $parts | Where-Object { $_.Name -eq $Part }
 
-$config = Get-PSMutantMutationPartConfig -BaseConfig $base -Part $mine -ReportPath "reports/ps-mutation-self-$Part.json"
+$config = Get-GateMutationPartConfig -BaseConfig $base -Part $mine -ReportPath "reports/ps-mutation-self-$Part.json"
 $configFile = Join-Path ([System.IO.Path]::GetTempPath()) "psmutant-part-$([guid]::NewGuid().ToString('N')).json"
 try {
     $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $configFile -Encoding utf8
@@ -41,7 +41,7 @@ try {
 finally { Remove-Item -LiteralPath $configFile -Force -ErrorAction SilentlyContinue }
 
 Write-Output "Self mutation score, part ${Part}: $($result.Score)% ($($result.Killed)/$($result.Total))"
-$fault = Get-PSMutantSelfMutationFault -Result $result
+$fault = Get-GateSelfMutationFault -Result $result
 if ($fault) { throw $fault }
 $report = Get-Content -LiteralPath (Join-Path $repo "reports/ps-mutation-self-$Part.json") -Raw | ConvertFrom-Json
 $fault = Get-PSMutantUncoveredMutantFault -Uncovered @($report.uncoveredMutants) -Unreachable $unreachable
