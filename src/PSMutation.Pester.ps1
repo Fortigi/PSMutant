@@ -681,14 +681,15 @@ function Open-PSMutationWorkerRunspace {
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Runspace, [Parameter(Mandatory)] $Worker)
-    # A process started ahead is left alone until it has loaded Pester. Two runspaces at work in a new process
+    # A process started ahead is left alone until it is done with loading Pester. Two runspaces at work in a new process
     # is the most likely cause of an error that tests on Windows gave: "An error occurred while creating the
     # pipeline". Waited for here and not in the worker, because a command that waits there is itself one
     # that is made during that work.
     if ($Worker.Ready -and -not (Wait-PSMutationWorkerStart -Process $Worker.Process -Value $Worker.Ready -Until { param($path) [System.IO.File]::Exists($path) })) {
         throw 'The process that was started ahead did not get ready.'
     }
-    $Runspace.OpenAsync()
+    # On a thread of its own, because the call itself waits for the pipe, and that is gone when the process has ended.
+    $null = Start-PSMutationThread -Target $Runspace -Method ([runspace].GetMethod('OpenAsync'))
     $null = Wait-PSMutationWorkerStart -Process $Worker.Process -Value $Runspace -Until { param($rs) "$($rs.RunspaceStateInfo.State)" -notin 'BeforeOpen', 'Opening' }
     $state = $Runspace.RunspaceStateInfo
     if ("$($state.State)" -ne 'Opened') { throw "The worker's runspace did not open, its state is $($state.State). $($state.Reason.Message)" }
@@ -781,16 +782,16 @@ function Start-PSMutationStreamCopy {
 }
 
 function Start-PSMutationThread {
-    # Call a method with one argument on a thread of its own. Returns the task.
+    # Call a method on a thread of its own. Returns the task.
     #
     # The call is compiled from an expression, because a script block cannot run on a thread without a runspace.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Calls a method of an object this module owns; there is no user state to confirm.')]
     [OutputType([System.Threading.Tasks.Task])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] $Target, [Parameter(Mandatory)] [System.Reflection.MethodInfo]$Method, [Parameter(Mandatory)] $Argument)
+    param([Parameter(Mandatory)] $Target, [Parameter(Mandatory)] [System.Reflection.MethodInfo]$Method, [object[]]$Argument = @())
     $call = [System.Linq.Expressions.Expression]::Call([System.Linq.Expressions.Expression]::Constant($Target), $Method,
-        [System.Linq.Expressions.Expression[]]@([System.Linq.Expressions.Expression]::Constant($Argument)))
+        [System.Linq.Expressions.Expression[]]@(foreach ($a in $Argument) { [System.Linq.Expressions.Expression]::Constant($a) }))
     return [System.Threading.Tasks.Task]::Factory.StartNew(
         [System.Linq.Expressions.Expression]::Lambda([System.Action], $call).Compile(),
         [System.Threading.CancellationToken]::None, [System.Threading.Tasks.TaskCreationOptions]::LongRunning,

@@ -312,8 +312,10 @@ Describe 'the suite in two processes' {
         # Exit code 0, and the tests after it never ran.
         $dir = Join-Path $TestDrive 'suite'
         $null = New-Item -ItemType Directory -Path (Join-Path $dir 'deeper')
-        # In a subfolder, where it counts too.
-        Set-Content -LiteralPath (Join-Path $dir 'deeper/B.Tests.ps1') -Value "Describe 'b' { It 'fails' { 1 | Should-Be 2 } }"
+        # In a subfolder and hidden, where it counts too.
+        $hidden = Join-Path $dir 'deeper/.B.Tests.ps1'
+        Set-Content -LiteralPath $hidden -Value "Describe 'b' { It 'fails' { 1 | Should-Be 2 } }"
+        if ($IsWindows) { [System.IO.File]::SetAttributes($hidden, [System.IO.FileAttributes]::Hidden) }
         Set-Content -LiteralPath (Join-Path $dir 'A.Tests.ps1') -Value "Describe 'a' { It 'passes' { 1 | Should-Be 1 } }"
         foreach ($file in $script:PSMutantFirstTestPart) {
             Set-Content -LiteralPath (Join-Path $dir $file) -Value "Describe 'e' { It 'ends' { [Environment]::Exit(0) } }"

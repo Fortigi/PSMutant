@@ -142,7 +142,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 - A run in a process of its own starts that worker's next process ahead (`Start-PSMutationNextProcess`), and so
   does the baseline once its last test file has started. It only loads Pester, and it is handed out once.
   The parent opens its runspace only once that process says it is ready, and never waits for one that has ended.
-  Never wait for a worker without watching its process (so no `Open()`, no `Invoke()`): the answer may never come.
+  Never wait for a worker without watching its process: the answer may never come. So call no `Open()`,
+  `OpenAsync()` or `Invoke()` on the run's own thread.
 - The child body is a script block with parameters, never a string or lines added to it.
 - A mutant that runs out of time counts as killed, so a limit that is too short makes the score too good.
   One timeout never decides: the mutant runs again under the same limit, with nothing beside it.
