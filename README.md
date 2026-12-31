@@ -932,9 +932,9 @@ life of a process, which class a script means by `[MyClass]`. In a process that 
 class, the tests, or a script they call, can go on using that one. A new process has seen nothing, so
 each of these mutants is tested as you would test it by hand.
 
-That takes longer: about two seconds for each mutant in a small project, for starting PowerShell and loading
-Pester. Each new process also compiles every file the tests load: with a hundred files it was 3.5 seconds
-on Windows. It applies only to mutants in files that define a class or enum. If such a run takes too long, put the
+That takes longer: one to two seconds for each mutant in a small project, for starting PowerShell and loading
+Pester. The next process starts while a mutant runs, which saves most with one worker. Each new process also
+compiles every file the tests load: with a hundred files it was 3.5 seconds on Windows. It applies only to mutants in files that define a class or enum. If such a run takes too long, put the
 classes in files without other code, and use `workers`, `-ChangedFile` or `-Incremental`.
 
 ## Development
@@ -951,7 +951,7 @@ Import-Module Pester -RequiredVersion 6.3.0 -Force                 # PESTER_VERS
 ./tools/Test-PSMutantCiParity.ps1                                  # workflow rules shared with PSComplexity
 ./tools/Test-PSMutantRelease.ps1                                   # manifest, CHANGELOG and release notes agree
 ./tools/Invoke-PSMutantAnalyzer.ps1                                # lint: PSSA_PATHS, every severity
-Invoke-Pester ./tests                                              # unit tests
+./tools/Invoke-PSMutantUnitTest.ps1                                # unit tests, in two processes side by side
 ./tools/Test-PSMutantOrderIndependence.ps1                         # the suite reversed, plus an environment check
 ./tools/Test-PSMutantBlockIsolation.ps1                            # every Describe and Context run alone
 ./tools/Measure-PSMutantCoverage.ps1                               # coverage gate (100%)

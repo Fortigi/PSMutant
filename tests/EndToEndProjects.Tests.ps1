@@ -515,7 +515,8 @@ function Get-Msg {
 BeforeAll { . (Join-Path $PSScriptRoot 'Msg.ps1') }
 Describe 'Get-Msg' { It 'joins' { Get-Msg | Should -Be 'abc' } }
 '@
-        $b = Invoke-PSMutationBaseline -TestPath $tests -MutateFiles $script:covSrc -SandboxRoot $script:covDir -Coverage
+        try { $b = Invoke-PSMutationBaseline -TestPath $tests -MutateFiles $script:covSrc -SandboxRoot $script:covDir -Coverage }
+        finally { Close-PSMutationWarmRunspacePool }
         $script:lines = $b.CoveredLines[[System.IO.Path]::GetFullPath($script:covSrc)]
     }
 
@@ -651,6 +652,7 @@ param($Pester, $Src, $Fill, $Probe, $Code, $Dir, [string[]]$Copy = @())
 Import-Module $Pester -Force
 foreach ($f in 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Schedule.ps1', 'PSMutation.Runner.ps1', 'PSMutation.Preparation.ps1', 'PSMutation.Pester.ps1', 'PSMutation.Sandbox.ps1') { . (Join-Path $Src $f) }
 $b = Invoke-PSMutationBaseline -TestPath $Fill, $Probe -MutateFiles $Code -SandboxRoot $Dir -WorkerRoot $Copy -Coverage
+Close-PSMutationWarmRunspacePool
 @{ Passed = $b.Passed; Processes = $b.Processes; Lines = @($b.CoveredLines[[System.IO.Path]::GetFullPath($Code)]) } | ConvertTo-Json -Compress
 '@
         $pwsh = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName

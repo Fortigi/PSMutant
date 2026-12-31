@@ -473,6 +473,7 @@ Describe 'the pool of warm workers' {
         }
         Mock Close-PSMutationWarmRunspace { $script:PSMutationWarmProcess.Remove($WorkerId) }
         Mock Test-PSMutationWorkerExited { $false }
+        Mock Start-PSMutationNextProcess { }
         $id = 41
         try {
             $shared = Get-PSMutationWarmShell -WorkerId $id
@@ -485,6 +486,9 @@ Describe 'the pool of warm workers' {
             $after = Get-PSMutationWarmShell -WorkerId $id -Keep
             [object]::ReferenceEquals($after, (Get-PSMutationWarmShell -WorkerId $id)) | Should-BeTrue
             $script:made | Should-BeCollection @('41', '41', '41', '41')
+            # Each of the two, and only these, is followed by another new process, whatever comes next.
+            Should-Invoke Start-PSMutationNextProcess -Exactly 2 -ParameterFilter { $WorkerId -eq 41 }
+            Should-Invoke Start-PSMutationNextProcess -Exactly 2
         }
         finally {
             foreach ($table in $script:PSMutationWarmShell, $script:PSMutationWarmRunspace, $script:PSMutationWarmUses, $script:PSMutationWarmProcess) { $table.Remove($id) }
@@ -529,6 +533,70 @@ Describe 'the pool of warm workers' {
         $true | Should-BeTrue
     }
 
+}
+
+Describe 'the process started ahead of time for a worker' {
+    # Without a process: who gets it, and what becomes of one that nobody used.
+    BeforeEach {
+        Close-PSMutationWarmRunspacePool
+        $script:asked = [System.Collections.Generic.List[string]]::new()
+        $script:removed = [System.Collections.Generic.List[string]]::new()
+        Mock Start-PSMutationWorkerProcess {
+            $script:asked.Add("$WorkerId $Ahead")
+            [pscustomobject]@{ Name = "$WorkerId-$($script:asked.Count)"; Process = [pscustomobject]@{ HasExited = $false } }
+        }
+        Mock Remove-PSMutationWorkerProcess { $script:removed.Add($Worker.Name) }
+    }
+    AfterEach { $script:PSMutationNextProcess.Clear() }
+
+    It 'is started once, and handed out once, to its own worker' {
+        Start-PSMutationNextProcess -WorkerId 3
+        Start-PSMutationNextProcess -WorkerId 3
+        Start-PSMutationNextProcess -WorkerId 4
+        $script:asked | Should-BeCollection @('3 True', '4 True')
+        (Get-PSMutationNextProcess -WorkerId 4).Name | Should-Be '4-2'
+        (Get-PSMutationNextProcess -WorkerId 3).Name | Should-Be '3-1'
+        # A second worker in one process would share what the first left there. A process that is needed at
+        # once does not prepare itself beside its own runspace.
+        (Get-PSMutationNextProcess -WorkerId 3).Name | Should-Be '3-3'
+        $script:asked[2] | Should-Be '3 False'
+        $script:removed.Count | Should-Be 0
+    }
+
+    It 'is replaced when it ended before it was needed' {
+        # Opening a runspace on it would wait a minute for a pipe that is gone.
+        Start-PSMutationNextProcess -WorkerId 3
+        $script:PSMutationNextProcess[3].Process.HasExited = $true
+        (Get-PSMutationNextProcess -WorkerId 3).Name | Should-Be '3-2'
+        $script:removed | Should-BeCollection @('3-1')
+    }
+
+    It 'is ended with the run when no worker took it' {
+        # The baseline's workers are closed by then, so nothing else knows of these.
+        Start-PSMutationNextProcess -WorkerId 3
+        Start-PSMutationNextProcess -WorkerId 4
+        Close-PSMutationWarmRunspacePool
+        $script:removed | Sort-Object | Should-BeCollection @('3-1', '4-2')
+        $script:PSMutationNextProcess.Count | Should-Be 0
+    }
+
+    It 'ends for one worker without touching that of another, and does nothing when there is none' {
+        Start-PSMutationNextProcess -WorkerId 3
+        Start-PSMutationNextProcess -WorkerId 4
+        Close-PSMutationNextProcess -WorkerId 3
+        Close-PSMutationNextProcess -WorkerId 3
+        $script:removed | Should-BeCollection @('3-1')
+        @($script:PSMutationNextProcess.Keys) | Should-BeCollection @(4)
+    }
+
+    It 'loads Pester and runs one test, with nothing on disk or in the registry' {
+        $r = & (Get-PSMutationPrepareScript) (Get-PSMutationPesterPath)
+        $r.PassedCount | Should-Be 1
+        $r.TotalCount | Should-Be 1
+        $r.Configuration.TestDrive.Enabled.Value | Should-BeFalse
+        $r.Configuration.TestRegistry.Enabled.Value | Should-BeFalse
+        $r.Configuration.Output.Verbosity.Value | Should-Be 'None'
+    }
 }
 
 Describe 'the child script the warm runspace runs' {
@@ -1118,6 +1186,25 @@ Describe 'a worker in a process of its own (#256)' {
             Clear-PSMutationRetiredRunspace
         }
         { $shell.AddScript('1') } | Should-Throw
+    }
+
+    It 'gets the process started ahead, which has prepared itself' {
+        # A quote in the path, as in the folder of a user named O'Neil.
+        $odd = Join-Path $TestDrive "it's.psm1"
+        $seen = Join-Path $TestDrive "it's seen"
+        Set-Content -LiteralPath $odd -Value "Set-Content -LiteralPath '$($seen.Replace("'", "''"))' -Value `$PID; throw 'no Pester'"
+        $script:asked = [System.Collections.Generic.Queue[string]]::new([string[]]@($odd, (Get-PSMutationPesterPath)))
+        Mock Get-PSMutationPesterPath { $script:asked.Dequeue() }
+        Start-PSMutationNextProcess -WorkerId 28
+        $ahead = $script:PSMutationNextProcess[28].Process.Id
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while (-not (Get-Content -LiteralPath $seen -ErrorAction Ignore) -and $sw.Elapsed.TotalSeconds -lt 30) { Start-Sleep -Milliseconds 50 }
+        Get-Content -LiteralPath $seen | Should-Be "$ahead"
+        # The error stopped the preparation and not the process, and the worker runs in it like in any other.
+        $shell = Get-PSMutationWarmShell -WorkerId 28
+        $shell.Commands.Clear()
+        [void]$shell.AddScript('$PID; (Get-Module Pester).Name')
+        $shell.Invoke() | Should-BeCollection @($ahead, 'Pester')
     }
 
     It 'ends a worker stuck in a blocking call at once, and parks its runspace' {

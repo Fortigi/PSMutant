@@ -423,7 +423,10 @@ Describe 'Complete-PSMutationBaselineSweep' {
 }
 
 Describe 'the baseline coverage XML' {
-    BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
+    BeforeEach {
+        Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments }
+        Mock Start-PSMutationNextProcess { }
+    }
     It 'points Pester at the sandbox, not at shared temp' {
         # It used to be "psmut-coverage-$PID.xml" in temp, and nothing ever deleted it: the startup
         # sweep matched DIRECTORIES named psmut-sandbox-*, so it could not match this file by
@@ -461,7 +464,10 @@ Describe 'the baseline coverage XML' {
 }
 
 Describe 'Invoke-PSMutationBaseline, on a red suite' {
-    BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
+    BeforeEach {
+        Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments }
+        Mock Start-PSMutationNextProcess { }
+    }
     It 'carries the first line of each failure, without a stray carriage return' {
         # Two claims on one fixture, because the line does two things. A Pester message is an
         # expectation, then the actual, then a stack -- index 1 would report "at <ScriptBlock>"
@@ -1100,7 +1106,10 @@ Describe 'Get-PSMutationFileSecond (#253)' {
 }
 
 Describe 'Invoke-PSMutationBaseline' {
-    BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
+    BeforeEach {
+        Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments }
+        Mock Start-PSMutationNextProcess { }
+    }
     # The baseline run is what decides (a) whether mutation may proceed at all and
     # (b) which lines are covered, i.e. which mutants are even worth evaluating. It
     # was only ever exercised end-to-end, so its result-shaping was unpinned. Pester
@@ -1294,6 +1303,8 @@ Describe 'Invoke-PSMutationBaselineSet' {
         Mock Close-PSMutationWarmRunspace { }
         Mock Resume-PSMutationWorkerBreakpoint { }
         Mock Test-PSMutationWorkerExited { $false }
+        $script:ahead = [System.Collections.Generic.HashSet[string]]::new()
+        Mock Start-PSMutationNextProcess { [void]$script:ahead.Add("$($WorkerId) after $($script:started.Count)") }
     }
 
     It 'runs every test file once, one at a time in each worker, and returns the runs in the order of the test files' {
@@ -1315,6 +1326,9 @@ Describe 'Invoke-PSMutationBaselineSet' {
         $script:started[1] | Should-Be '1:t1'
         # Each was read once it had finished, and not before: the first only after the second.
         $script:states -join ',' | Should-Be '1:Complete,0:Complete,2:Complete'
+        # The process each worker needs for its mutants starts beside the last test files, and not before
+        # them: it would take time from the baseline.
+        ($script:ahead | Sort-Object) -join ',' | Should-Be '0 after 3,1 after 3'
     }
 
     It 'keeps waiting, a second at a time, for a test file still running, and resumes its worker at each look' {
@@ -1391,7 +1405,10 @@ Describe 'Invoke-PSMutationBaselineSet' {
 }
 
 Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
-    BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
+    BeforeEach {
+        Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments }
+        Mock Start-PSMutationNextProcess { }
+    }
     # PowerShell clears its cache of compiled script files at about 1024 entries, and a breakpoint
     # does not bind to a compile made after the clear. A Pester run of its own for each test file
     # sets the breakpoints again. The real cache clear is in EndToEndProjects.Tests.ps1; here Pester is
@@ -1569,6 +1586,19 @@ Describe 'Wait-PSMutationGreenJob' {
         Mock Stop-PSMutationJob { $script:order += "$Outcome $($Job.WorkerId)"; [pscustomobject]@{ Result = $Outcome } }
         Wait-PSMutationGreenJob -Job (GreenStub 4), (GreenStub 5) -TimeoutSeconds 2
         $script:order | Should-BeCollection @('Crashed 5', 'TimedOut 4')
+    }
+}
+
+Describe 'New-PSMutationGreenJob' {
+    It 'measures a suite of a class in a process without preparation, and leaves the one ahead for any other suite' {
+        # The mutants' time limit comes from this run, and a mutant can meet a process that is not ready.
+        $script:order = [System.Collections.Generic.List[string]]::new()
+        Mock Close-PSMutationNextProcess { $script:order.Add("close $WorkerId") }
+        Mock Get-PSMutationSuiteShell { $script:order.Add("shell $WorkerId $([bool]$OwnProcess)"); [pscustomobject]@{} }
+        $job = @{ Suite = @('/s/tests/a.Tests.ps1'); WorkerRoot = '/w'; SandboxRoot = '/s' }
+        $null = New-PSMutationGreenJob @job -WorkerId 1
+        $null = New-PSMutationGreenJob @job -WorkerId 2 -OwnProcess
+        $script:order | Should-BeCollection @('shell 1 False', 'close 2', 'shell 2 True')
     }
 }
 

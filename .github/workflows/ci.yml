@@ -198,24 +198,9 @@ jobs:
 
       - name: Unit tests
         shell: pwsh
+        # The whole suite, in two processes side by side. It throws unless both ran all their files.
         run: |
-          Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
-          $cfg = New-PesterConfiguration
-          $cfg.Run.Path = './tests'
-          $cfg.Run.PassThru = $true
-          $cfg.Output.Verbosity = 'Detailed'
-          # Classic `Should -Be` is an error here: the suite is fully migrated, and this
-          # keeps it that way. It does not reach the fixture files the suite writes out.
-          $cfg.Should.DisableV5 = $true
-          $r = Invoke-Pester -Configuration $cfg
-          # FailedCount alone cannot see a test file that failed to PARSE: it contributes
-          # zero tests and zero failures, so the run reads green while a whole file never
-          # executed. The decision is a tested pure function.
-          . ./tools/GateDecisions.ps1
-          $fault = Get-GateTestRunFault -FailedCount $r.FailedCount `
-              -ContainerResult @($r.Containers | ForEach-Object { [string]$_.Result }) `
-              -ContainerName @($r.Containers | ForEach-Object { Split-Path $_.Item -Leaf })
-          if ($fault) { throw $fault }
+          ./tools/Invoke-PSMutantUnitTest.ps1
 
       # The SYMPTOM half of the shared-state guard; tests/SuiteHygiene.Tests.ps1 catches the
       # cause statically in the ordinary suite. Both, for the reason the order-independence gate

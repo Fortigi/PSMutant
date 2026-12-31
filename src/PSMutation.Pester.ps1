@@ -286,6 +286,10 @@ $script:PSMutationWarmUses = @{}
 # and returns at once.
 $script:PSMutationWarmProcess = @{}
 
+# worker id -> the process that worker gets when it next needs a new one, started ahead of time. No test
+# has run in it, and no shell is open on it yet. Taken once, by New-PSMutationWorkerRunspace.
+$script:PSMutationNextProcess = @{}
+
 # Runspaces of worker processes that were ended. Each waits here until it has noticed that its process is
 # gone, and is disposed then: before that, disposing it would wait for the process forever.
 $script:PSMutationRetiredRunspace = [System.Collections.Generic.List[object]]::new()
@@ -372,18 +376,28 @@ function Close-PSMutationWorkerProcess {
     if (-not $script:PSMutationWarmProcess.ContainsKey($WorkerId)) { return }
     $worker = $script:PSMutationWarmProcess[$WorkerId]
     $script:PSMutationWarmProcess.Remove($WorkerId)
+    Remove-PSMutationWorkerProcess -Worker $worker
+}
+
+function Remove-PSMutationWorkerProcess {
+    # End a process that Start-PSMutationWorkerProcess started, and remove its files.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Ends a worker process this module started; there is no user state to confirm.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Worker)
     # Ended, not asked to end: a worker stuck in a blocking call does not answer a request.
     #
     # Handed over as the array the parameter takes. From a single process PowerShell first makes a text,
     # and on 7.0 and 7.1 that throws for a process that has ended, so a mutant that ends its worker would
     # stop the whole run.
-    Stop-Process -InputObject ([System.Diagnostics.Process[]]$worker.Process) -Force -ErrorAction Ignore
+    Stop-Process -InputObject ([System.Diagnostics.Process[]]$Worker.Process) -Force -ErrorAction Ignore
     # Closed first, because Windows does not remove a folder with an open file in it.
-    $worker.ErrorFile.Dispose()
+    $Worker.ErrorFile.Dispose()
     # As a sandbox is removed, because the tests' temp folder is in it: a link that a test left there may
     # lead to the user's own files. Not waited for: on Windows a process that is ending can still have files
     # open there, so what stays is tried again at the end of the run.
-    Remove-PSMutationSandbox -SandboxRoot $worker.Directory
+    Remove-PSMutationSandbox -SandboxRoot $Worker.Directory
 }
 
 function Resume-PSMutationWorkerBreakpoint {
@@ -437,6 +451,8 @@ function Close-PSMutationWarmRunspacePool {
     # a hashtable being enumerated cannot be modified -- iterating .Keys directly throws on the
     # second worker, which is a failure that only appears once somebody runs in parallel.
     foreach ($id in @($script:PSMutationWarmShell.Keys)) { Close-PSMutationWarmRunspace -WorkerId $id }
+    # Its worker can have no shell: the baseline's are closed before the mutants' are made.
+    foreach ($id in @($script:PSMutationNextProcess.Keys)) { Close-PSMutationNextProcess -WorkerId $id }
     Clear-PSMutationRetiredRunspace
 }
 
@@ -506,6 +522,8 @@ function Get-PSMutationWarmShell {
     $script:PSMutationWarmShell[$WorkerId] = $shell
     # Zero is never used again, whatever -Keep asks.
     $script:PSMutationWarmUses[$WorkerId] = $OwnProcess ? 0 : 1
+    # What this worker does next needs another new process, whatever it is.
+    if ($OwnProcess) { Start-PSMutationNextProcess -WorkerId $WorkerId }
     return $shell
 }
 
@@ -624,7 +642,7 @@ function New-PSMutationWorkerRunspace {
     # anybody waits for, so a child inherits an empty input and outputs that go nowhere, as a child
     # of a service does. Public PowerShell API only: -CustomPipeName and NamedPipeConnectionInfo are
     # what Enter-PSHostProcess uses, on every supported version from 7.0.
-    $worker = Start-PSMutationWorkerProcess -WorkerId $WorkerId
+    $worker = Get-PSMutationNextProcess -WorkerId $WorkerId
     $script:PSMutationWarmProcess[$WorkerId] = $worker
     $info = [System.Management.Automation.Runspaces.NamedPipeConnectionInfo]::new($worker.PipeName)
     # The pipe exists once the process has started, which takes about a second; Open waits for it
@@ -731,7 +749,12 @@ function Start-PSMutationWorkerProcess {
         Justification = 'Starts a worker process this module owns and ends; there is no user state to confirm.')]
     [OutputType([pscustomobject])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [int]$WorkerId)
+    param(
+        [Parameter(Mandatory)] [int]$WorkerId,
+        # Nobody waits for it yet, so it prepares itself. One that is needed at once would do that work
+        # beside the same work in its runspace.
+        [switch]$Ahead
+    )
     # The pwsh running this one, so the same PowerShell version -- and not this process's own path,
     # which is dotnet when PowerShell runs as a dotnet tool. Before the folder is made, which would stay
     # behind when there is none.
@@ -746,7 +769,8 @@ function Start-PSMutationWorkerProcess {
     # One look-up, and then the same process asked again. Windows gives an id to another process at once,
     # and a worker that looks the id up each time would wait for that one. Reading Handle keeps this
     # process's id from being given away while the worker lives.
-    $watch = "`$p = Get-Process -Id $PID -ErrorAction Ignore; `$null = `$p.Handle; while (`$p -and -not `$p.HasExited) { Start-Sleep -Seconds 1 }"
+    $prepare = $Ahead ? "& { $(Get-PSMutationPrepareScript) } '$((Get-PSMutationPesterPath).Replace("'", "''"))' | Out-Null; " : ''
+    $watch = "`$p = Get-Process -Id $PID -ErrorAction Ignore; `$null = `$p.Handle; ${prepare}while (`$p -and -not `$p.HasExited) { Start-Sleep -Seconds 1 }"
     foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', $watch) {
         $start.ArgumentList.Add($argument)
     }
@@ -770,6 +794,77 @@ function Start-PSMutationWorkerProcess {
     return [pscustomobject]@{
         Process = $proc; PipeName = (Get-PSMutationPipeAddress -Name $pipe -Temp $temp); Directory = $dir; Temp = $temp
         ErrorFile = $errorFile; ErrorCopy = $errorCopy
+    }
+}
+
+function Start-PSMutationNextProcess {
+    <#
+    .SYNOPSIS
+        Start the process one worker will need next, while the worker is still busy, unless it is there.
+    .DESCRIPTION
+        PowerShell takes a second or more to start and to compile Pester. Started ahead, that happens
+        beside the run that is going on instead of after it.
+
+        A process like any other new one: only Pester's own code has run in it, and it is used for no
+        more than a process that starts when it is needed.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Starts a worker process this module owns and ends; there is no user state to confirm.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [int]$WorkerId)
+    if ($script:PSMutationNextProcess.ContainsKey($WorkerId)) { return }
+    $script:PSMutationNextProcess[$WorkerId] = Start-PSMutationWorkerProcess -WorkerId $WorkerId -Ahead
+}
+
+function Get-PSMutationNextProcess {
+    # A new process for this worker: the one started ahead when it is there and lives, or else one that
+    # starts now. Handed out once.
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [int]$WorkerId)
+    $ahead = $script:PSMutationNextProcess[$WorkerId]
+    if ($ahead -and -not $ahead.Process.HasExited) {
+        $script:PSMutationNextProcess.Remove($WorkerId)
+        return $ahead
+    }
+    # The pipe of one that ended is gone, and opening a runspace on it would wait for the whole time that a
+    # start may take.
+    Close-PSMutationNextProcess -WorkerId $WorkerId
+    return Start-PSMutationWorkerProcess -WorkerId $WorkerId
+}
+
+function Close-PSMutationNextProcess {
+    # End the process that was started ahead for one worker, if there is one.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Ends a worker process this module started; there is no user state to confirm.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [int]$WorkerId)
+    if (-not $script:PSMutationNextProcess.ContainsKey($WorkerId)) { return }
+    Remove-PSMutationWorkerProcess -Worker $script:PSMutationNextProcess[$WorkerId]
+    $script:PSMutationNextProcess.Remove($WorkerId)
+}
+
+function Get-PSMutationPrepareScript {
+    # What a process started ahead does before it is needed: load Pester and run one test, so that the code
+    # of both is compiled. The compiled code is the process's, so the runspace opened later has it too.
+    #
+    # After an error the process lives on, and is no worse than one that did not prepare itself. The worker
+    # loads Pester again in its own runspace, and reports what is wrong with it.
+    [OutputType([scriptblock])]
+    param()
+    return {
+        param([Parameter(Mandatory)] [string]$pester)
+        Import-Module $pester -ErrorAction Stop
+        $c = New-PesterConfiguration
+        $c.Run.Container = New-PesterContainer -ScriptBlock { Describe 'a' { It 'b' { 1 | Should -Be 1 } } }
+        $c.Run.PassThru = $true
+        $c.Output.Verbosity = 'None'
+        # The drive and the registry key for a test, where this Pester has them. The process can be ended at
+        # any moment, and the key would stay behind in the user's registry.
+        foreach ($part in $c.PSObject.Properties.Match('Test*')) { $part.Value.Enabled = $false }
+        Invoke-Pester -Configuration $c
     }
 }
 

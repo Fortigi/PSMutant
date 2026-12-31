@@ -356,6 +356,11 @@ function Invoke-PSMutationBaselineSet {
     try {
         while ($schedule.Received -lt $TestPath.Count) {
             Start-PSMutationBaselineDispatch -Schedule $schedule
+            # Each worker's process for the mutants, once every test file has started: until then it would
+            # take time from the baseline.
+            if ($schedule.Next -ge $TestPath.Count) {
+                for ($w = 0; $w -lt $roots.Count; $w++) { Start-PSMutationNextProcess -WorkerId $w }
+            }
             Wait-PSMutationBaselineJob -Schedule $schedule
             Complete-PSMutationBaselineSweep -Schedule $schedule
         }
@@ -899,6 +904,10 @@ function New-PSMutationGreenJob {
         })
     # Every failing test is wanted here, not the first: this is a refusal the reader has to act
     # on, and it is paid once per run rather than once per mutant.
+    #
+    # A mutant of this suite may find the process started ahead not yet ready, or gone. So the time that its
+    # limit comes from is measured in one that had no preparation: a limit that is too short counts as a kill.
+    if ($OwnProcess) { Close-PSMutationNextProcess -WorkerId $WorkerId }
     $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $tests -SandboxRoot $WorkerRoot -RecordAllKillers -OwnProcess:$OwnProcess
     return [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $ps; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
 }
