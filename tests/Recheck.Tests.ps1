@@ -1128,6 +1128,18 @@ Describe 'Get-PSMutationMergedBaseline' {
         $doc.carriedOverUnverified | Should-Be 2
     }
 
+    It 'replaces what an earlier merge into the same report recorded' {
+        $first = Get-PSMutationMergedBaseline -Baseline (script:Doc) -Rechecked $script:killedOne -TestFileLength @{} -MergedAt '2026-12-29T10:00:00Z'
+        # As the report of a run without that check has it.
+        $first.unnamedKillsRepeated = $false
+        $second = [pscustomobject]@{ Id = 2; File = 'a.ps1'; Function = 'F'; Description = 'd2'; Status = 'Killed'; Line = 2; Operator = 'X'; KilledBy = @('t') }
+        $doc = Get-PSMutationMergedBaseline -Baseline $first -Rechecked @($script:killedOne[0], $second) -TestFileLength @{} -MergedAt '2026-12-30T10:00:00Z'
+        $doc.unnamedKillsRepeated | Should-BeTrue
+        $doc.mergedFrom | Should-Be 2
+        $doc.mergedAt | Should-Be '2026-12-30T10:00:00Z'
+        $doc.carriedOverUnverified | Should-Be 1
+    }
+
     It 'honours the equivalence declarations when re-scoring' {
         # The score is a fold over the rows and excuses declared mutants; re-scoring without them
         # would report a different number from the run that produced the baseline.
@@ -1536,7 +1548,8 @@ Describe 'Get-PSMutationResumeState' {
                 mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
             })
         $line = @((script:StateFor $path).Lines)[0]
-        $line.Text | Should-MatchString 'RESUMED from'
+        # The name of the report, without its folder.
+        $line.Text | Should-MatchString "^  RESUMED from $([regex]::Escape((Split-Path $path -Leaf))): "
         $line.Text | Should-MatchString '1 mutant\(s\) carried over'
         $line.Text | Should-MatchString '1 left to evaluate'
     }

@@ -1143,7 +1143,8 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         Mock Write-PSMutationOutput { }
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
             -ChangedFile @('src/a.ps1') | Out-Null
-        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Lines.Text -match 'SCOPED run' }
+        # The name of the report, without its folder.
+        Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Lines.Text -match 'SCOPED run.* goes to run\.changed\.json' }
     }
 
     It 'says nothing about scope on a whole-tree run' {
@@ -1255,7 +1256,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
                 'src/b.ps1:G:gone' = 'about a file this run leaves out'
             })
         $cfg | ConvertTo-Json -Depth 6 | Set-Content $script:configFile -Encoding utf8
-        $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -ChangedFile @('src/a.ps1') -Quiet
+        $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -ChangedFile @('src/a.ps1') -Quiet -ErrorAction Stop
         $r.FailureReason | Should-Be 'StaleEquivalents'
         @($r.StaleEquivalents).Count | Should-Be 1
         @($r.StaleEquivalents)[0] | Should-BeLikeString 'src/a.ps1:F:gone*'

@@ -87,7 +87,7 @@ mutants under it and therefore scores a **vacuous 100%** — a phase guard
 (`if ($SyncUsers) { ... }`) or a reference-fallback chain
 (`if ($Ref.Value) { return ... }`) contains no comparison, no literal and no negation.
 
-Eleven operators are **opt-in**, and this repo turns ten of them on for itself:
+Twelve operators are **opt-in**, and this repo turns ten of them on for itself:
 
 | Operator | Reaches |
 |---|---|
@@ -102,6 +102,7 @@ Eleven operators are **opt-in**, and this repo turns ten of them on for itself:
 | `NumberBoundary` | an integer to `N-1` and `0`, a fractional number to `N+1`, `N-1` and `0` -- `NumberLiteral` only ever tried `N+1`, and a boundary check is often caught by one of the three and not the others (#260). A negative result is bracketed, because `-0` spliced to `--1` does not parse |
 | `ArithmeticOperator` | `%` → `*`, the compound assignments, and `++`↔`--`. Not in a `for` iterator, where the flip is a guaranteed hang; `NumberLiteral` and `BinaryOperator` still reach it, as they always have, so the exclusion is this operator's own rather than the shared loop zone |
 | `PipelineStageRemoval` | `$a \| Where-Object ...` → `$a`, and `Sort-Object`, `Select-Object` (#259). Tried on PSComplexity, which scored 100% without it: 8 of 59 survived |
+| `SwitchParameter` | `$path -Force` → `$path` (#259). Taken away and not written as `-Force:$false`, because `Split-Path -Leaf:$false` still gives the last part of the path: the first version left 47 of 90 survivors in this module, and about a third were only that. Off for this repository; the reason is in `psmutant.self.config.json`. Not `-WhatIf` and `-Confirm`, and not the switches of a program, unless its name looks like Verb-Noun, as `apt-get` does: a mutant without them could delete something for real. A dry-run switch with another name, such as `-DryRun`, is taken away; the README warns for both. Tried on PSComplexity, which scored 100% without it, by removing the switch: 10 of 27 survived |
 
 They are opt-in for consumers because switching one on roughly doubles the mutant count
 and lowers the score, so a repo gating on `thresholds.break` would go red purely from
@@ -159,7 +160,7 @@ Two consequences worth knowing before you touch the operator set:
   it, and the case no test can fix was the one nothing said. Prose about a field is a claim to
   check against what the field holds.
 
-- **Only two of the kinds in #259 are built** (Taeke, 2026-12-31): removing a filter or sort step, and switching a
+- **Only two of the kinds in #259 are built** (Taeke, 2026-12-31): removing a step that filters, sorts or selects, and switching a
   switch parameter off. Both are opt-in, so no score changes. The others were left:
   - Deleting whole statements: about 1,150 more mutants in this module's `src/` alone, and `ReturnValue`,
     `ConditionForcing` and the two above already reach many of the same lines.

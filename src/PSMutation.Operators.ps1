@@ -61,6 +61,9 @@ $script:PSMutationStringOperator = @('-replace', '-creplace', '-ireplace', '-spl
 # The commands PipelineStageRemoval skips, with their aliases: each only filters or sorts what comes in, so
 # the pipeline still runs without it. A list for the reason above.
 $script:PSMutationPipelineStage = @('Where-Object', 'where', '?', 'Sort-Object', 'sort', 'Select-Object', 'select')
+# The switches SwitchParameter leaves alone. Without -WhatIf a test would really do what the code only shows,
+# such as delete files, and without -Confirm it would do so unasked.
+$script:PSMutationSafetySwitch = @('WhatIf', 'wi', 'Confirm', 'cf')
 # ArithmeticOperator (#260): the remainder BinaryOperator leaves alone, and the compound
 # assignments. %= goes to *= rather than to a partner, as % does: there is no inverse to swap with.
 $script:PSMutationRemainderMap = @{ '%' = '*' }
@@ -265,6 +268,16 @@ function Get-PSMutationEnclosingFunction {
     return $best
 }
 
+function Get-PSMutationCallName {
+    # The command a call names, without the module in front of it: `Microsoft.PowerShell.Core\Where-Object` is
+    # Where-Object. '' for a call that names none (`& $command`). The one place that reads such a name, so a
+    # command on a list is found however the call writes it. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.Language.CommandAst]$Call)
+    return ([string]$Call.GetCommandName()).Split('\')[-1]
+}
+
 function Get-PSMutationIgnoredCallRange {
     # Offset ranges of the arguments of every call to an ignored command (#263): from the end of
     # the command name to the end of the call. A mutant starting inside one is skipped.
@@ -283,8 +296,7 @@ function Get-PSMutationIgnoredCallRange {
     $calls = @(Get-PSMutationNodeByKind -Ast $ast -Type ([System.Management.Automation.Language.CommandAst]))
     # Comma operator so an empty result stays an array, as Get-PSMutationLoopRange does.
     return , @(foreach ($call in $calls) {
-            $name = [string]$call.GetCommandName()
-            if ($names.Contains($name.Substring($name.LastIndexOf('\') + 1))) {
+            if ($names.Contains((Get-PSMutationCallName -Call $call))) {
                 [pscustomobject]@{ Start = $call.CommandElements[0].Extent.EndOffset; End = $call.Extent.EndOffset }
             }
         })
@@ -642,6 +654,29 @@ function Get-PSMutationStringOperatorCandidate {
     }
 }
 
+function New-PSMutationShorterCandidate {
+    # The code from -Kept up to and including -Removed becomes only -Kept. The kept part is in the text, because a
+    # description that ends in nothing cannot be told from one that was cut off.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Pure factory: returns an object, changes no system state.')]
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        # Where both parts are in, which has their text.
+        [Parameter(Mandatory)] $Whole,
+        [Parameter(Mandatory)] $Kept,
+        [Parameter(Mandatory)] $Removed,
+        [Parameter(Mandatory)] [string]$File,
+        [Parameter(Mandatory)] [string]$Operator
+    )
+    $extent = [pscustomobject]@{
+        StartOffset = $Kept.StartOffset; EndOffset = $Removed.EndOffset
+        StartLineNumber = $Kept.StartLineNumber; EndLineNumber = $Removed.EndLineNumber
+    }
+    $text = $Whole.Text.Substring($Kept.StartOffset - $Whole.StartOffset, $Removed.EndOffset - $Kept.StartOffset)
+    New-PSMutationCandidate -Extent $extent -File $File -Original $text -Mutated $Kept.Text -Operator $Operator
+}
+
 function Get-PSMutationPipelineStageCandidate {
     # `$a | Where-Object { ... }` -> `$a`, and the same for Sort-Object and Select-Object: the step skipped.
     #
@@ -657,15 +692,46 @@ function Get-PSMutationPipelineStageCandidate {
             $from, $before = $before, $stage
             # The first step has nothing in front of it, and `$a | & $step` names no command.
             if (-not $from -or $stage -isnot [System.Management.Automation.Language.CommandAst]) { continue }
-            if ($stage.GetCommandName() -notin $script:PSMutationPipelineStage) { continue }
+            if ((Get-PSMutationCallName -Call $stage) -notin $script:PSMutationPipelineStage) { continue }
             if (Test-PSMutationInLoop -Extent $stage.Extent -Ranges $Ranges) { continue }
-            $length = $stage.Extent.EndOffset - $from.Extent.StartOffset
-            $extent = [pscustomobject]@{
-                StartOffset = $from.Extent.StartOffset; EndOffset = $stage.Extent.EndOffset
-                StartLineNumber = $from.Extent.StartLineNumber; EndLineNumber = $stage.Extent.EndLineNumber
+            New-PSMutationShorterCandidate -Whole $n.Extent -Kept $from.Extent -Removed $stage.Extent -File $File -Operator 'PipelineStageRemoval'
+        }
+    }
+}
+
+function Test-PSMutationKeptSwitch {
+    # Whether a switch stays: -WhatIf or -Confirm, also shortened as PowerShell allows, or -Parent of Split-Path,
+    # which does the same without it. Pure.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Command, [Parameter(Mandatory)] [AllowEmptyString()] [string]$Name)
+    if ($Command -eq 'Split-Path' -and $Name -eq 'Parent') { return $true }
+    return [bool]($script:PSMutationSafetySwitch | Where-Object { $_.StartsWith($Name, [System.StringComparison]::OrdinalIgnoreCase) })
+}
+
+function Get-PSMutationSwitchParameterCandidate {
+    # `$p -Force` -> `$p`: a switch taken away. Not `-Force:$false`: Split-Path reads only that -Leaf is there,
+    # and gives the last part of the path for `-Leaf:$false` too.
+    #
+    # Only where the source shows a switch: a parameter with no value behind it. In `-Recurse $path` nothing tells
+    # whether $path is its value. And only for a command named Verb-Noun: a program reads `-n` in its own
+    # way, and taking away its dry run would be as bad as taking away -WhatIf.
+    [OutputType([pscustomobject[]])]
+    [CmdletBinding()]
+    param($Ast, [string]$File, [object[]]$Ranges = @())
+    $type = [System.Management.Automation.Language.CommandParameterAst]
+    foreach ($n in @(Get-PSMutationNodeByKind -Ast $Ast -Type ([System.Management.Automation.Language.CommandAst]))) {
+        $name = Get-PSMutationCallName -Call $n
+        if ($name -notmatch '^\w+-\w+$') { continue }
+        $before, $e = $null, $null
+        # One more round than there are elements, for the last one: nothing is behind it.
+        foreach ($behind in @($n.CommandElements) + $null) {
+            if ($e -is $type -and -not $e.Argument -and (-not $behind -or $behind -is $type) -and
+                -not (Test-PSMutationKeptSwitch -Command $name -Name $e.ParameterName) -and
+                -not (Test-PSMutationInLoop -Extent $e.Extent -Ranges $Ranges)) {
+                New-PSMutationShorterCandidate -Whole $n.Extent -Kept $before.Extent -Removed $e.Extent -File $File -Operator 'SwitchParameter'
             }
-            $text = $n.Extent.Text.Substring($from.Extent.StartOffset - $n.Extent.StartOffset, $length)
-            New-PSMutationCandidate -Extent $extent -File $File -Original $text -Mutated $from.Extent.Text -Operator 'PipelineStageRemoval'
+            $before, $e = $e, $behind
         }
     }
 }
@@ -931,6 +997,7 @@ $script:PSMutationOperatorMap = @{
     'NumberBoundary' = 'Get-PSMutationNumberBoundaryCandidate'
     'ArithmeticOperator' = 'Get-PSMutationArithmeticCandidate'
     'PipelineStageRemoval' = 'Get-PSMutationPipelineStageCandidate'
+    'SwitchParameter' = 'Get-PSMutationSwitchParameterCandidate'
 }
 
 function Get-PSMutationCandidate {
@@ -945,7 +1012,7 @@ function Get-PSMutationCandidate {
         Operator classes to emit. Defaults to the four expression operators: BinaryOperator,
         BooleanLiteral, NumberLiteral, NegationRemoval.
 
-        ELEVEN more are opt-in, not one. ConditionalBoundary reaches off-by-one errors,
+        TWELVE more are opt-in, not one. ConditionalBoundary reaches off-by-one errors,
         ConditionForcing reaches a bare guard with no comparison in it, ReturnValue reaches a
         result nothing asserts on, and StringLiteral is high-volume and low-signal. The first
         three are what stop structural code scoring a vacuous 100%; each roughly doubles the
@@ -956,7 +1023,8 @@ function Get-PSMutationCandidate {
         default, they would lower the score of a repo that changed nothing but its PSMutant.
         NumberBoundary and ArithmeticOperator (#260) do the same for numbers: N-1 and 0 where
         NumberLiteral tries only N+1, fractional literals, %, ++/--, and += and its siblings.
-        PipelineStageRemoval (#259) skips a Where-Object, Sort-Object or Select-Object step.
+        PipelineStageRemoval (#259) skips a Where-Object, Sort-Object or Select-Object step,
+        and SwitchParameter turns a switch such as -Force off.
 
         An unknown name is an error, not an empty result: a misspelling in a config would
         otherwise be dropped and then written into the report as though it had run, handing back

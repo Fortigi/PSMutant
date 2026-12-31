@@ -95,6 +95,7 @@
     ]
   },
   "coveredLinesOnly": true,
+  "_operatorsComment": "SwitchParameter is off here. It was run once, on 2026-12-31: 44 of 103 mutants survived, and tests now catch 16 of those. Of the other 28 many cannot be caught where this check runs, on Linux: -Force for a hidden attribute or a read-only file, or for a process of somebody else. An equivalent would be a false claim there, because on Windows a test can catch it. Others only save work, such as -Unique on a list that is made into a set, or -Raw in front of ConvertFrom-Json, which joins the lines itself.",
   "operators": [
     "BinaryOperator",
     "BooleanLiteral",

@@ -253,6 +253,14 @@ Describe 'the scheduler retires in candidate order' {
         $sched.Retired | Should-Be 3
     }
 
+    It 'names the file of a finished mutant without its folder' {
+        Mock Write-PSMutationOutput { $script:shown = $Lines.Text }
+        $row = [pscustomobject]@{ Id = 1; File = 'src/deep/a.ps1'; Line = 4; Description = '1 -> 2'; Status = 'Survived' }
+        $sched = [pscustomobject]@{ InFlight = [object[]]::new(1); Parked = @{ 0 = [pscustomobject]@{ Row = $row } }; Next = 1; Retired = 0 }
+        Complete-PSMutationRetirement -Schedule $sched -Context (StubContext -Sink ([System.Collections.Generic.List[object]]::new()))
+        $script:shown | Should-MatchString ' a\.ps1:4 '
+    }
+
     It 'holds a finished mutant back while an earlier one is still running' {
         # Which is what makes the partial report an interrupted run writes a genuine PREFIX of
         # the full one, rather than whichever mutants happened to land first.

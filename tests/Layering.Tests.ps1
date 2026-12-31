@@ -115,6 +115,8 @@ BeforeAll {
         # means what a mutant's Passed would mean. The runner never calls back: a check started from
         # inside the loop would read as an interrupted run instead of a refused one.
         'PSMutation.Preparation.ps1 -> PSMutation.Runner.ps1'
+        # Which command a call names, for the Add-Type calls no mutant may be in.
+        'PSMutation.Preparation.ps1 -> PSMutation.Operators.ps1'
         # How many copies of the sandbox a set of test files is worth.
         'PSMutation.Preparation.ps1 -> PSMutation.Config.ps1'
         'PSMutation.Preparation.ps1 -> PSMutation.Coverage.ps1'

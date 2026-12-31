@@ -1175,10 +1175,10 @@ Describe 'Get-PSMutationReloadFault (#249)' {
         $f | Should-NotBeLikeString '*(outside)*'
     }
 
-    It 'finds an Add-Type call inside a function body, where it usually lives' {
+    It 'finds an Add-Type call inside a function body, where it usually lives, also with its module' {
         # Nested script blocks are searched: a function body is one, and a search of the top level
         # alone would miss every Add-Type that is not at the top of the file.
-        $src = "function Initialize-T {`n    Add-Type -TypeDefinition 'public class T249n { }'`n}"
+        $src = "function Initialize-T {`n    Microsoft.PowerShell.Utility\Add-Type -TypeDefinition 'public class T249n { }'`n}"
         $m = Put 'src/nested.ps1' $src
         $at = $src.IndexOf("'public")
         $c = [pscustomobject]@{ File = $m; Line = 2; StartOffset = $at; EndOffset = $at + 5; Description = 'nested' }
