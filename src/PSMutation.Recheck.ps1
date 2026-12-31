@@ -360,6 +360,17 @@ function Update-PSMutationMergedRunRecord {
     }
 }
 
+function Get-PSMutationNumberingFault {
+    # Why the numbers of the mutants in this report do not mean what they mean now, or nothing. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Report)
+    # Read as text and then as a version: a report without one, or from before it was recorded, has none.
+    $version = "$($Report.producedBy.version)" -as [version]
+    if ($version -ge $script:PSMutationNumberedSince) { return }
+    return "the report was made by PSMutant $($version ?? 'of an unknown version'), which numbers mutants in another way than versions from $($script:PSMutationNumberedSince) on"
+}
+
 function Test-PSMutationRecheckCompatible {
     # Pure. Compare a prior report against the current source hashes + operator set
     # and return the reasons a recheck would be unsound (empty = compatible).
@@ -388,11 +399,7 @@ function Test-PSMutationRecheckCompatible {
         return , $reasons.ToArray()
     }
 
-    # Read as text and then as a version: a report without one, or from before it was recorded, has none.
-    $version = "$($Report.producedBy.version)" -as [version]
-    if ($version -lt $script:PSMutationNumberedSince) {
-        $reasons.Add("the report was made by PSMutant $($version ?? 'of an unknown version'), which numbers mutants in another way than versions from $($script:PSMutationNumberedSince) on")
-    }
+    $reasons.AddRange([string[]]@(Get-PSMutationNumberingFault -Report $Report))
 
     $priorOps = @($Report.operators)
     if (($priorOps -join ',') -ne (($Operators | Sort-Object) -join ',')) {
