@@ -5,10 +5,12 @@
 **Your score can go down without a change in your code: the list of a `foreach` now gets mutants.** In
 `foreach ($x in $items | Where-Object { $_.Size -gt 10 })` the filter was never mutated, and nothing said so. A
 survivor there is a filter that no test checks. Most lists are only a variable and get none. An equivalent that
-now matches two mutants is refused; name it by its line instead.
+now matches two mutants is refused; name it by its line instead. A survivor baseline can fail for the same reason.
+Write a test for the new survivor, or accept it with `-UpdateBaseline`.
 
 **`-RecheckFrom`, `-MergeIntoBaseline` and `-ResumeFrom` refuse a report made by an older version.** The new mutants
-change the numbers by which a report names them. Run the full set once.
+change the numbers by which a report names them. To use these three again, make a new report with one run of the
+full set.
 
 **Your tests no longer run in your own PowerShell session, also with one worker.** Up to now that was so only with
 several workers. A test, or mutated code, that ends its process now ends only a worker: before, your session was
