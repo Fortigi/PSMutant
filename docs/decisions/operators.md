@@ -87,7 +87,7 @@ mutants under it and therefore scores a **vacuous 100%** — a phase guard
 (`if ($SyncUsers) { ... }`) or a reference-fallback chain
 (`if ($Ref.Value) { return ... }`) contains no comparison, no literal and no negation.
 
-Ten operators are **opt-in**, and this repo turns nine of them on for itself:
+Eleven operators are **opt-in**, and this repo turns ten of them on for itself:
 
 | Operator | Reaches |
 |---|---|
@@ -101,6 +101,7 @@ Ten operators are **opt-in**, and this repo turns nine of them on for itself:
 | `StringOperatorRemoval` | `$a -replace ...`, `-split`, `-join` → `$a`. Not a `-join` that is the whole of a `$(...)` in a string: measured here, 22 of 52 `-join` mutants survived and nearly all were message punctuation |
 | `NumberBoundary` | an integer to `N-1` and `0`, a fractional number to `N+1`, `N-1` and `0` -- `NumberLiteral` only ever tried `N+1`, and a boundary check is often caught by one of the three and not the others (#260). A negative result is bracketed, because `-0` spliced to `--1` does not parse |
 | `ArithmeticOperator` | `%` → `*`, the compound assignments, and `++`↔`--`. Not in a `for` iterator, where the flip is a guaranteed hang; `NumberLiteral` and `BinaryOperator` still reach it, as they always have, so the exclusion is this operator's own rather than the shared loop zone |
+| `PipelineStageRemoval` | `$a \| Where-Object ...` → `$a`, and `Sort-Object`, `Select-Object` (#259). Tried on PSComplexity, which scored 100% without it: 8 of 59 survived |
 
 They are opt-in for consumers because switching one on roughly doubles the mutant count
 and lowers the score, so a repo gating on `thresholds.break` would go red purely from
@@ -157,3 +158,10 @@ Two consequences worth knowing before you touch the operator set:
   described as "produced no candidate at all" -- so the field that named the case did not contain
   it, and the case no test can fix was the one nothing said. Prose about a field is a claim to
   check against what the field holds.
+
+- **Only two of the kinds in #259 are built** (Taeke, 2026-12-31): removing a filter or sort step, and switching a
+  switch parameter off. Both are opt-in, so no score changes. The others were left:
+  - Deleting whole statements: about 1,150 more mutants in this module's `src/` alone, and `ReturnValue`,
+    `ConditionForcing` and the two above already reach many of the same lines.
+  - `@(...)` → `@()`: about 380 more, and expected to say little: any test that looks at the result kills one.
+  - `break` ↔ `continue`: such a mutant can loop for ever, and a timeout says nothing about the tests.
