@@ -70,6 +70,9 @@ in a form that leads nowhere; the run then stops and asks for the project's own 
 `$a | Where-Object { ... }` becomes `$a`, and the same for `Sort-Object` and `Select-Object`. A survivor is a filter
 or an order that no test looks at. On PSComplexity, which scored 100% without it, 8 of 59 survived.
 
+**New operator `SwitchParameter`, off by default.** It takes a switch away: `Get-ChildItem $a -Force` becomes
+`Get-ChildItem $a`. Never `-WhatIf` or `-Confirm`, because a test would then really do what the code only shows.
+
 ## [0.11.3] - 2026-12-31
 
 ### For consumers

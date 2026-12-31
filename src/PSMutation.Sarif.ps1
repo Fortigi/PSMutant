@@ -27,6 +27,7 @@ $script:PSMutationOperatorSummary = @{
     NumberBoundary      = 'changes an integer N to N-1 or 0, and a fractional number to N+1, N-1 or 0.'
     ArithmeticOperator  = 'changes % to *, swaps += with -= and *= with /=, and ++ with --.'
     PipelineStageRemoval = 'skips a Where-Object, Sort-Object or Select-Object step of a pipeline.'
+    SwitchParameter = 'takes a switch parameter away, such as -Force.'
 }
 
 function Get-PSMutationSarifRuleId {

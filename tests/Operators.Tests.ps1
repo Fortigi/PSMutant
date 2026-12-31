@@ -1084,6 +1084,56 @@ Describe 'PipelineStageRemoval (#259)' {
     }
 }
 
+Describe 'SwitchParameter (#259)' {
+    BeforeAll {
+        function script:Get-SwitchMutation {
+            param([string[]]$Line, [string[]]$Operators = 'SwitchParameter')
+            $path = Join-Path $TestDrive "switch-$([System.Guid]::NewGuid().ToString('N')).ps1"
+            [System.IO.File]::WriteAllText($path, ($Line -join "`n"))
+            @(Get-PSMutationCandidate -Path $path -Operators $Operators)
+        }
+    }
+
+    It 'takes away a switch in front of another parameter and one at the end, and says so' {
+        $got = Get-SwitchMutation 'Get-ChildItem $p -Force -Recurse'
+        @($got | ForEach-Object Description) | Should-BeCollection @('$p -Force -> $p', '-Force -Recurse -> -Force')
+        Set-PSMutationText -Content 'Get-ChildItem $p -Force -Recurse' -Candidate $got[0] | Should-Be 'Get-ChildItem $p -Recurse'
+    }
+
+    It 'leaves alone a parameter with a value or with something behind it that may be one' {
+        $got = Get-SwitchMutation 'Get-ChildItem -Path $p -Force:$f -Recurse x -File'
+        @($got | ForEach-Object Original) | Should-BeCollection @('x -File')
+    }
+
+    It 'never takes away <Name>, and does take away the switch beside it' -ForEach @(
+        @{ Name = '-WhatIf' }, @{ Name = '-whati' }, @{ Name = '-wi' }, @{ Name = '-Confirm' }, @{ Name = '-CF' }
+    ) {
+        # A test would really remove the files.
+        $got = Get-SwitchMutation "Remove-Item `$p $Name -Recurse"
+        @($got | ForEach-Object Original) | Should-BeCollection @("$Name -Recurse")
+    }
+
+    It 'leaves -Parent of Split-Path alone, which does the same without it, and not its other switches' {
+        $got = Get-SwitchMutation 'Split-Path $p -Parent; Split-Path $p -Leaf; Get-A $p -Parent'
+        @($got | ForEach-Object Original) | Should-BeCollection @('$p -Leaf', '$p -Parent')
+    }
+
+    It 'reads a command named Verb-Noun, also with its module, and no program, alias or name that is not written out' {
+        $got = Get-SwitchMutation 'git push -n', 'gci -Force', '& $c -Quiet', 'M\Get-A -One', 'Get-B -Two', 'x-y-z -Three'
+        @($got | ForEach-Object Original) | Should-BeCollection @('M\Get-A -One', 'Get-B -Two')
+    }
+
+    It 'leaves a loop condition alone, and not its body' {
+        $got = Get-SwitchMutation 'while (Get-A -One) { Get-B -Two }'
+        @($got | ForEach-Object Original) | Should-BeCollection @('Get-B -Two')
+    }
+
+    It 'is not in the default set' {
+        $got = Get-SwitchMutation 'Get-A -One; $true' -Operators (Get-PSMutationOperatorList -Cfg $null)
+        @($got | ForEach-Object Operator) | Should-BeCollection @('BooleanLiteral')
+    }
+}
+
 Describe 'Get-PSMutationKnownOperator' {
     It 'names every operator the dispatcher can run' {
         # The config validator quotes this list back at a user who misspelled an operator,
@@ -1093,7 +1143,7 @@ Describe 'Get-PSMutationKnownOperator' {
         Get-PSMutationKnownOperator | Should-BeCollection @(
             'BinaryOperator', 'BitwiseOperator', 'BooleanLiteral', 'CaseSensitivity', 'ComparisonOperator',
             'ConditionalBoundary', 'ConditionForcing', 'NegationRemoval', 'NumberLiteral', 'ReturnValue',
-            'StringLiteral', 'StringOperatorRemoval', 'NumberBoundary', 'ArithmeticOperator', 'PipelineStageRemoval') -IgnoreOrder
+            'StringLiteral', 'StringOperatorRemoval', 'NumberBoundary', 'ArithmeticOperator', 'PipelineStageRemoval', 'SwitchParameter') -IgnoreOrder
     }
 
     It 'lists them sorted, so the error message reads predictably' {
