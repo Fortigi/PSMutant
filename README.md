@@ -792,7 +792,8 @@ skip gives a wrong survivor, which makes the score too low and never too high.
 **With `PipelineStageRemoval` and `SwitchParameter` the code really runs without that step or switch.** In
 `Get-ChildItem $dir -File | Where-Object { $_.Name -like '*.old' } | Remove-Item`, a mutant deletes every file in
 `$dir`, not only the old ones. Let the tests of code that deletes, overwrites or stops things use a folder of their
-own, or a mock.
+own, or a mock. Only `-WhatIf` and `-Confirm` always stay: a dry-run switch with another name, such as `-DryRun`, is
+taken away, and so is a switch of a program named like `apt-get`.
 
 `ConditionForcing` and `ReturnValue` reach decisions that live in **structure** rather than in an expression.
 A phase guard like `if ($SyncUsers) { ... }`, or a fallback chain of

@@ -75,7 +75,8 @@ things use a folder of their own, or a mock.
 **New operator `SwitchParameter`, off by default.** It takes a switch away: `Get-ChildItem $a -Force` becomes
 `Get-ChildItem $a`. Never `-WhatIf` or `-Confirm`, because a test would then really do what the code only shows.
 To turn it on, add it to `operators` in the config. The advice about tests that delete or stop things holds here too:
-without `-File`, `Get-ChildItem $a -File | Remove-Item` also deletes folders.
+`Get-ChildItem $a -File | Remove-Item` then becomes `Get-ChildItem $a | Remove-Item`, which can also delete folders. A
+dry-run switch of your own, such as `-DryRun`, is taken away as well.
 
 **`Add-Type` is recognised also when it is written with its module.** PSMutant already refused a mutant inside an
 `Add-Type` call, because the process keeps the old type. It missed `Microsoft.PowerShell.Utility\Add-Type`.
