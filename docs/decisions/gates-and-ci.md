@@ -200,6 +200,11 @@ be withdrawn — and runs, in order:
   order mark do not count as a difference there. A function that has to differ
   moves out of the folder, and one that is only alike never goes in.
 
+  Some decisions look alike and stay apart on purpose. The two `ci.yml` files name their last job and
+  their steps differently, so what can swallow a failure (`Get-PSMutantSwallowedFailureFault`) and which steps
+  a job must have are checked by different rules. Which paths a gate does not read differs too, so
+  `Test-PSMutantSkipSafePath` stays here and only the plan built on it is shared.
+
 - **`src/shared/` is the same agreement for code that ships.** Both modules follow links and write
   documents in the same way, and a fault repaired in one copy only is still in the other: PSComplexity
   encoded file names in its SARIF log while this module still wrote them as they are. The names there
@@ -259,14 +264,14 @@ be withdrawn — and runs, in order:
 
   - **The branch ruleset and `publish.yml` read `test` and nothing else.** A job missing from its
     `needs` can fail while the merge and the release go through, with a valid workflow and a green
-    check. `Get-PSMutantUngatedJobFault` refuses that, and any line it cannot read as a job name.
+    check. `Get-GateUngatedJobFault` refuses that, and any line it cannot read as a job name.
   - **Three more edits would hide a failure, and `Get-PSMutantSwallowedFailureFault` refuses them:**
     `continue-on-error` on a job or step, `exclude` in a matrix, which drops Windows while the job still
     succeeds, and `test` without `if: always()`. Without the last a
     failed job skips `test`, and GitHub accepts a skipped required check as passed. Only the download
     of main's report may fail, because losing it means every mutant is evaluated.
   - **A step's condition is on a list, word for word.** A skipped step leaves its job green, so a
-    misspelled plan output would switch off self-mutation on every run. `Get-PSMutantStepConditionFault`
+    misspelled plan output would switch off self-mutation on every run. `Get-GateStepConditionFault`
     compares each with the list in `GateDecisions.ps1`.
   - **A plan that gives no answer runs everything.** The conditions say `!= 'false'`, because GitHub reads a
     missing output as empty, and `== 'true'` would then skip the gate on every run.

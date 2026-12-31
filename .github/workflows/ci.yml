@@ -212,7 +212,7 @@ jobs:
           # zero tests and zero failures, so the run reads green while a whole file never
           # executed. The decision is a tested pure function.
           . ./tools/GateDecisions.ps1
-          $fault = Get-PSMutantTestRunFault -FailedCount $r.FailedCount `
+          $fault = Get-GateTestRunFault -FailedCount $r.FailedCount `
               -ContainerResult @($r.Containers | ForEach-Object { [string]$_.Result }) `
               -ContainerName @($r.Containers | ForEach-Object { Split-Path $_.Item -Leaf })
           if ($fault) { throw $fault }
@@ -339,7 +339,7 @@ jobs:
       # Every part reports, so one run names the survivors of all of them.
       fail-fast: false
       matrix:
-        # The names from Get-PSMutantMutationPart. tests/MutationParts.Tests.ps1 fails when the two
+        # The names from Get-GateMutationPart. tests/MutationParts.Tests.ps1 fails when the two
         # lists differ, and each part refuses to run when their lengths do.
         part: [runner-report, preparation, pester, config-operators, other-files]
     runs-on: ubuntu-latest

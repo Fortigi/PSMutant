@@ -1,7 +1,7 @@
 # Waits until CI has passed for one commit, and throws when it did not. publish.yml runs this before
 # anything leaves the machine: a gallery version cannot be withdrawn.
 #
-# The decision is Get-PSMutantCiRunVerdict in GateDecisions.ps1, with tests. This script asks GitHub and
+# The decision is Get-GateCiRunVerdict in shared/CiJobs.ps1, with tests. This script asks GitHub and
 # waits. It only reads, so it is safe to run by hand for any commit.
 [CmdletBinding()]
 param(
@@ -17,24 +17,12 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path -Path $PSScriptRoot -ChildPath 'GateDecisions.ps1')
 
-function Read-CiState {
-    # The commit's runs, $null when GitHub did not answer, and how the newest run's `test` job ended.
-    param([string]$ActionsPath, [string]$Commit)
-    $answer = Read-GateGitHubAnswer -Path "$ActionsPath/workflows/ci.yml/runs?head_sha=$Commit&per_page=100"
-    if (-not $answer) { return @{ Run = $null; Test = '' } }
-    $run = @($answer.workflow_runs)
-    $newest = Get-GateNewestCiRun -Run $run -Commit $Commit
-    if ($newest.status -ne 'completed') { return @{ Run = $run; Test = '' } }
-    # The latest attempt only, so a re-run that passed is not judged by the attempt before it.
-    $answer = Read-GateGitHubAnswer -Path "$ActionsPath/runs/$($newest.id)/jobs?filter=latest&per_page=100"
-    if (-not $answer) { return @{ Run = $null; Test = '' } }
-    return @{ Run = $run; Test = [string]($answer.jobs | Where-Object name -EQ 'test').conclusion }
-}
-
+# The checks a merge needs.
+$check = 'test'
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 while ($true) {
-    $ci = Read-CiState -ActionsPath "repos/$Repository/actions" -Commit $Commit
-    $verdict = Get-PSMutantCiRunVerdict -Commit $Commit -Run $ci.Run -TestConclusion $ci.Test -WaitedMinutes $clock.Elapsed.TotalMinutes -LimitMinutes $LimitMinutes
+    $ci = Read-GateCiState -ActionsPath "repos/$Repository/actions" -Commit $Commit
+    $verdict = Get-GateCiRunVerdict -Commit $Commit -Run $ci.Run -TestConclusion $ci.Job -Check $check -WaitedMinutes $clock.Elapsed.TotalMinutes -LimitMinutes $LimitMinutes
     if ($verdict.State -eq 'refused') { throw "$($verdict.Message) Not publishing $Commit." }
     Write-Output "${Commit}: $($verdict.Message)"
     if ($verdict.State -eq 'passed') { return }

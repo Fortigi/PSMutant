@@ -20,8 +20,8 @@ if ($NeedsJson) {
 foreach ($job in $result.Keys | Sort-Object) { Write-Output "${job}: $($result[$job])" }
 
 $line = @(Get-Content -LiteralPath $WorkflowFile)
-$faults = @(Get-GateJobResultFault -Result $result) + @(Get-PSMutantUngatedJobFault -Line $line) +
-@(Get-PSMutantSwallowedFailureFault -Line $line) + @(Get-PSMutantStepConditionFault -Line $line) +
+$faults = @(Get-GateJobResultFault -Result $result) + @(Get-GateUngatedJobFault -Line $line) +
+@(Get-PSMutantSwallowedFailureFault -Line $line) + @(Get-GateStepConditionFault -Line $line -Allowed $script:PSMutantStepCondition -ListName '$script:PSMutantStepCondition in tools/GateDecisions.ps1') +
 @(Get-PSMutantMissingCheckFault -Line $line) + @(Get-PSMutantStepCommandFault -Line $line)
 if ($faults) { throw ($faults -join [Environment]::NewLine) }
 Write-Output 'Every job succeeded.'

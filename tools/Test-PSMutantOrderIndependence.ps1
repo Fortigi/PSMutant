@@ -89,7 +89,7 @@ if ($result.Containers.Count -ne $files.Count) {
         'A reversed run over a subset proves nothing about the whole.')
 }
 
-$fault = Get-PSMutantTestRunFault -FailedCount $result.FailedCount `
+$fault = Get-GateTestRunFault -FailedCount $result.FailedCount `
     -ContainerResult @($result.Containers | ForEach-Object { [string]$_.Result }) `
     -ContainerName @($result.Containers | ForEach-Object { Split-Path $_.Item -Leaf })
 if ($fault) {

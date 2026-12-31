@@ -56,7 +56,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $notes = Get-PSMutantReleaseSection -Changelog $changelog -Version $version
     Write-Host "CHANGELOG.md and ModuleVersion agree on $version."
 
-    if (-not (Test-PSMutantUnreleasedEmpty -Changelog $changelog)) {
+    if (-not (Test-GateUnreleasedEmpty -Changelog $changelog)) {
         Write-Host "::warning::CHANGELOG.md still has entries under Unreleased while releasing $version. If those changes ship in this version, they belong under the $version heading."
     }
 
@@ -65,7 +65,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     # published 0.3.0's maintainer prose, complete with issue links a consumer cannot open,
     # onto a page that can never be corrected. Refusing costs one paragraph before a release;
     # the fallback costs a permanent page.
-    $consumer = Get-PSMutantConsumerNotes -Section $notes
+    $consumer = Get-GateConsumerNotes -Section $notes
     if ($null -eq $consumer -or $consumer.Length -eq 0) {
         throw ("CHANGELOG.md has no '### For consumers' block under $version. The gallery page " +
             "is permanent and gets this text, so it cannot be the maintainer entry: that carries " +
@@ -79,7 +79,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     # ProjectUri so the repository is named in one place.
     $projectUri = [string](Import-PowerShellDataFile $ManifestPath).PrivateData.PSData.ProjectUri
     $releaseUrl = if ($projectUri) { "$($projectUri.TrimEnd('/'))/releases/tag/v$version" } else { '' }
-    $gallery = Get-PSMutantGalleryNotes -Notes $consumer -Version $version -ReleaseUrl $releaseUrl
+    $gallery = Get-GateGalleryNotes -Module PSMutant -Notes $consumer -Version $version -ReleaseUrl $releaseUrl
 
     # Bounded HERE, at the point the notes are produced, so the publish workflow cannot be
     # handed something the gallery will reject. A list of headlines is far inside the limit,
@@ -95,7 +95,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $actual = [string](Import-PowerShellDataFile $ManifestPath).PrivateData.PSData.ReleaseNotes
     if ($Apply) {
         $text = Get-Content -LiteralPath $ManifestPath -Raw
-        Get-PSMutantRewrittenManifest -ManifestText $text -Notes $bounded |
+        Get-GateRewrittenManifest -ManifestText $text -Notes $bounded |
             Set-Content -LiteralPath $ManifestPath -NoNewline -Encoding utf8
         $check = [string](Import-PowerShellDataFile $ManifestPath).PrivateData.PSData.ReleaseNotes
         if ($check -ne $bounded) { throw 'ReleaseNotes did not survive the manifest update.' }
@@ -117,7 +117,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         $published = @(Find-Module PSMutant -RequiredVersion $version -ErrorAction SilentlyContinue).Count -gt 0
         $stale = Get-GateStaleVersionFault -ModuleVersion $version -IsPublished $published `
-            -HasUnreleasedContent (-not (Test-PSMutantUnreleasedEmpty -Changelog $changelog))
+            -HasUnreleasedContent (-not (Test-GateUnreleasedEmpty -Changelog $changelog))
         if ($stale) { throw $stale }
     }
 

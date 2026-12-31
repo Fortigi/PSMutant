@@ -147,3 +147,46 @@ function Get-GateExemptHostFault {
     }
     return $faults.ToArray()
 }
+
+function Get-GatePin {
+    # One pinned value, preferring what the environment already holds. Throws when it is in neither.
+    #
+    # The workflows load pins.env into $env: after checkout. A run by hand has no such step, and reading
+    # the file is what keeps it from using another version, or another list, than the gate does.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Name,
+        # The pins.env to read.
+        [Parameter(Mandatory)] [string]$Path
+    )
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if (-not $value) { $value = Get-GatePinValue -Line (Get-Content -LiteralPath $Path) -Name $Name }
+    if (-not $value) { throw "$Name is set neither in the environment nor in $Path." }
+    return $value
+}
+
+function Get-GateStalePinFault {
+    <#
+    .SYNOPSIS
+        The fault, if any, when a pinned module has a newer release available.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Name,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string]$Pinned,
+        [Parameter(Mandatory)] [AllowEmptyString()] [AllowNull()] [string]$Latest
+    )
+    # A stale pin never breaks the build. It only stops protecting it, so something has to look.
+    if ([string]::IsNullOrWhiteSpace($Pinned)) { return "$Name has no pinned version in .github/pins.env." }
+    # "Could not look" is not "nothing newer". Reported as its own fault, because a checker
+    # that reads an unreachable gallery as good news has stopped being able to fail at all.
+    if ([string]::IsNullOrWhiteSpace($Latest)) {
+        return "$Name is pinned at $Pinned and the gallery did not answer, so freshness is unknown."
+    }
+    # Compared as versions, not strings: 6.1.0 sorts after 10.0.0 as text, so a pin AHEAD of
+    # the gallery -- which a prerelease or a yanked version leaves behind -- would read stale.
+    if ([version]$Latest -le [version]$Pinned) { return $null }
+    return "$Name is pinned at $Pinned; $Latest is available."
+}
