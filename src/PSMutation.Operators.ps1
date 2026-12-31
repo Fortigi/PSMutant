@@ -195,13 +195,16 @@ function New-PSMutationCandidate {
 
 function Get-PSMutationLoopRange {
     # Offset ranges of every loop CONDITION (while/do/for) -- the no-mutate zones.
+    #
+    # Not the list of a foreach, which PowerShell's syntax tree calls a condition too: it is read once and
+    # then ends, so a mutant in it cannot loop for ever.
     [OutputType([object[]])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Ast)
     $loops = @(Get-PSMutationNodeByKind -Ast $Ast -Type ([System.Management.Automation.Language.LoopStatementAst]))
     # Comma operator so an empty result stays an [array] through the return (a bare
     # `@()` would unroll to $null and break the mandatory -Ranges binding downstream).
-    return , @($loops | Where-Object { $_.Condition } | ForEach-Object {
+    return , @($loops | Where-Object { $_.Condition -and $_ -isnot [System.Management.Automation.Language.ForEachStatementAst] } | ForEach-Object {
         [pscustomobject]@{ Start = $_.Condition.Extent.StartOffset; End = $_.Condition.Extent.EndOffset }
     })
 }

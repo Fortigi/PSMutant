@@ -214,7 +214,8 @@ More: [output](docs/decisions/output.md).
   does not walk the tree again.
 - **Never add an operator to the default set without a major version.** Changing operators renumbers
   mutants, so older reports cannot be rechecked.
-- Nothing mutates a loop condition. Force a `switch` clause to `{ $true }`, never to `$true`.
+- Nothing mutates the condition of a `while`, `for` or `do`; the list of a `foreach` is mutated. A change in which
+  code gets mutants moves `$script:PSMutationNumberedSince`. Force a `switch` clause to `{ $true }`, never to `$true`.
 - Judge an operator's reach on a consumer's code, not on this repository.
 - A file with no candidates and a file emptied by coverage are different; report both.
 

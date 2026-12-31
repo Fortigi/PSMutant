@@ -1002,6 +1002,19 @@ function Test-LoopGuard {
     }
 }
 
+Describe 'the list of a foreach (#459)' {
+    It 'is mutated, because it is read once and cannot loop for ever, and the condition of a while around it is not' {
+        $path = Join-Path $TestDrive 'foreach-list.ps1'
+        Set-Content -LiteralPath $path -Encoding utf8 -Value @'
+foreach ($x in $items | Where-Object { $_.Size -gt 10 }) { $x + 1 }
+while ($(foreach ($y in 1..3) { $y }) -lt 5) { break }
+for ($i = 0; $i -lt 7; $i++) { }
+'@
+        # `0`, the start of the for, was never part of its condition.
+        @(Get-PSMutationCandidate -Path $path | ForEach-Object Original) | Should-BeCollection @('-gt', '10', '+', '1', '0') -IgnoreOrder
+    }
+}
+
 Describe 'Get-PSMutationOperatorList' {
     It 'uses the operators the config names' {
         Get-PSMutationOperatorList -Cfg ([pscustomobject]@{ operators = @('BinaryOperator') }) |

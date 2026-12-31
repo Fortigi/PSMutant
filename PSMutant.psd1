@@ -42,6 +42,8 @@
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
             ReleaseNotes = 'PSMutant 0.12.0
 
+- Your score can go down without a change in your code: the list of a foreach now gets mutants.
+- -RecheckFrom, -MergeIntoBaseline and -ResumeFrom refuse a report made by an older version.
 - Your tests no longer run in your own PowerShell session, also with one worker.
 - Mutants in a class or enum take less time with one worker.
 - A run no longer hangs when a worker process ends while it starts.

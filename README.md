@@ -589,7 +589,8 @@ above it.
    the mutant, is then visible in the report.
 
 A **loop-condition guard** drops any candidate inside a `while`/`for`/`do` condition, so a
-flipped comparison can never spin an infinite loop.
+flipped comparison can never spin an infinite loop. The list of a `foreach` statement is mutated: it is read once
+and then ends.
 
 **Mutated code that reaches `exit`** cannot end the run. Reached inside a test, or a `BeforeAll`,
 it fails that test and the mutant is killed; reached while tests are being discovered, it is a
