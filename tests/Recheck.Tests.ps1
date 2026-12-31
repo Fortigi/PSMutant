@@ -46,6 +46,8 @@ BeforeAll {
         if ($OmitHashes) { $o.PSObject.Properties.Remove('sourceHashes') }
         return $o
     }
+    # The mutants these tests make up name no file that could be read.
+    Mock Get-PSMutationTypeFile { , [System.Collections.Generic.HashSet[string]]::new() }
 }
 
 Describe 'Test-PSMutationRecheckCompatible' {

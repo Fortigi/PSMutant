@@ -2,6 +2,24 @@
 
 ### For consumers
 
+**Your tests no longer run in your own PowerShell session, also with one worker.** Up to now that was so only with
+several workers. A test, or mutated code, that ends its process now ends only a worker: before, your session was
+gone, without a report. Your environment variables stay as they were. Each run starts at least one PowerShell process, which
+takes a second or two.
+
+**What you set up by hand in your session is not there for the tests any more.** Examples are a type made with
+`Add-Type`, a login that a module keeps in memory, and a global variable. With several workers this was already so. Set it up in the
+tests. Environment variables, the current folder and the culture are passed on.
+
+**A second run in the same session finds the mutants in a class or enum again.** PowerShell remembered the class of the
+first run, so its lines looked as if no test ran them. The second run then checked fewer mutants, or none.
+
+**With several workers, tests run under the culture of your session.** Workers had none, so a test that expects `2,5` in a
+session with Dutch settings passed the first check and was refused in a worker.
+
+**PSMutant also works on Windows when PowerShell itself is in a folder with `[ ]` in its name.** It could not start its
+workers there, and the run stopped.
+
 **`-Incremental` no longer reuses an old verdict after a change in a hidden script, a class or an enum.** Pester does
 not show which tests use these, so a change to one went unseen: a test helper with a dot in front of its name, on
 Windows a file marked as hidden, a value of an enum. Now such a file counts for every file in `mutate`, and a

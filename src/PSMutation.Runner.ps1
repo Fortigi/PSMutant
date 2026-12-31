@@ -1,10 +1,10 @@
 # The job runner: evaluates every mutant in a pool of workers, on sandbox paths only (see
 # PSMutation.Sandbox.ps1); tracked source is never touched.
 #
-# Each mutant's covering tests run in a cancellable runspace under a wall-clock timeout. The
+# Each mutant's covering tests run in a worker process under a wall-clock timeout. The
 # loop-condition guard is a speed optimisation that avoids obviously-doomed condition mutants; the
 # timeout is the real safety net -- a mutated loop *body* can still make a guarded loop never
-# terminate, and the runspace is stopped so the run never hangs.
+# terminate, and the process is ended so the run never hangs.
 #
 # A kill that names no failed test is a guess about the mutant, so it counts only when a second run,
 # in a new worker over a new copy of the sandbox, says it too: a timeout, a worker that died, or a test
@@ -14,7 +14,7 @@
 # when that is checked, and what a worker does next.
 #
 # Mutants are dispatched across a pool of WORKERS, each with its own sandbox copy and its own
-# Pester-loaded runspace. A serial run is a pool of one through the same scheduler rather than
+# pwsh process with Pester loaded. A serial run is a pool of one through the same scheduler rather than
 # a separate path, and finished mutants are retired in candidate order, so the report does not
 # depend on which worker happened to finish first.
 #
@@ -36,17 +36,16 @@ function Get-PSMutationSuiteShell {
         # The worker's own sandbox: modules loaded from it are removed before each run (#249).
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [switch]$RecordAllKillers,
-        # In the worker's own process rather than this one (#256).
-        [switch]$Process,
         # Not in a new one, because of how many runs it has had: mutants wait for a check in it.
         [switch]$Keep,
         # In a process for this run only. See Get-PSMutationWarmShell.
         [switch]$OwnProcess
     )
-    $ps = Get-PSMutationWarmShell -WorkerId $WorkerId -Process:$Process -Keep:$Keep -OwnProcess:$OwnProcess
+    $ps = Get-PSMutationWarmShell -WorkerId $WorkerId -Keep:$Keep -OwnProcess:$OwnProcess
     $ps.Commands.Clear()
     [void]$ps.AddScript((Get-PSMutationWarmPesterScript).ToString(), $true).AddParameter('tests', $Tests).
-        AddParameter('recordAllKillers', [bool]$RecordAllKillers).AddParameter('sandboxRoot', $SandboxRoot)
+        AddParameter('recordAllKillers', [bool]$RecordAllKillers).AddParameter('sandboxRoot', $SandboxRoot).
+        AddParameter('culture', [cultureinfo]::CurrentCulture.Name).AddParameter('uiCulture', [cultureinfo]::CurrentUICulture.Name)
     return $ps
 }
 
@@ -91,15 +90,13 @@ function Start-PSMutantEvaluation {
         # The sandbox this worker mutates, whose modules the child unloads before running.
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [switch]$RecordAllKillers,
-        # In the worker's own process (#256).
-        [switch]$Process,
-        # In the runspace or process of the mutants before it, however many there were.
+        # In the process of the mutants before it, however many there were.
         [switch]$Keep,
         # In a process for this run only.
         [switch]$OwnProcess
     )
     $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $CoveringTests -SandboxRoot $SandboxRoot `
-        -RecordAllKillers:$RecordAllKillers -Process:$Process -Keep:$Keep -OwnProcess:$OwnProcess
+        -RecordAllKillers:$RecordAllKillers -Keep:$Keep -OwnProcess:$OwnProcess
     Invoke-PSMutationSandboxWrite -Path $Candidate.File -Content $MutatedContent
     # The clock starts at BeginInvoke rather than when the candidate was queued, so a mutant's
     # measured seconds are what it spent running and not what it spent waiting for a worker.
@@ -114,13 +111,10 @@ function Start-PSMutantEvaluation {
 }
 
 function Stop-PSMutationJob {
-    # Cut off a mutant that outlived its budget, and discard the runspace it was using.
-    #
-    # Stop() leaves a runspace unusable, so it is discarded rather than handed to the next mutant.
-    # A timeout is rare; paying a cold start after one is the cheap half of the trade -- and it is
-    # now one WORKER'S cold start rather than the pool's.
+    # Cut off a mutant that outlived its budget, by ending the process it runs in. That stops a blocking
+    # .NET call too, and nothing waits for it. The worker's next mutant gets a new process.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
-        Justification = 'Stops an in-process pipeline; there is no system state to confirm.')]
+        Justification = 'Ends a worker process this module started; there is no user state to confirm.')]
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param(
@@ -128,9 +122,7 @@ function Stop-PSMutationJob {
         # Why it is stopped: it ran out of time, or its worker process died under it (#256).
         [ValidateSet('TimedOut', 'Crashed')] [string]$Outcome = 'TimedOut'
     )
-    # Requested, not awaited (#250): a synchronous Stop() waits for a blocking .NET call to return,
-    # and while it waited every other worker stalled with it. A worker process is ended outright.
-    Stop-PSMutationWarmRunspace -WorkerId $Job.WorkerId
+    Close-PSMutationWarmRunspace -WorkerId $Job.WorkerId
     # No killers, and an EMPTY list rather than none: the caller reads .Killers unconditionally,
     # and a missing property would make "nothing killed it" and "we never looked" the same answer
     # at the one point where they differ most.
@@ -446,9 +438,9 @@ function Wait-PSMutationWorker {
     param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] $Context)
     $jobs = @($Schedule.InFlight | Where-Object { $null -ne $_ })
     $remaining = @($jobs | ForEach-Object { $_.TimeoutSeconds - $_.Clock.Elapsed.TotalSeconds })
-    # A worker PROCESS that dies signals nothing its pipeline's handle carries (#256), so a run of
-    # them looks again at least once a second rather than waiting out the dead job's deadline.
-    if ($Context.Process) { $remaining += 1 }
+    # A worker process that dies signals nothing its pipeline's handle carries, so this looks again at
+    # least once a second rather than waiting out the dead job's deadline.
+    $remaining += 1
     $budget = Get-PSMutationWaitBudget -TimeoutSeconds $Context.TimeoutSeconds -RemainingSeconds $remaining
     [void][System.Threading.WaitHandle]::WaitAny(
         [System.Threading.WaitHandle[]]@($jobs | ForEach-Object { $_.Async.AsyncWaitHandle }), $budget)
@@ -456,7 +448,7 @@ function Wait-PSMutationWorker {
 
 function New-PSMutationDecidedJob {
     # A job whose verdict was reached without running anything: already complete, holding the
-    # verdict, and owning no runspace. The scheduler collects it like any finished job.
+    # verdict, and owning no shell. The scheduler collects it like any finished job.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Pure: returns an object, changes no state.')]
     [OutputType([pscustomobject])]
@@ -483,33 +475,19 @@ function New-PSMutationDecidedJob {
 }
 
 function Get-PSMutationTypeFile {
-    # Those of these files that define a PowerShell class or enum. Each run for a mutant in one of them
+    # The files of these candidates that define a PowerShell class or enum. Each run for a mutant in one of them
     # needs a process of its own; the other mutants of the same project do not pay for that.
     [OutputType([System.Collections.Generic.HashSet[string]], [object[]])]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path)
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Candidates)
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
     $found = [System.Collections.Generic.HashSet[string]]::new()
-    foreach ($p in $Path) {
-        if (Test-PSMutationTypeDefinition -Path $p) { [void]$found.Add($p) }
+    foreach ($c in $Candidates) {
+        # Each file is read once, however many mutants it has.
+        if ($seen.Add($c.File) -and (Test-PSMutationTypeDefinition -Path $c.File)) { [void]$found.Add($c.File) }
     }
     # The comma keeps an empty set a set.
     return , $found
-}
-
-function Restore-PSMutationEnvironment {
-    # Make this process's environment variables as they were in -Was.
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
-        Justification = 'Puts back what a cut-off test changed in this process; nothing outside it is touched.')]
-    [OutputType([void])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [System.Collections.IDictionary]$Was)
-    $now = [System.Environment]::GetEnvironmentVariables()
-    foreach ($n in @($now.Keys) + @($Was.Keys)) {
-        # Only what differs: before .NET 9, setting an empty value removes the variable.
-        if ("$($now[$n])" -cne "$($Was[$n])") {
-            [System.Environment]::SetEnvironmentVariable($n, ($Was.Contains($n) ? $Was[$n] : [NullString]::Value))
-        }
-    }
 }
 
 function Reset-PSMutationWorker {
@@ -522,13 +500,8 @@ function Reset-PSMutationWorker {
         fails when that file is there would fail for every later mutant of this worker.
 
         A NEW folder, not the old one emptied and filled again: a process that was just ended can
-        still hold a file in the old one on Windows, and so can a test in this process that did not
-        stop yet. The old folder is removed as far as it can be now, and by the run's own finally
+        still hold a file in the old one on Windows. The old folder is removed as far as it can be now, and by the run's own finally
         otherwise. The primary sandbox stays, because the report is still made from it.
-
-        A single worker runs in this process until then. A test that hangs in a call that cannot be
-        stopped is still in here, with whatever it set for the whole process, so the worker goes on in a
-        process of its own. That one inherits the environment variables, so they are put back first.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Replaces a throwaway sandbox copy and a worker this module owns; tracked source is never touched.')]
@@ -536,8 +509,6 @@ function Reset-PSMutationWorker {
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Context, [Parameter(Mandatory)] [int]$WorkerId)
     Close-PSMutationWarmRunspace -WorkerId $WorkerId
-    Restore-PSMutationEnvironment -Was $Context.Env
-    $Context.Process = $true
     $old = $Context.Roots[$WorkerId]
     $Context.Roots[$WorkerId] = Copy-PSMutationSpareSandbox -Spare $Context.Spare -From $Context.Spare.Root
     if ($old -ne $Context.SandboxRoot) { Remove-PSMutationSandbox -SandboxRoot $old }
@@ -619,7 +590,7 @@ function Start-PSMutationWorkerJob {
         Start-PSMutantEvaluation -Candidate $exec -Source $c -Index $Index `
             -MutatedContent $mutated -OriginalContent $content `
             -CoveringTests $suite.Tests -WorkerId $WorkerId -SandboxRoot $root -RecordAllKillers:$Context.RecordAllKillers `
-            -Process:$Context.Process -Keep:$Keep -OwnProcess:($Context.TypeFile.Contains($c.File))
+            -Keep:$Keep -OwnProcess:($Context.TypeFile.Contains($c.File))
     }
     $job | Add-Member -NotePropertyName TimeoutSeconds -NotePropertyValue $suite.TimeoutSeconds -Force
     return $job
@@ -643,7 +614,7 @@ function Start-PSMutationCheckJob {
     $file = $Context.Candidates[$Index].File
     $suite = Get-PSMutationWorkerSuite -Context $Context -File $file -WorkerId $WorkerId
     $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $suite.Tests -SandboxRoot $Context.Roots[$WorkerId] `
-        -RecordAllKillers -Process:$Context.Process -Keep:$Keep -OwnProcess:($Context.TypeFile.Contains($file))
+        -RecordAllKillers -Keep:$Keep -OwnProcess:($Context.TypeFile.Contains($file))
     return [pscustomobject]@{
         IsCheck = $true; WorkerId = $WorkerId; Shell = $ps; Async = $ps.BeginInvoke(); Index = $Index
         Clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -957,7 +928,7 @@ function Invoke-PSMutationLoop {
         nothing else. The report is identical either way, which tests/EndToEnd.Tests.ps1 asserts
         by running the same fixture both ways and comparing.
 
-        Each worker owns its own sandbox copy and its own Pester-loaded runspace, so nothing is
+        Each worker owns its own sandbox copy and its own process, so nothing is
         shared but the read-only candidate list. That is what the isolation rests on: two workers
         writing the same file would splice one mutant over another and score both against the
         wrong source.
@@ -975,6 +946,8 @@ function Invoke-PSMutationLoop {
         # Each mutate file's own deadline (#253), from its covering suite's time in the unmutated
         # check. A file not in it gets TimeoutSeconds.
         [hashtable]$TimeoutByFile = @{},
+        # The mutate files that define a class or enum, from Get-PSMutationTypeFile.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.HashSet[string]]$TypeFile,
         # The caller's accumulator, so an INTERRUPTED run still has its rows.
         #
         # A run is long -- long enough that losing one to Ctrl-C or a cancelled CI job is an
@@ -1019,16 +992,12 @@ function Invoke-PSMutationLoop {
         # How often each mutant was started, by its index.
         Runs = @{}
         RunClock = [System.Diagnostics.Stopwatch]::StartNew()
-        TypeFile = Get-PSMutationTypeFile -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique)
-        # More than one worker runs each in a pwsh process of its own (#256); one runs in this process,
-        # where it is as fast and starts without paying for a process, until it has to be replaced.
-        Process = $roots.Count -gt 1
-        Env = [System.Environment]::GetEnvironmentVariables()
+        TypeFile = $TypeFile
         Spare = $Spare
         # The workers whose last mutant was killed without a failed test, until they are replaced.
         Worn = [System.Collections.Generic.HashSet[int]]::new()
     }
-    $own = [bool[]]@(foreach ($c in $Candidates) { $context.TypeFile.Contains($c.File) })
+    $own = [bool[]]@(foreach ($c in $Candidates) { $TypeFile.Contains($c.File) })
     $schedule = New-PSMutationSchedule -Workers $roots.Count -OwnProcess $own -Suite @(foreach ($c in $Candidates) {
             (Get-PSMutationCoveringSuite -File $c.File -TestsByFile $TestsByFile -AllTests $AllTests) -join "`n"
         })

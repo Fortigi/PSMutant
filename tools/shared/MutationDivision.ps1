@@ -26,8 +26,8 @@ function Get-GateMutationPart {
     $named = [System.Collections.Generic.HashSet[string]]::new()
     foreach ($name in $NamedPart.Keys) {
         foreach ($f in $NamedPart[$name]) {
-            if ($f -notin $Mutate) { throw "tools/MutationParts.ps1 names '$f', which the self config does not mutate. Correct the name, or take it out." }
-            if (-not $named.Add($f)) { throw "tools/MutationParts.ps1 names '$f' twice, so its mutants would run twice. Leave it in one part." }
+            if ($f -notin $Mutate) { throw "The division of the self-mutation run names '$f', which the self config does not mutate. Correct the name, or take it out." }
+            if (-not $named.Add($f)) { throw "The division of the self-mutation run names '$f' twice, so its mutants would run twice. Leave it in one part." }
         }
         [pscustomobject]@{ Name = $name; File = [string[]]$NamedPart[$name] }
     }

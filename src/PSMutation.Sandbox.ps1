@@ -597,7 +597,9 @@ function Test-PSMutationSandboxAbandoned {
     # leaving one directory until the process exits. This is clause 4 of "Process, state and
     # concurrency" narrowing from "one run per process" toward "one run per RUN".
     $proc = Get-Process -Id $owner -ErrorAction SilentlyContinue
-    if (-not $proc) { return $true }
+    # HasExited, because 7.0 and 7.1 on Windows also return a process that has ended, for as long as
+    # anything holds a handle to it.
+    if (-not $proc -or $proc.HasExited) { return $true }
     # The id is live but may have been RECYCLED onto an unrelated process. A process
     # that started after the sandbox was last written cannot be the one that wrote it, so the
     # sandbox is abandoned despite the id being in use.

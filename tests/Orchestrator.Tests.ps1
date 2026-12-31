@@ -42,6 +42,8 @@ BeforeAll {
     # And the reload refusal (#249), which parses real files and reads each candidate's File --
     # the candidates here are placeholder strings. Its own test below overrides this.
     Mock Get-PSMutationReloadFault { $null }
+    # The mutants these tests make up name no file that could be read.
+    Mock Get-PSMutationTypeFile { , [System.Collections.Generic.HashSet[string]]::new() }
 }
 
 

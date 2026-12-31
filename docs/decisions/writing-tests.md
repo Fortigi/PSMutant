@@ -100,8 +100,8 @@ Two traps worth knowing when adding assertions:
 - **A test that WRITES process state cannot be run beside itself, and a covering suite is run
   beside itself** (#216). `$env:` is per-PROCESS, not per-runspace -- measured, a child runspace's
   write is visible in the parent -- so a suite that sets a variable to exercise a branch races
-  with the other mutants of the same file, which are running that same suite in other runspaces of
-  the same process.
+  with the other mutants of the same file, when those run that same suite in other runspaces of
+  the same process, as they did then.
 
   The symptom is a VERDICT, not an error. A flipped value fails an assertion that should have
   passed, which is scored as a KILLED mutant: one the suite did not actually catch, with the score
@@ -137,11 +137,10 @@ Two traps worth knowing when adding assertions:
   parent), and `$script:` in a dot-sourced source file belongs to the runspace that sourced it.
   Those are why `Push-Location` in two covering suites is harmless.
 
-  **Since #256 both hazards are gone for a run of more than one worker, and the fixes stay.** Each
-  worker is then a `pwsh` process of its own, with its own environment block and its own `$PID`.
-  A ONE-worker run is still a runspace in the caller's process, the suites here still run beside
-  each other in the order-independence gate's reversed run, and a consumer's single-worker run
-  meets exactly the old rules -- so `tests/ParallelSafety.Tests.ps1` keeps holding them.
+  **Both hazards are gone in a run of PSMutant, and the fixes stay.** Each
+  worker is a `pwsh` process of its own, with its own environment block and its own `$PID`.
+  But the suites here also run in a developer's own session and share one process in the gates, so
+  `tests/ParallelSafety.Tests.ps1` keeps holding them.
 
 - **A "this is filtered" assertion pairs the filtered case with a kept one.** A fixture that
   lacks the construct being filtered makes the assertion pass without proving anything.

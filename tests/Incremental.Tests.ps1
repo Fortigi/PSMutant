@@ -161,6 +161,8 @@ Describe 'Get-PSMutationUnseenSource' {
 }
 
 Describe 'Get-PSMutationSuiteDependency' {
+    AfterAll { Close-PSMutationWarmRunspacePool }
+
     It 'names the source files the suite ran, and none it only loaded or never touched, and not its own tests' {
         # unused.ps1 is dot-sourced, which only DEFINES its function: Pester counts no command for a
         # definition, so a file nothing from runs is not a dependency. Nor is one nothing loads.
@@ -212,18 +214,8 @@ Describe 'Get-PSMutationSuiteDependency' {
             Should-BeCollection @('src/a.ps1', 'src/helper.ps1')
     }
 
-    It 'asks Pester for no CI output of its own' {
-        # Under a CI, Pester's Auto prints a run that fails as a whole as an error annotation the
-        # pull request then shows; this measurement reports its own failure, naming the suite.
-        Mock Invoke-PSMutationIsolatedPester { throw 'stopped after the configuration was read' }
-        $root = [System.IO.Path]::GetTempPath()
-        { Get-PSMutationSuiteDependency -Suite @((Join-Path $root 't.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root } |
-            Should-Throw -ExceptionMessage 'could not measure what t.Tests.ps1 runs: stopped after the configuration was read'
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.Output.CIFormat.Value -eq 'None' }
-    }
-
     It 'runs nothing when there is no source to measure' {
-        Mock Invoke-PSMutationIsolatedPester { throw 'must not run' }
+        Mock Get-PSMutationExecutedFile { throw 'must not run' }
         @(Get-PSMutationSuiteDependency -Suite @('t.Tests.ps1') -Source @() -SandboxRoot ([System.IO.Path]::GetTempPath())).Count | Should-Be 0
     }
 
@@ -254,6 +246,9 @@ Describe 'Get-PSMutationSuiteDependency' {
         try {
             { Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/gone.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root -ErrorAction Stop } |
                 Should-Throw -ExceptionMessage 'could not measure what tests/gone.Tests.ps1 runs: *'
+            # And the suite after it is measured, though a worker gives nothing for its next call after a fault.
+            Set-Content -LiteralPath (Join-Path $root 'ok.Tests.ps1') -Value 'BeforeAll { . "$PSScriptRoot/src/a.ps1" }; Describe ''a'' { It ''ok'' { Get-A | Should-Be 1 } }'
+            Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'ok.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root | Should-Be 'src/a.ps1'
             $global:LASTEXITCODE | Should-Be 3
         }
         finally { $global:LASTEXITCODE = 0 }
@@ -515,7 +510,10 @@ Describe 'Get-PSMutationIncrementalState' {
         $r = Join-Path $t.Root 'r.json'
         Recorded $t $r
         [System.IO.File]::WriteAllText((Join-Path $t.Root 'src/helper.ps1'), 'h, changed')
+        Mock Close-PSMutationWarmRunspace { }
         $s = State $t $r
+        # The mutants do not get the process that measured.
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 0 }
         @($s.Candidates | ForEach-Object { "$(Split-Path $_.File -Leaf)|$($_.Id)" }) | Should-BeCollection @('a.ps1|1', 'a.ps1|2', 'b.ps1|1')
         @($s.Reused | ForEach-Object { $_.File }) | Should-BeCollection @('src/c.ps1')
         $script:measured.Count | Should-Be 1

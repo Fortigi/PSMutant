@@ -37,21 +37,21 @@ function Set-PSMutationCiFormatOff {
 }
 
 function New-PSMutationBaselineConfiguration {
-    # The Pester configuration of one baseline run, over one test path. A new object for each run,
+    # The Pester configuration of one unmutated run that measures coverage. A new object for each run,
     # so that no run starts from what Pester left in the configuration of the run before it.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Builds an in-memory configuration object.')]
     [OutputType('PesterConfiguration')]
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)] [string]$TestPath,
+        [Parameter(Mandatory)] [string[]]$TestPath,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [switch]$Coverage
     )
     $cfg = New-PesterConfiguration
     # Escaped: Pester reads a path as a wildcard, and [ ] in a file or folder name would match nothing.
-    $cfg.Run.Path = @([WildcardPattern]::Escape($TestPath))
+    $cfg.Run.Path = [string[]]@(foreach ($t in $TestPath) { [WildcardPattern]::Escape($t) })
     $cfg.Run.PassThru = $true
     $cfg.Output.Verbosity = 'None'
     Set-PSMutationCiFormatOff -Output $cfg.Output
@@ -97,11 +97,12 @@ function Invoke-PSMutationBaseline {
         mutants of a consumer as uncovered, although their own test file ran them. A run of its own
         sets the breakpoints again, and they bind to the compile that this test file runs.
 
-        With worker sandboxes, the runs go side by side, one test file at a time in each of as many
-        worker processes, and each worker runs its test files over its own copy of the sandbox: two
-        test files running at once in one tree can meet in a file they both write, and a red run
-        for that reason is not one the consumer's own CI ever shows. Without them, the runs go one
-        after another in this process.
+        Never in the user's own process: a test that ends its process would end the user's session, and
+        PowerShell remembers a class of an earlier run there, whose lines are then missing from this one.
+        The runs go one test file at a time in a worker process. With worker sandboxes there are several
+        of those side by side, each over its own copy of the sandbox: two test files running at once in
+        one tree can meet in a file they both write, and a red run for that reason is not one the
+        consumer's own CI ever shows.
 
         A folder is split into its test files first. Kept whole it would be the one long run again.
 
@@ -125,7 +126,7 @@ function Invoke-PSMutationBaseline {
         # shared temp for any caller who forgot.
         [Parameter(Mandatory)] [string]$SandboxRoot,
         # The copies of the sandbox, one for each worker past the first, as New-PSMutationWorkerSandbox
-        # makes them. Empty runs every test file here, one after another.
+        # makes them. Empty runs the test files one after another, over the sandbox itself.
         [AllowEmptyCollection()] [string[]]$WorkerRoot = @(),
         # Instrument for coverage. OFF by default, because the green gate is what every run needs
         # and the covered lines are what only some do -- see Test-PSMutationCoverageNeeded. A
@@ -135,15 +136,8 @@ function Invoke-PSMutationBaseline {
     )
     $paths = [string[]]@(Get-PSMutationBaselineTestFile -Path $TestPath)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    if ($WorkerRoot.Count -gt 0) {
-        $runs = Invoke-PSMutationParallelBaseline -TestPath $paths -MutateFiles $MutateFiles `
-            -SandboxRoot $SandboxRoot -WorkerRoot $WorkerRoot -Coverage:$Coverage
-    }
-    else {
-        $runs = @(foreach ($path in $paths) {
-                Invoke-PSMutationBaselineFile -TestPath $path -MutateFiles $MutateFiles -SandboxRoot $SandboxRoot -Coverage:$Coverage
-            })
-    }
+    $runs = Invoke-PSMutationBaselineSet -TestPath $paths -MutateFiles $MutateFiles `
+        -SandboxRoot $SandboxRoot -WorkerRoot $WorkerRoot -Coverage:$Coverage
     return Join-PSMutationBaselineRun -Run $runs -WallSeconds $sw.Elapsed.TotalSeconds -Processes ($WorkerRoot.Count + 1)
 }
 
@@ -183,8 +177,7 @@ function Invoke-PSMutationBaselineFile {
         path, its failures with their reasons, and how long it took.
     .DESCRIPTION
         Plain data, because a worker process sends it back over a pipe, where Pester's own result
-        object does not arrive whole. The same function runs here for a serial baseline and in a
-        worker process for a parallel one, so both read a run the same way.
+        object does not arrive whole.
     #>
     [OutputType([pscustomobject])]
     [CmdletBinding()]
@@ -197,9 +190,8 @@ function Invoke-PSMutationBaselineFile {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $cfg = New-PSMutationBaselineConfiguration -TestPath $TestPath -MutateFiles $MutateFiles `
         -SandboxRoot $SandboxRoot -Coverage:$Coverage
-    # In a runspace of its own, never in this one (#322): called from here, the suite ran inside
-    # this module's stack and saw its scope and its variables, which the consumer's CI never shows
-    # it. In a worker process too, where the stack holds this function and its parameters.
+    # In a runspace of its own, never in this one: called from here, the suite would run inside this
+    # module's stack and see its variables, which the consumer's CI never shows it.
     $result = Invoke-PSMutationIsolatedPester -Configuration $cfg
     # Reached through Get-PSMutationCoveredLine, which reads the MISSED commands as well as the
     # executed ones: a line is covered by the innermost command spanning it, and only the two lists
@@ -251,7 +243,7 @@ function Join-PSMutationBaselineRun {
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Run,
         [Parameter(Mandatory)] [double]$WallSeconds,
-        # How many processes ran the test files: 1 for this one, or the worker processes.
+        # How many worker processes ran the test files.
         [Parameter(Mandatory)] [int]$Processes
     )
     $passed = $true
@@ -314,9 +306,9 @@ function Get-PSMutationBaselineText {
     return [string]::Format($culture, '  Baseline green in {0:N1}s (per-mutant timeout {1}s)', $Baseline.DurationSeconds, $TimeoutSeconds)
 }
 
-# The files a worker process loads to run one test file of the baseline: the run itself, what reads
-# its covered lines and its failures, and the Pester it runs under. The worker has Pester and
-# nothing of this module, so a function missing from these files fails every parallel baseline.
+# The files a worker process loads to measure coverage: the run itself, what reads its covered lines and
+# its failures, and the Pester it runs under. The worker has Pester and nothing of this module, so a
+# function missing from these files fails every baseline.
 $script:PSMutationBaselineSource = @(
     (Join-Path $PSScriptRoot 'PSMutation.Preparation.ps1')
     (Join-Path $PSScriptRoot 'PSMutation.Coverage.ps1')
@@ -324,15 +316,15 @@ $script:PSMutationBaselineSource = @(
     (Join-Path $PSScriptRoot 'PSMutation.Pester.ps1')
 )
 
-function Invoke-PSMutationParallelBaseline {
+function Invoke-PSMutationBaselineSet {
     <#
     .SYNOPSIS
-        Run each test file once, side by side in worker processes, one at a time in each, and
+        Run each test file once, in worker processes side by side, one at a time in each, and
         return the runs in the order of the test files.
     .DESCRIPTION
-        PROCESSES, not runspaces of this one. The cache of compiled scripts is the process's, so in
-        one process the runs side by side would fill it as fast as the serial runs do, and a run
-        compiled after a clear would lose its breakpoints again. Each worker process has a cache of
+        Processes, not runspaces of one. The cache of compiled scripts is the process's, so side by side
+        in one process the runs would fill it together, and one that is compiled after a clear would lose
+        its breakpoints. Each worker process has a cache of
         its own, filled by its own test files only. Runspaces in one process also stop scaling: they
         share one GC heap.
 
@@ -351,7 +343,7 @@ function Invoke-PSMutationParallelBaseline {
         [Parameter(Mandatory)] [string[]]$TestPath,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         [Parameter(Mandatory)] [string]$SandboxRoot,
-        [Parameter(Mandatory)] [string[]]$WorkerRoot,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$WorkerRoot,
         [switch]$Coverage
     )
     $roots = [string[]]@(@($SandboxRoot) + @($WorkerRoot) | Select-Object -First $TestPath.Count)
@@ -369,11 +361,7 @@ function Invoke-PSMutationParallelBaseline {
         }
     }
     finally {
-        # Stopped, not closed, while a test file still runs: closing would wait for it.
-        for ($w = 0; $w -lt $roots.Count; $w++) {
-            if ($null -ne $schedule.InFlight[$w]) { Stop-PSMutationWarmRunspace -WorkerId $w }
-            else { Close-PSMutationWarmRunspace -WorkerId $w }
-        }
+        for ($w = 0; $w -lt $roots.Count; $w++) { Close-PSMutationWarmRunspace -WorkerId $w }
     }
     return , $schedule.Runs
 }
@@ -415,13 +403,10 @@ function Complete-PSMutationBaselineSweep {
     param([Parameter(Mandatory)] $Schedule)
     # Over the jobs, snapshotted, rather than over the slots: the sweep empties the slots it reads.
     foreach ($job in @($Schedule.InFlight | Where-Object { $null -ne $_ })) {
-        # A worker PROCESS stopped at a breakpoint waits for its client, where a runspace in this
-        # process runs on.
+        # Stopped at a breakpoint, a worker waits for a debugger nobody attached.
         Resume-PSMutationWorkerBreakpoint -WorkerId $job.WorkerId
         $done = $job.Async.IsCompleted
         if (-not $done -and -not (Test-PSMutationWorkerExited -WorkerId $job.WorkerId)) { continue }
-        # Idle BEFORE the run is read. A run that throws then leaves its worker to be closed, where
-        # a busy one is stopped.
         $Schedule.InFlight[$job.WorkerId] = $null
         $Schedule.Runs[$job.Index] = Receive-PSMutationBaselineJob -Job $job -SandboxRoot $Schedule.SandboxRoot `
             -State ($done ? 'Complete' : 'Crashed')
@@ -439,8 +424,7 @@ function Start-PSMutationBaselineJob {
         worker's own: the primary's files would run the primary copy, and two workers would share
         it. The coverage XML goes in the worker's sandbox, for the same reason.
 
-        What the worker runs is the TEXT of Invoke-PSMutationBaselineWorker, which loads the files
-        of this module that the run needs and runs Invoke-PSMutationBaselineFile.
+        What the worker runs is Invoke-PSMutationBaselineFile.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Starts an unmutated test run in a worker process this module owns; nothing is written.')]
@@ -456,37 +440,90 @@ function Start-PSMutationBaselineJob {
         [Parameter(Mandatory)] [int]$Index,
         [switch]$Coverage
     )
-    $ps = Get-PSMutationWarmShell -WorkerId $WorkerId -Process
-    $ps.Commands.Clear()
     $arguments = @{
         TestPath    = Get-PSMutationWorkerPath -Path $TestPath -SandboxRoot $SandboxRoot -WorkerRoot $WorkerRoot
         MutateFiles = [string[]]@(foreach ($m in $MutateFiles) { Get-PSMutationWorkerPath -Path $m -SandboxRoot $SandboxRoot -WorkerRoot $WorkerRoot })
         SandboxRoot = $WorkerRoot
         Coverage    = [bool]$Coverage
     }
-    # At this process's location, as a serial baseline runs: a worker process starts in the user's
-    # home, and a suite reading a relative path would read it from there.
-    [void]$ps.AddScript(${function:Invoke-PSMutationBaselineWorker}.ToString()).AddParameter('Source', $script:PSMutationBaselineSource).
-        AddParameter('Location', (Get-Location -PSProvider FileSystem).ProviderPath).AddParameter('Arguments', $arguments)
-    return [pscustomobject]@{
-        WorkerId = $WorkerId; Index = $Index; Root = $WorkerRoot; TestPath = $TestPath; Shell = $ps; Async = $ps.BeginInvoke()
-    }
+    $job = Start-PSMutationWorkerCall -WorkerId $WorkerId -Function 'Invoke-PSMutationBaselineFile' -Arguments $arguments
+    $job | Add-Member -NotePropertyMembers @{ Index = $Index; Root = $WorkerRoot; TestPath = $TestPath }
+    return $job
 }
 
-function Invoke-PSMutationBaselineWorker {
-    # The body a worker process runs for one test file of the baseline. Its TEXT is what runs there,
-    # where this module is not loaded: so it loads the files the run needs, goes to the location the
-    # run starts in, and runs Invoke-PSMutationBaselineFile with the arguments.
+function Start-PSMutationWorkerCall {
+    # Start one function of this module in a worker process, and do not wait for it. Its answer comes back
+    # over a pipe, so it has to be plain data.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Starts an unmutated test run in a worker process this module owns; nothing is written.')]
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [int]$WorkerId,
+        [Parameter(Mandatory)] [string]$Function,
+        [Parameter(Mandatory)] [hashtable]$Arguments
+    )
+    $ps = Get-PSMutationWarmShell -WorkerId $WorkerId
+    $ps.Commands.Clear()
+    [void]$ps.AddScript(${function:Invoke-PSMutationWorkerFunction}.ToString()).AddParameters(@{
+            Source = $script:PSMutationBaselineSource; Function = $Function; Arguments = $Arguments
+            # This session's, not the one of the user's home where a worker process starts: a suite reading
+            # a relative path would read it from there.
+            Location = (Get-Location -PSProvider FileSystem).ProviderPath
+            Culture = [cultureinfo]::CurrentCulture.Name; UICulture = [cultureinfo]::CurrentUICulture.Name
+        })
+    return [pscustomobject]@{ WorkerId = $WorkerId; Shell = $ps; Async = $ps.BeginInvoke() }
+}
+
+function Invoke-PSMutationWorkerFunction {
+    # The body a worker process runs for Start-PSMutationWorkerCall. Its TEXT is what runs there, where this
+    # module is not loaded: so it loads the files the function needs, takes over the location and the
+    # culture of the user's session, and calls the function.
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string[]]$Source,
         [Parameter(Mandatory)] [string]$Location,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string]$Culture,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string]$UICulture,
+        [Parameter(Mandatory)] [string]$Function,
         [Parameter(Mandatory)] [hashtable]$Arguments
     )
     Set-Location -LiteralPath $Location
+    [cultureinfo]::CurrentCulture = $Culture
+    [cultureinfo]::CurrentUICulture = $UICulture
     foreach ($s in $Source) { . $s }
-    Invoke-PSMutationBaselineFile @Arguments
+    & $Function @Arguments
+}
+
+function Receive-PSMutationWorkerCall {
+    # What the function in a worker process gave back. Thrown, never read as a red run, when its process
+    # ended, when it threw, or when it gave nothing: each would send the reader to tests that did not fail.
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Job,
+        # Complete, or Crashed when the worker's process ended before the run finished.
+        [Parameter(Mandatory)] [ValidateSet('Complete', 'Crashed')] [string]$State,
+        # The run as the message names it, such as "The baseline run of a.Tests.ps1".
+        [Parameter(Mandatory)] [string]$What
+    )
+    # Over a named pipe, a process that ends fails the invocation with a transport error, and its
+    # handle completes: that is the crash the exited check would report a moment later.
+    if ($State -eq 'Crashed' -or $Job.Shell.InvocationStateInfo.Reason -is [System.Management.Automation.Remoting.PSRemotingTransportException]) {
+        Close-PSMutationWarmRunspace -WorkerId $Job.WorkerId
+        throw "$What ended the worker process running it. Something in it calls [Environment]::Exit or overflows the stack, so no mutant it covers could be judged."
+    }
+    # A run that threw in the worker -- Pester gave no result, say -- is named here: the worker's own
+    # message does not.
+    try { $answer = $Job.Shell.EndInvoke($Job.Async) | Select-Object -Last 1 }
+    catch {
+        # The same shell gives nothing for its next call, although that one runs.
+        Close-PSMutationWarmRunspace -WorkerId $Job.WorkerId
+        throw "$What failed in its worker: $($_.Exception.GetBaseException().Message)"
+    }
+    if ($null -eq $answer) { throw "$What gave no result: $(Get-PSMutationRunspaceError -Runspace $Job.Shell)" }
+    return $answer
 }
 
 function Receive-PSMutationBaselineJob {
@@ -497,10 +534,6 @@ function Receive-PSMutationBaselineJob {
     .DESCRIPTION
         The worker ran the copy of the source in its own sandbox. The candidates are files of the
         primary sandbox, and a covered line keyed by the copy would leave every one uncovered.
-
-        A worker process that ended under its test file, and a worker that gave no result, are
-        thrown rather than read as a red run: either would send the reader to tests that did not
-        fail.
     #>
     [OutputType([pscustomobject])]
     [CmdletBinding()]
@@ -511,24 +544,51 @@ function Receive-PSMutationBaselineJob {
         [Parameter(Mandatory)] [ValidateSet('Complete', 'Crashed')] [string]$State
     )
     $shown = ConvertFrom-PSMutationSandboxPath -Path $Job.TestPath -SandboxRoot $SandboxRoot
-    # Over a named pipe, a process that ends fails the invocation with a transport error, and its
-    # handle completes: that is the crash the exited check would report a moment later.
-    if ($State -eq 'Crashed' -or $Job.Shell.InvocationStateInfo.Reason -is [System.Management.Automation.Remoting.PSRemotingTransportException]) {
-        # Ended at once, without waiting on its runspace: a runspace whose process is gone can wait
-        # for it forever.
-        Stop-PSMutationWarmRunspace -WorkerId $Job.WorkerId
-        throw "The baseline run of $shown ended the worker process running it. Something in it calls [Environment]::Exit or overflows the stack, so no mutant it covers could be judged."
-    }
-    # A run that threw in the worker -- Pester gave no result, say -- names its test file here: the
-    # worker's own message does not.
-    try { $run = $Job.Shell.EndInvoke($Job.Async) | Select-Object -Last 1 }
-    catch { throw "The baseline run of $shown failed in its worker: $($_.Exception.GetBaseException().Message)" }
-    if ($null -eq $run) { throw "The baseline run of $shown gave no result: $(Get-PSMutationRunspaceError -Runspace $Job.Shell)" }
+    $run = Receive-PSMutationWorkerCall -Job $Job -State $State -What "The baseline run of $shown"
     $covered = @{}
     foreach ($f in $run.Covered.Keys) {
         $covered[(Get-PSMutationWorkerPath -Path $f -SandboxRoot $Job.Root -WorkerRoot $SandboxRoot)] = $run.Covered[$f]
     }
     return [pscustomobject]@{ Result = [string]$run.Result; Seconds = [double]$run.Seconds; Covered = $covered; Failed = @($run.Failed); Errors = @($run.Errors) }
+}
+
+function Get-PSMutationExecutedFile {
+    # Which of these source files the test files run, all in one unmutated Pester run in a worker process.
+    # The caller closes that worker, 0, so that several suites can share it. Throws when that run did not
+    # pass: it may have run less than the suite does.
+    [OutputType([string[]], [object[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string[]]$TestPath,
+        [Parameter(Mandatory)] [string[]]$Source,
+        [Parameter(Mandatory)] [string]$SandboxRoot
+    )
+    $job = Start-PSMutationWorkerCall -WorkerId 0 -Function 'Invoke-PSMutationExecutedFileRun' `
+        -Arguments @{ TestPath = $TestPath; Source = $Source; SandboxRoot = $SandboxRoot }
+    while (-not $job.Async.IsCompleted -and -not (Test-PSMutationWorkerExited -WorkerId 0)) {
+        Wait-PSMutationBaselineJob -Schedule @{ InFlight = @($job) }
+        Resume-PSMutationWorkerBreakpoint -WorkerId 0
+    }
+    $run = Receive-PSMutationWorkerCall -Job $job -State ($job.Async.IsCompleted ? 'Complete' : 'Crashed') -What 'the run'
+    if ($run.Result -ne 'Passed') { throw "the suite's run ended '$($run.Result)'" }
+    return $run.File
+}
+
+function Invoke-PSMutationExecutedFileRun {
+    # The half of Get-PSMutationExecutedFile that runs in the worker. A file counts once any command in it ran.
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string[]]$TestPath,
+        [Parameter(Mandatory)] [string[]]$Source,
+        [Parameter(Mandatory)] [string]$SandboxRoot
+    )
+    $cfg = New-PSMutationBaselineConfiguration -TestPath $TestPath -MutateFiles $Source -SandboxRoot $SandboxRoot -Coverage
+    $result = Invoke-PSMutationIsolatedPester -Configuration $cfg
+    $ran = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($c in $result.CodeCoverage.CommandsExecuted) { [void]$ran.Add($c.File) }
+    # The RESULT decides, not what Pester wrote: each Should-Throw of a passing test writes an error.
+    return [pscustomobject]@{ Result = [string]$result.Result; File = [string[]]@($ran) }
 }
 
 function Get-PSMutationFailedTestReason {
@@ -626,7 +686,7 @@ function Get-PSMutationRunBaseline {
         [Parameter(Mandatory)] $Plan,
         [Parameter(Mandatory)] [string]$SandboxRoot,
         # How many copies of the sandbox the test files run in beside the primary one, from
-        # Get-PSMutationWorkerSandboxCount. 0 runs them here, one after another.
+        # Get-PSMutationWorkerSandboxCount. 0 runs them one after another.
         [Parameter(Mandatory)] [int]$Copies,
         # What a copy holds: the subtrees the primary sandbox was made of.
         [Parameter(Mandatory)] [string[]]$Subtrees,
@@ -695,17 +755,14 @@ function Get-PSMutationReloadFault {
         What a run cannot evaluate because PowerShell keeps it for the life of the PROCESS, as one
         refusal -- or $null (#249).
     .DESCRIPTION
-        Many mutants run in each process: a single worker is a runspace in this one, where the
-        baseline also runs, and several workers are each a pwsh process serving mutant after mutant
-        (#256). A module imported from the sandbox is unloaded before each
+        Many mutants run in each process: a worker is a pwsh process serving mutant after mutant. A module imported from the sandbox is unloaded before each
         mutant (see Get-PSMutationWarmPesterScript), which covers Import-Module with or without
         -Force and a module defining a class. Two things survive even that, measured rather than
         assumed:
 
         * `using module <path>` -- a test still saw the old module after Remove-Module, in a FRESH
-          runspace, and after its own file was touched. Each worker caches whichever version it
-          loads first: the original for worker 0, which the baseline loaded, and some earlier
-          MUTANT for the others. Only a path is refused; a bare name loads an installed module,
+          runspace, and after its own file was touched. Each worker caches the version it loads first,
+          which is the original of its green check. Only a path is refused; a bare name loads an installed module,
           which no mutant changes.
         * a mutant inside an `Add-Type` call -- a compiled type cannot be compiled again in the
           process, so the mutant's Add-Type fails with "already exists" and the old type stays.
@@ -832,8 +889,6 @@ function New-PSMutationGreenJob {
         [Parameter(Mandatory)] [int]$WorkerId,
         [Parameter(Mandatory)] [string]$WorkerRoot,
         [Parameter(Mandatory)] [string]$SandboxRoot,
-        # In the worker's own process, as its mutants will run (#256).
-        [switch]$Process,
         # In a process for this run only, as the mutants of a class or enum will run.
         [switch]$OwnProcess
     )
@@ -844,7 +899,7 @@ function New-PSMutationGreenJob {
         })
     # Every failing test is wanted here, not the first: this is a refusal the reader has to act
     # on, and it is paid once per run rather than once per mutant.
-    $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $tests -SandboxRoot $WorkerRoot -RecordAllKillers -Process:$Process -OwnProcess:$OwnProcess
+    $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $tests -SandboxRoot $WorkerRoot -RecordAllKillers -OwnProcess:$OwnProcess
     return [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $ps; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
 }
 
@@ -893,7 +948,7 @@ function Invoke-PSMutationGreenRound {
     )
     $w = 0
     $jobs = @(foreach ($s in $Suite) {
-            New-PSMutationGreenJob -Suite $s -WorkerId $w -WorkerRoot $Root[$w] -SandboxRoot $SandboxRoot -Process:($Root.Count -gt 1) -OwnProcess:$OwnProcess
+            New-PSMutationGreenJob -Suite $s -WorkerId $w -WorkerRoot $Root[$w] -SandboxRoot $SandboxRoot -OwnProcess:$OwnProcess
             $w++
         })
     foreach ($job in $jobs) {
@@ -918,9 +973,8 @@ function Assert-PSMutationWorkerGreen {
         Run every covering suite the candidates will use, unmutated, in every worker, and refuse the
         run if any is not green there (#248).
     .DESCRIPTION
-        The baseline runs each test file once, on its own: in a fresh runspace, and with several
-        workers in only one of them. A mutant runs its whole covering suite in a worker's warm
-        runspace -- or a worker process -- over that worker's own copy. A suite green in the first
+        The baseline runs each test file once, on its own: in a fresh runspace, and in only one process.
+        A mutant runs its whole covering suite in the runspace of a worker that has served others, over that worker's own copy. A suite green in the first
         and red in the second for a reason that has nothing to do with any mutant scores every mutant Killed -- a perfect score that nothing flags. Stryker's
         initial test run exists for the same reason.
 
@@ -947,6 +1001,8 @@ function Assert-PSMutationWorkerGreen {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$AllTests,
         [Parameter(Mandatory)] [int]$TimeoutSeconds,
         [Parameter(Mandatory)] [string]$SandboxRoot,
+        # The mutate files that define a class or enum, from Get-PSMutationTypeFile.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.HashSet[string]]$TypeFile,
         # The extra sandboxes, as Invoke-PSMutationLoop takes them: worker 0 is the primary.
         [AllowEmptyCollection()] [string[]]$WorkerSandbox = @()
     )
@@ -957,7 +1013,7 @@ function Assert-PSMutationWorkerGreen {
     # nothing is compiled yet: a limit from a process that already ran them can be too short, and a
     # mutant that runs out of time counts as killed.
     $ofType = [System.Collections.Generic.HashSet[string]]::new()
-    foreach ($file in (Get-PSMutationTypeFile -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique))) {
+    foreach ($file in $TypeFile) {
         [void]$ofType.Add((Get-PSMutationCoveringSuite -File $file -TestsByFile $TestsByFile -AllTests $AllTests) -join "`n")
     }
     $bySuite = @{}

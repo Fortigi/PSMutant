@@ -163,8 +163,7 @@ function Get-PSMutationVerdict {
     if ($outcome -eq 'TimedOut') { return [pscustomobject]@{ Status = 'TimedOut'; Killers = @() } }
     # 'Crashed' -- the mutant ended the worker PROCESS running its tests (#256): [Environment]::Exit,
     # or a recursion deep enough to overflow the stack -- falls through to Killed, with no killer
-    # named. The tests did not pass, and the same mutant run in this process would have ended the
-    # whole run, which is the louder form of the same failure.
+    # named. The tests did not pass.
     # A CLOSED vocabulary. Everything above is a value this module understands; anything
     # else is an outcome nobody modelled, and the fall-through below scores it Killed --
     # toward the flattering answer, silently, with no test failing.

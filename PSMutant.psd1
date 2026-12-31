@@ -42,6 +42,11 @@
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
             ReleaseNotes = 'PSMutant 0.12.0
 
+- Your tests no longer run in your own PowerShell session, also with one worker.
+- What you set up by hand in your session is not there for the tests any more.
+- A second run in the same session finds the mutants in a class or enum again.
+- With several workers, tests run under the culture of your session.
+- PSMutant also works on Windows when PowerShell itself is in a folder with [ ] in its name.
 - -Incremental no longer reuses an old verdict after a change in a hidden script, a class or an enum.
 - A run under the execution policy AllSigned is refused at the start.
 - On a drive made with subst, a link in sandboxSubtrees to a folder above the project is refused in two more cases.

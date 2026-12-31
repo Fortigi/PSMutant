@@ -140,17 +140,17 @@ function Get-PSMutationSuiteDependency {
         gives: the profiler tracer fails a test that touches a class. The suite's own test files are
         left out -- each key names them anyway.
 
-        In a runspace of its own, as the baseline runs. Called from here, Pester would run the suite
-        inside this module, where a variable the tests do not define finds one of the module's, such as
-        $Source. A suite that then takes another branch runs other files, and a file missing from the
-        key leaves an old verdict standing when it changes.
+        In a worker process, as the baseline runs. In this process a class of an earlier run can answer
+        for the one in this sandbox, and a variable the tests do not define can be one of this module's.
+        Either way the suite seems to run other files, and a file missing from the key leaves an old
+        verdict standing when it changes.
 
         THROWS when the measurement cannot be trusted (#305): Pester returned nothing, threw, or the
         suite did not pass. An error a passing test provokes is not one of those. Each of those is a
         run that may have executed less than the suite does, and a dependency list short of a file is
         a key that later calls a changed verdict unchanged.
 
-        What Pester writes, and the $LASTEXITCODE it sets, stay in that runspace. Either would fail a
+        What Pester writes, and the $LASTEXITCODE it sets, stay in that process. Either would fail a
         pwsh step on GitHub whose run had scored fine, for a measurement that only decides what the
         NEXT run may reuse.
     #>
@@ -163,25 +163,12 @@ function Get-PSMutationSuiteDependency {
         [Parameter(Mandatory)] [string]$SandboxRoot
     )
     if ($Source.Count -eq 0) { return [string[]]@() }
-    $cfg = New-PesterConfiguration
-    # Escaped, as every path handed to Pester is: a test file with [ ] in its name would not run, and
-    # what it runs would be missing from the key.
-    $cfg.Run.Path = [string[]]@(foreach ($s in $Suite) { [WildcardPattern]::Escape($s) })
-    $cfg.Run.PassThru = $true
-    $cfg.Output.Verbosity = 'None'
-    Set-PSMutationCiFormatOff -Output $cfg.Output
-    $cfg.CodeCoverage.Enabled = $true
-    $cfg.CodeCoverage.Path = [string[]]@(foreach ($s in $Source) { [WildcardPattern]::Escape((Join-Path $SandboxRoot $s)) })
-    # In the sandbox, which the run removes, as the baseline's is.
-    $cfg.CodeCoverage.OutputPath = Join-Path $SandboxRoot 'coverage-dependencies.xml'
-    Set-PSMutationCoverageBreakpoint -CodeCoverage $cfg.CodeCoverage
     $names = @(foreach ($s in $Suite) { ConvertFrom-PSMutationSandboxPath -Path $s -SandboxRoot $SandboxRoot }) -join ', '
-    try { $result = Invoke-PSMutationIsolatedPester -Configuration $cfg }
+    $ran = try {
+        Get-PSMutationExecutedFile -TestPath $Suite -Source ([string[]]@(foreach ($s in $Source) { Join-Path $SandboxRoot $s })) -SandboxRoot $SandboxRoot
+    }
     catch { throw "could not measure what $names runs: $($_.Exception.GetBaseException().Message)" }
-    # The RESULT decides, not what Pester wrote: each Should-Throw of a passing test writes an error.
-    if ($result.Result -ne 'Passed') { throw "could not measure what $names runs: the suite's run ended '$($result.Result)'" }
-    $ran = foreach ($c in $result.CodeCoverage.CommandsExecuted) { ConvertFrom-PSMutationSandboxPath -Path $c.File -SandboxRoot $SandboxRoot }
-    return [string[]]@($ran | Sort-Object -Unique -CaseSensitive)
+    return [string[]]@(@(foreach ($f in $ran) { ConvertFrom-PSMutationSandboxPath -Path $f -SandboxRoot $SandboxRoot }) | Sort-Object -Unique -CaseSensitive)
 }
 
 function Read-PSMutationIncrementalPrior {
@@ -283,6 +270,8 @@ function Get-PSMutationIncrementalState {
         $entry = Get-PSMutationIncrementalEntry -File $f -Plan $Plan -SandboxRoot $SandboxRoot -Source $source -Unseen @($unseen) -Measured $measured
         if ($entry) { $files[$rel] = $entry }
     }
+    # A mutant starts in a process that measured nothing.
+    Close-PSMutationWarmRunspace -WorkerId 0
     return [pscustomobject]@{
         Candidates = $evaluate.ToArray(); Reused = $reused.ToArray()
         Record     = [ordered]@{ basis = $Basis; files = $files }

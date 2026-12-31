@@ -435,7 +435,8 @@ function Invoke-PSMutationRun {
         # The same check measures each covering suite where its mutants will run, and each mutate
         # file's deadline is sized from that (#253). The report records the largest, which is
         # what its perMutantTimeoutSeconds means; $provArgs is read when the provenance is built.
-        $fileSeconds = Assert-PSMutationWorkerGreen -Candidates $cands -TestsByFile $t.TestsByFile -AllTests $t.AllTests `
+        $typeFile = Get-PSMutationTypeFile -Candidates $cands
+        $fileSeconds = Assert-PSMutationWorkerGreen -Candidates $cands -TypeFile $typeFile -TestsByFile $t.TestsByFile -AllTests $t.AllTests `
             -TimeoutSeconds $ctx.TimeoutSeconds -SandboxRoot $sandbox -WorkerSandbox $workerSandbox
         $timeoutByFile = Get-PSMutationTimeoutByFile -Cfg $cfg -FileSeconds $fileSeconds
         $provArgs.PerMutantTimeoutSeconds = Get-PSMutationLargestTimeout -TimeoutByFile $timeoutByFile -Fallback $ctx.TimeoutSeconds
@@ -445,7 +446,7 @@ function Invoke-PSMutationRun {
         $partial = [System.Collections.Generic.List[object]]::new()
         $done = $false
         try {
-            $results = Invoke-PSMutationLoop @exec -TimeoutByFile $timeoutByFile -TestsByFile $t.TestsByFile -AllTests $t.AllTests -Sink $partial -RecordAllKillers:$($ctx.RecordAllKillers) -WorkerSandbox $workerSandbox -DeadlineSeconds $deadline -DeadlineGrows:($null -eq $cfg.runTimeoutSeconds)
+            $results = Invoke-PSMutationLoop @exec -TypeFile $typeFile -TimeoutByFile $timeoutByFile -TestsByFile $t.TestsByFile -AllTests $t.AllTests -Sink $partial -RecordAllKillers:$($ctx.RecordAllKillers) -WorkerSandbox $workerSandbox -DeadlineSeconds $deadline -DeadlineGrows:($null -eq $cfg.runTimeoutSeconds)
             $done = $true
         }
         finally {
@@ -538,9 +539,8 @@ function Invoke-PSMutationRun {
             -ChangedFiles $ctx.ChangedFiles
     }
     finally {
-        # The warm mutant runspaces outlive individual mutants by design; they must not outlive
-        # the run, or a long-lived host keeps a Pester-loaded runspace per worker per completed
-        # run -- which is now a multiple rather than one.
+        # The worker processes outlive individual mutants by design; they must not outlive the run, or a
+        # long-lived host keeps one per worker per completed run.
         Close-PSMutationWarmRunspacePool
         foreach ($dir in (@($sandbox) + @($workerSandbox) + @($spare.Made))) { Remove-PSMutationSandbox -SandboxRoot $dir }
         Remove-PSMutationDoneSandbox

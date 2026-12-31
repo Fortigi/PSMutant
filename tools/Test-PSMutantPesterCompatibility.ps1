@@ -204,7 +204,7 @@ try {
             -PesterVersion $version -FixtureRoot $root -Child 2>&1
         $code = $LASTEXITCODE
         $out | ForEach-Object { Write-Output "  $_" }
-        # Four different accusations, and only one is about this module.
+        # Several different accusations, and only one is about this module.
         $fault = Get-GatePesterLegFault -Module PSMutant -Version $version -ExitCode $code -Output $out
         if ($fault) { $faults.Add($fault) }
     }

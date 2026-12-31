@@ -903,6 +903,7 @@ Describe 'kls' { It 'v' { [Kls]::new().V(5) | Should -Be 1; [Kls]::new().V(-5) |
     }
 
     It 'judges a class reached through other scripts on the mutated class, in both directions' {
+        # Two runs in one session, so the second also has to find the class of its own sandbox covered.
         # PowerShell bound the unchanged scripts to the original class. The first suite then missed
         # every mutant it catches. In the second, an object of the new class was no [Reach] to
         # Show-Reach, so it failed for mutants that no test checks.
@@ -921,9 +922,6 @@ Describe 'kls' { It 'v' { [Kls]::new().V(5) | Should -Be 1; [Kls]::new().V(-5) |
                 sandboxSubtrees = @('src', 'tests')
                 mutate          = @('src/reach/reach.ps1')
                 tests           = @{ 'src/reach/reach.ps1' = @('tests/reach.Tests.ps1') }
-                # The baseline runs in this process, where the second run finds the class of the first. Its
-                # lines then look as if no test runs them.
-                coveredLinesOnly = $false
                 reportPath      = 'reports/reach.json'
             } | ConvertTo-Json -Depth 6 | Set-Content $p -Encoding utf8
             $load + "Describe 'r' { It 'twice' { Get-Twice 4 | Should -Be 8 } }" | Set-Content $test -Encoding utf8
@@ -2145,8 +2143,8 @@ Describe 'covered lines against a REAL Pester coverage run' {
     BeforeAll {
         $srcDir = Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'src'
         foreach ($f in 'PSMutation.Coverage.ps1', 'PSMutation.Verdict.ps1', 'PSMutation.Preparation.ps1') { . (Join-Path -Path $srcDir -ChildPath $f) }
-        # The baseline runs the suite through Invoke-PSMutationIsolatedPester, which lives here.
-        . (Join-Path -Path $srcDir -ChildPath 'PSMutation.Pester.ps1')
+        # The baseline runs the suite in a worker process, which these start, watch and remove.
+        foreach ($f in 'PSMutation.Pester.ps1', 'PSMutation.Schedule.ps1', 'PSMutation.Runner.ps1', 'PSMutation.Sandbox.ps1', 'shared/Link.ps1') { . (Join-Path -Path $srcDir -ChildPath $f) }
         $script:covDir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $script:covDir | Out-Null
         $script:covSrc = Join-Path $script:covDir 'Msg.ps1'
@@ -2273,7 +2271,7 @@ Describe 'covered lines of a test file that runs after PowerShell cleared its sc
     # a fill in this process would clear it here too, and the coverage run of this repository would
     # lose the lines of each test file after this one.
     #
-    # Twice: one after another in the child, and side by side in two worker processes of the child,
+    # Twice: one after another in one worker process of the child, and side by side in two worker processes of the child,
     # each over its own copy of the files. A worker's lines come back named as the first copy names
     # them, or the candidates of that copy would all read as not covered.
     BeforeAll {
@@ -2602,6 +2600,32 @@ Describe 'stuck' { It 'waits for the right answer' { while ((Get-Stuck) -ne 2) {
             Test-Json -Json $text -Schema (Get-Content (Join-Path $PSScriptRoot '../schemas/v3/report.schema.json') -Raw) | Should-BeTrue
         }
         finally { Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+Describe 'the session a run is started from' {
+    It 'lives on, with a report, when the code under test ends its process, and gives its culture to the tests' {
+        $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-exit-$([System.Guid]::NewGuid().ToString('N'))"
+        $was = [cultureinfo]::CurrentCulture
+        try {
+            foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+            'function Get-A($x) { if ($x -gt 5) { [Environment]::Exit(3) }; return "$(($x / 2).ToString())" }' | Set-Content -LiteralPath "$proj/src/a.ps1"
+            "BeforeAll { . `"`$PSScriptRoot/../src/a.ps1`" }`nDescribe 'a' { It 'halves' { Get-A 5 | Should -Be '2,5' } }" |
+                Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            # One worker, the default.
+            @{ mutate = @('src/a.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1') }
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
+            [cultureinfo]::CurrentCulture = 'nl-NL'
+            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            $rows = (Get-Content -LiteralPath "$proj/r.json" -Raw | ConvertFrom-Json).mutants
+        }
+        finally {
+            [cultureinfo]::CurrentCulture = $was
+            Remove-Item -LiteralPath $proj -Recurse -Force -ErrorAction Ignore
+        }
+        $r.Total | Should-BeGreaterThan 1
+        # The mutant that lets 5 reach the exit is killed without a test to name.
+        @($rows | Where-Object { $_.Status -eq 'Killed' -and -not $_.KilledBy }).Count | Should-BeGreaterThan 0
     }
 }
 

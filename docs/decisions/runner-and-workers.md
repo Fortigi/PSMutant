@@ -1,5 +1,30 @@
 # Runspaces, worker processes, the baseline, timeouts and concurrency
 
+## Tests run in a worker process, never in the user's own
+
+Up to 0.11.3 a single worker ran in PSMutant's own process, as the baseline did, because a process costs a
+second or two to start. That made the default the least safe setting, and every fault below was seen (#430, #461):
+
+- **A test that ends its process ended the user's session**, without a report. PowerShell itself can end it too,
+  when a run that is out of time is stopped.
+- **A second run in one session lost mutants.** PowerShell remembers the class of the first run, so its lines
+  looked as if no test ran them: 2 of 2 mutants killed the first time, and 0 mutants the second.
+- **Tests changed the user's environment variables**, and a test that hung in a call that cannot be stopped went
+  on in the session.
+- **Two ways of doing everything**, each with its own rules for renewal, a timeout, the temp folder and
+  variables. One of them was used by most people, and the other by this repository.
+
+What it takes to keep it right:
+
+- **The measurement of `-Incremental` runs there too**, or a class of an earlier run hides which helpers a test uses.
+- **The culture is passed on for every run**, and not once at the start: in a worker it is empty, and PowerShell
+  puts it back after each run. Without it a test that reads `2,5` passes in the session and is red here.
+- **A worker whose call threw is closed.** Its shell gives no answer to the next call, without an error.
+- **The worker reads the handle of its parent once and keeps that object.** Looked up by id again and again, on
+  Windows an ended process is still found while anything holds a handle to it, and an id can be used again.
+- **What the user set up by hand in the session is not there**: a type from `Add-Type`, a login that a module
+  keeps in memory. Passing such things on was not tried: there is no list of them.
+
 ## The mutant runspaces are warm and KEYED BY WORKER, and what that costs to keep true
 
 Every mutant used to get a fresh `[PowerShell]` and its own `Import-Module Pester`. Measured with
@@ -30,17 +55,15 @@ Four things about it are easy to undo:
 
 - **Reuse is safe because nothing about a mutant is cached.** The covering suite dot-sources the
   file under test, so each run reads the spliced source afresh. What COULD travel is state a suite
-  leaves behind, which is why the runspace is retired after a fixed number of uses. Fifty is a
+  leaves behind, which is why the runspace is retired after a fixed number of uses. It was fifty for a runspace and is 500 for a process, for
+  the reason under "Renewal is expensive" below. It is a
   decision, not a constant to tune upward: the saving is already ~93% of the floor there, so a
   larger number buys almost nothing and widens the window in which a leak goes unnoticed. A test
   pins the number for exactly that reason -- the boundary test is written in terms of the constant,
   so changing it would otherwise slide past.
-- **A timeout discards THAT WORKER'S runspace.** `Stop()` leaves it unusable, so handing it to the
-  next mutant would fail every subsequent one. And it is discarded WITHOUT WAITING (#250): `Stop()`
-  is synchronous and waits for a blocking .NET call to return -- 7.4s for an 8s `Thread.Sleep` --
-  while the single-threaded scheduler, and so every worker, waited with it. `BeginStop` parks the
-  runspace on a retired list that is disposed once its stop completes; one still stuck at the end of
-  the run is left for the process, because waiting for it is the thing this avoids. Discarding the pool instead would make every other
+- **A timeout discards THAT WORKER, by ending its process**, and nothing waits for it (#250). Asking the
+  run to stop waits for a blocking .NET call to return -- 7.4s for an 8s `Thread.Sleep` -- while the
+  single-threaded scheduler, and so every worker, waits with it. Discarding the pool instead would make every other
   worker pay a cold start for one mutant's overrun.
 - **A failed Pester import throws rather than yielding a shell.** A shell without Pester runs every
   covering suite into a command-not-found and returns no verdict -- which `Get-PSMutationVerdict`
@@ -91,7 +114,7 @@ worker. Seven things about it:
   consumer's `Mock Write-Host -ModuleName $null` captured nothing, and a parameter filter reading an
   unbound `$ConfigFile` found `Invoke-PSMutation`'s own. Both suites were green under Invoke-Pester and
   red under PSMutant. `Invoke-PSMutationIsolatedPester` costs one runspace and one Pester import,
-  about 0.4s, and coverage still works there -- the end-to-end exact mutant counts under
+  about 0.4s, inside a worker process, and coverage still works there -- the end-to-end exact mutant counts under
   `coveredLinesOnly` say so. `Get-PSMutationSuiteDependency` runs there too (#325): in the session, code
   that reads an unset `$Source` took another path than it does against a mutant, and the helper it then
   skipped was missing from the key of `-Incremental`, which reused an old kill after that helper changed.
@@ -100,8 +123,8 @@ worker. Seven things about it:
   `#Requires -Modules Pester` cannot load -- 82 of 85 files in one consumer did. Before #248 every such
   mutant was scored Killed with no killer named, which is the shape to look for in an old report.
 
-**The baseline gives each test file a Pester run of its own, and with `workers` above one it runs
-them side by side in worker PROCESSES, over copies of the sandbox that are its own.** One run per
+**The baseline gives each test file a Pester run of its own, in worker PROCESSES: one after another with
+one worker, and side by side with more, over copies of the sandbox that are its own.** One run per
 file exists because PowerShell clears its compiled-script cache at about 1024 entries, and a line
 breakpoint does not bind to a compile made after the clear. That cache is the PROCESS's, which is why
 the parallel runs are processes and not runspaces of this one: side by side in one process they
@@ -320,7 +343,7 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   contention is real and it is not only about cores. A pool sized to the core count is past the
   useful point.
 
-  *That was the runspace model, and #256 replaced it for more than one worker.* Each worker is now
+  *That was the runspace model, and #256 replaced it.* Each worker is now
   a `pwsh` process reached through an out-of-process runspace, so the scheduler's handles,
   `BeginInvoke` and `EndInvoke` are unchanged. Against PSComplexity's whole config, 1424 mutants
   with identical verdicts every run: `workers: 8` went from 426/438s to 251/255s, and `workers: 3`
@@ -343,7 +366,7 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     of the next run in the session. Asking the worker to close first (`CloseAsync`) needs a limit on
     the wait, and a kill before the answer leaves the runspace in `Closing` for good.
   - **That also makes a timeout better than before**: ending the process stops a blocking .NET call,
-    which a stop request cannot (#250), so a process worker is never parked.
+    which a stop request cannot (#250).
   - **It refuses a breakpoint until the client allows remote debugging**: "Breakpoints cannot be
     set in the remote session because remote debugging is not supported by the current host". So
     Pester's breakpoint coverage failed in a worker and passed in the session, and the green check
@@ -353,7 +376,7 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     resume it (`Resume-PSMutationWorkerBreakpoint`). `UnhandledBreakpointMode = Ignore`, on either
     side, does not help -- measured.
   - **It starts in the user's home**, not the current directory an in-process runspace starts in.
-    The warm-up sets the location to `[Environment]::CurrentDirectory`, for both kinds.
+    The warm-up sets the location to `[Environment]::CurrentDirectory`.
   - **Renewal is expensive.** A new process compiles Pester and the code under test again: at the
     runspace's fifty mutants a renewal cost about 12 worker-seconds, and the run used 65% more CPU
     and was 3% SLOWER than runspaces. Without renewal the same run was 28% faster. Process workers
@@ -504,12 +527,9 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **Copied from a spare copy no test runs in**, made when the loop starts and not before the green check: a
     test file may need what another one left in the sandbox, and in that state every suite has just
     passed. A copy of an earlier state was never tried.
-  - **A new folder each time.** On Windows a process that was just ended can still hold a file in the old one,
-    and with one worker a cut-off test can still be running there. The primary sandbox is never removed,
+  - **A new folder each time.** On Windows a process that was just ended can still hold a file in the old one.
+    The primary sandbox is never removed,
     because the report is made from it.
-  - **A single worker goes on in a process of its own** once it is replaced, and this process's environment
-    variables are put back first, because the new process inherits them. Until then it runs in this process,
-    where a test that hangs in a call that cannot be stopped keeps everything it set.
   - **What a copy costs** depends on the project: about 3 seconds for 100 MB on Windows. There a run with 12
     hanging mutants took 201 seconds instead of 130.
   - **Replaced before the worker's next mutant**, not at once: after the last mutant nothing needs it.
@@ -550,8 +570,8 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **A link is removed before a file is written, whatever the listing says.** A hard link to the original in the
     repository has its length and time, so the comparison sees no change. A mutant written to it landed in
     the user's own source. Finding such links in the listing would mean opening every file.
-  - **Variables are put back by the child, in a `finally`**, so also when a run in this process is cut off. The
-    child runs in a scope of its own; in the global scope its own variables would be removed with the rest.
+  - **Variables are put back by the child, after the run.** A run that throws or is cut off closes its worker, so nothing
+    is put back there. The child runs in a scope of its own; in the global scope its own variables would be removed with the rest.
   - **Not after a run that loaded a module.** A module sets its variables once, while it loads. Removed, they do
     not come back, and the tests that need them fail for every later mutant. Modules from the sandbox do not
     count, because they are loaded again for every run. Nor do modules whose file is gone when the run ends,
@@ -628,10 +648,6 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   - **What .NET leaves in the temp folder goes with it.** On Linux each worker that was ended left four files in
     the user's: two debugger pipes, a diagnostics socket and PowerShell's own pipe.
   - **`TMP` and `TEMP` only where they are set.** Code on Linux may ask for them to learn where it runs.
-  - **A single worker keeps the user's temp folder**, because it runs in the user's own process. When it is
-    replaced it goes on in a process, with an empty one. Tests that need a file that was there before then
-    fail unmutated, and the run stops with that as a possible reason. A warning on every such run was not
-    worth it.
   - **It costs no measurable time.** PSComplexity, 359 mutants with 3 workers on Linux: 184 and 184 s against 179
     and 185 s with a shared folder, with the same verdicts.
   - **It is not emptied between mutants.** A module that stays loaded may have put a file there. What a mutant
