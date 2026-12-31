@@ -132,9 +132,11 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   meet what a later suite or its own first run left behind. All workers are ready before the first one starts.
 - Escape every path given to Pester in all three places. For source files, `Use-PSMutationLiteralBreakpoint`
   is needed too: only in the baseline's own Pester, and only when a path needs it.
-- Code under test is read afresh: remove the sandbox's modules before each run, refuse what cannot be
-  reloaded, and mark the tests per mutant when the source has a class or enum,
-  restoring their exact bytes.
+- Code under test is read afresh: remove the sandbox's modules before each run, and refuse what cannot be
+  reloaded.
+- **A mutant in a file with a class or enum, and its check, each run in a new process that nothing else uses**,
+  also with one worker. Don't change the text of scripts instead: that missed `using namespace`. The time
+  limit of such a file is measured in a new process too.
 - The child body is a script block with parameters, never a string or lines added to it.
 - A mutant that runs out of time counts as killed, so a limit that is too short makes the score too good.
   One timeout never decides: the mutant runs again under the same limit, with nothing beside it.

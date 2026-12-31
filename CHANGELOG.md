@@ -1,3 +1,16 @@
+## [0.11.3] - 2026-12-31
+
+### For consumers
+
+**Mutants in a class or enum get the right verdict, also when the tests reach it through another script or have a `using namespace` line.**
+PowerShell remembers the original class for the life of a process. When a function in another script used the
+class, or the tests or another script had a `using namespace` line, good tests missed mutants they catch. A function that takes an object of the class failed
+for mutants that nobody checks, so these counted as killed. The score of a project with classes can go up or down.
+
+**Mutants in a file with a class or enum take longer.** Each now runs in a PowerShell process of its own, which costs
+about two seconds per mutant in a small project, and more when the tests load many files: 3.5 seconds with a
+hundred of them on Windows. Mutants in other files take as long as before.
+
 ## [0.11.2] - 2026-12-30
 
 ### For consumers

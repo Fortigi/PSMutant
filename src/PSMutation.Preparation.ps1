@@ -833,7 +833,9 @@ function New-PSMutationGreenJob {
         [Parameter(Mandatory)] [string]$WorkerRoot,
         [Parameter(Mandatory)] [string]$SandboxRoot,
         # In the worker's own process, as its mutants will run (#256).
-        [switch]$Process
+        [switch]$Process,
+        # In a process for this run only, as the mutants of a class or enum will run.
+        [switch]$OwnProcess
     )
     # Re-rooted into THIS worker's copy, as a mutant's tests are: the primary sandbox's files
     # would prove the primary copy green and say nothing about this one.
@@ -842,7 +844,7 @@ function New-PSMutationGreenJob {
         })
     # Every failing test is wanted here, not the first: this is a refusal the reader has to act
     # on, and it is paid once per run rather than once per mutant.
-    $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $tests -SandboxRoot $WorkerRoot -RecordAllKillers -Process:$Process
+    $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $tests -SandboxRoot $WorkerRoot -RecordAllKillers -Process:$Process -OwnProcess:$OwnProcess
     return [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $ps; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
 }
 
@@ -886,11 +888,12 @@ function Invoke-PSMutationGreenRound {
         [Parameter(Mandatory)] [string[]]$Root,
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [Parameter(Mandatory)] [int]$TimeoutSeconds,
+        [switch]$OwnProcess,
         [switch]$Again
     )
     $w = 0
     $jobs = @(foreach ($s in $Suite) {
-            New-PSMutationGreenJob -Suite $s -WorkerId $w -WorkerRoot $Root[$w] -SandboxRoot $SandboxRoot -Process:($Root.Count -gt 1)
+            New-PSMutationGreenJob -Suite $s -WorkerId $w -WorkerRoot $Root[$w] -SandboxRoot $SandboxRoot -Process:($Root.Count -gt 1) -OwnProcess:$OwnProcess
             $w++
         })
     foreach ($job in $jobs) {
@@ -950,13 +953,20 @@ function Assert-PSMutationWorkerGreen {
     $roots = [string[]]@(@($SandboxRoot) + @($WorkerSandbox))
     $round = @{ Root = $roots; SandboxRoot = $SandboxRoot; TimeoutSeconds = $TimeoutSeconds }
     $suites = Get-PSMutationSuiteGroup -Candidates $Candidates -TestsByFile $TestsByFile -AllTests $AllTests
+    # The suites that mutants of a class or enum run. Timed in a new process, as those run, where
+    # nothing is compiled yet: a limit from a process that already ran them can be too short, and a
+    # mutant that runs out of time counts as killed.
+    $ofType = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($file in (Get-PSMutationTypeFile -Path @($Candidates | ForEach-Object { $_.File } | Select-Object -Unique))) {
+        [void]$ofType.Add((Get-PSMutationCoveringSuite -File $file -TestsByFile $TestsByFile -AllTests $AllTests) -join "`n")
+    }
     $bySuite = @{}
     foreach ($suite in $suites) {
         # Timed across ALL workers, so it is the slowest copy's time: the clock stops after the last
         # job. Measured under the same parallel load the mutants will run under, which is what makes
         # it the right basis for their deadlines.
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
-        $fault = Invoke-PSMutationGreenRound @round -Suite @(foreach ($r in $roots) { , $suite })
+        $fault = Invoke-PSMutationGreenRound @round -OwnProcess:$ofType.Contains($suite -join "`n") -Suite @(foreach ($r in $roots) { , $suite })
         if ($fault) { throw $fault }
         $bySuite[$suite -join "`n"] = $clock.Elapsed.TotalSeconds
     }

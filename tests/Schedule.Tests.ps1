@@ -6,9 +6,11 @@ BeforeAll {
     . (Join-Path $src 'PSMutation.Verdict.ps1')
     . (Join-Path $src 'PSMutation.Schedule.ps1')
 
-    # One mutant per letter, whose covering tests that letter names.
+    # One mutant per letter, whose covering tests that letter names. A capital is a mutant whose run
+    # gets a process of its own.
     function NewSchedule([string]$Suites = 'aaa', [int]$Workers = 1) {
-        New-PSMutationSchedule -Workers $Workers -Suite ([string[]]$Suites.ToCharArray())
+        New-PSMutationSchedule -Workers $Workers -Suite ([string[]]$Suites.ToLowerInvariant().ToCharArray()) `
+            -OwnProcess ([bool[]]@(foreach ($c in $Suites.ToCharArray()) { [char]::IsUpper($c) }))
     }
 
     # What an idle worker does next, as 'Mutant 3', 'Check 3' or 'None'.
@@ -320,6 +322,30 @@ Describe 'a worker that is gone before its check' {
         [object]::ReferenceEquals($s.Worker[0].Shell, $new) | Should-BeTrue
     }
 
+    It 'keeps the mutants that had a process of their own, whatever the next shell is' {
+        # Each of them gets another one. Taken for a lost process, they would start over every time.
+        $s = NewSchedule 'AAAA'
+        foreach ($n in 1, 2, 3) { Register-PSMutationShell -Schedule $s -WorkerId 0 -Shell ([object]::new()); Run $s }
+        $s.Worker[0].Open.Count | Should-Be 3
+        # One of the other kind among them did leave its traces in the process that is gone.
+        $s = NewSchedule 'Aa'
+        Run $s -Index 0
+        Run $s -Index 1
+        Register-PSMutationShell -Schedule $s -WorkerId 0 -Shell ([object]::new())
+        $s.Worker[0].Open.Count | Should-Be 0
+    }
+
+    It 'checks the mutants of a shared process before one with its own, though the tests are the same' {
+        # That one ends the shared process, and what the mutants left in it goes unseen.
+        $s = NewSchedule 'aaAAa'
+        Run $s; Run $s
+        Next $s | Should-Be 'Check 1'
+        $null = Check $s $true
+        Next $s | Should-Be 'Mutant 2'
+        Run $s; Run $s
+        Next $s | Should-Be 'Check 3'
+    }
+
     It 'takes another shell as it is when no mutant waited' {
         $s = NewSchedule
         Register-PSMutationShell -Schedule $s -WorkerId 0 -Shell ([object]::new())
@@ -349,7 +375,7 @@ Describe 'a worker that is gone before its check' {
 
 Describe 'New-PSMutationSchedule' {
     It 'has nothing to do without mutants' {
-        $s = New-PSMutationSchedule -Workers 2 -Suite @()
+        $s = New-PSMutationSchedule -Workers 2 -Suite @() -OwnProcess @()
         $s.InFlight.Count | Should-Be 2
         $s.Worker.Count | Should-Be 2
         $step = Get-PSMutationNextStep -Schedule $s -WorkerId 1
@@ -415,7 +441,8 @@ Describe 'what a worker remembers' {
     }
 
     It 'tells tests apart whose paths differ only in case' {
-        $s = NewSchedule 'aA'
+        # Not through NewSchedule, where a capital says something else.
+        $s = New-PSMutationSchedule -Workers 1 -Suite @('a', 'A') -OwnProcess @($false, $false)
         Run $s
         Next $s | Should-Be 'Check 0'
         $null = Check $s $true

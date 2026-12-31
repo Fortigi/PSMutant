@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PSMutant.psm1'
-    ModuleVersion     = '0.11.2'
+    ModuleVersion     = '0.11.3'
     GUID              = '9c19f399-e58d-4087-829a-22e5a7ec3282'
     Author            = 'Fortigi'
     CompanyName       = 'Fortigi'
@@ -40,22 +40,12 @@
             Tags         = @('mutation-testing', 'testing', 'pester', 'ast', 'quality', 'test-quality', 'coverage')
             LicenseUri   = 'https://github.com/Fortigi/PSMutant/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
-            ReleaseNotes = 'PSMutant 0.11.2
+            ReleaseNotes = 'PSMutant 0.11.3
 
-- With several workers, tests that use the same file in the temp folder no longer cause wrong kills.
-- A run with several workers normally leaves no files in the temp folder any more.
-- -ChangedFile no longer misses a file that mutate reaches through a link to another drive for the same project.
-- The line about changed files that are not on disk is shown with -Quiet too.
-- In the SARIF log, a file with a space, a # or a % in its name is found again.
-- A report that PowerShell would cut off is refused.
-- A file named twice in mutate, once through a folder link, is refused.
-- On Linux, a pattern no longer leaves out a file whose path differs from another only in capitals.
-- A link to a whole drive in sandboxSubtrees is refused.
-- A run stops when coverage of a file with [ ] in its name cannot be trusted.
-- A folder whose name starts with two dots and an invisible character is no longer refused as outside the project.
-- The message is clear when Windows does not say which drive a link leads to.
+- Mutants in a class or enum get the right verdict, also when the tests reach it through another script or have a using namespace line.
+- Mutants in a file with a class or enum take longer.
 
-Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.2'
+Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.3'
         }
     }
 }

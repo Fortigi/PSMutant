@@ -922,13 +922,15 @@ more. So each mutant's tests must read the source **from disk, as it is now**:
 
 A refused run names the file and line, and says what to change.
 
-**Classes and enums need one extra step, which PSMutant takes for you.** PowerShell caches a
-compiled script by its text, and a type literal such as `[MyClass]` in a cached script stays bound to
-the first class it saw -- so a test file that never changes would test every mutant against the
-original class. When a mutate file defines a class or an enum, each covering test file in the
-sandbox gets one line appended for each mutant, `# psmutant mutant <id> ...`, and is restored
-afterwards. Line numbers are unchanged. Two things notice the line: a test that reads or hashes its
-own file, and a signed test file under an `AllSigned` execution policy.
+**A mutant in a file with a class or enum gets a PowerShell process of its own.** PowerShell remembers, for the
+life of a process, which class a script means by `[MyClass]`. In a process that has seen the original
+class, the tests, or a script they call, can go on using that one. A new process has seen nothing, so
+each of these mutants is tested as you would test it by hand.
+
+That takes longer: about two seconds for each mutant in a small project, for starting PowerShell and loading
+Pester. Each new process also compiles every file the tests load: with a hundred files it was 3.5 seconds
+on Windows. It applies only to mutants in files that define a class or enum. If such a run takes too long, put the
+classes in files without other code, and use `workers`, `-ChangedFile` or `-Incremental`.
 
 ## Development
 

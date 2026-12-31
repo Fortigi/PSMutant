@@ -26,12 +26,17 @@ function New-PSMutationSchedule {
         [Parameter(Mandatory)] [int]$Workers,
         # The covering tests of each candidate, as one text, in candidate order. Candidates with the
         # same text run the same tests.
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Suite
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Suite,
+        # For each candidate, whether its run gets a process that nothing else runs in.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [bool[]]$OwnProcess
     )
+    # Two kinds of run never share a check: one in a new process says nothing about what the mutants
+    # before it left behind in theirs. So the same tests count as other tests there.
+    $Suite = [string[]]@(for ($i = 0; $i -lt $Suite.Count; $i++) { "$($OwnProcess[$i]) $($Suite[$i])" })
     $pending = [System.Collections.Generic.List[int]]::new()
     foreach ($s in $Suite) { $pending.Add($pending.Count) }
     return [pscustomobject]@{
-        InFlight = [object[]]::new($Workers); Parked = @{}; Retired = 0; Suite = $Suite
+        InFlight = [object[]]::new($Workers); Parked = @{}; Retired = 0; Suite = $Suite; OwnProcess = $OwnProcess
         # The mutants no worker has taken, in candidate order. A worker always takes the first. Letting it
         # stay with its tests saves checks in a project with a few mutants per file, but not many, and it
         # runs different test files side by side all the time: the ones that share a file in the temp
@@ -230,7 +235,8 @@ function Undo-PSMutationUnconfirmed {
 function Register-PSMutationShell {
     # Note the shell in which this worker starts a run. When it is another one than the waiting mutants ran
     # in, the process ended at the last moment and a new one took its place. A check there passes
-    # whatever they left behind, so they start over.
+    # whatever they left behind, so they start over. Not the ones that had a process of their own, which
+    # is gone with everything in it: for those the check looks only at what is left outside a process.
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Schedule, [Parameter(Mandatory)] [int]$WorkerId,
@@ -238,7 +244,8 @@ function Register-PSMutationShell {
         [AllowNull()] $Shell)
     if ($null -eq $Shell) { return }
     $me = $Schedule.Worker[$WorkerId]
-    if ($me.Open.Count -gt 0 -and -not [object]::ReferenceEquals($me.Shell, $Shell)) {
+    $shared = @(foreach ($o in $me.Open) { if (-not $Schedule.OwnProcess[$o.Index]) { $o } })
+    if ($shared.Count -gt 0 -and -not [object]::ReferenceEquals($me.Shell, $Shell)) {
         Undo-PSMutationUnconfirmed -Schedule $Schedule -WorkerId $WorkerId -LastEndedIt
         Register-PSMutationReplaced -Schedule $Schedule -WorkerId $WorkerId
     }
