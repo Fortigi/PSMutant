@@ -435,6 +435,9 @@ Describe 'Complete-PSMutationBaselineSweep' {
         $schedule.Runs -join ',' | Should-Be '0:Complete,,2:Crashed'
         $schedule.Received | Should-Be 2
         @($schedule.InFlight | Where-Object { $null -ne $_ }).WorkerId | Should-Be 1
+        # The slots that are free now are no worker 0: only the one that still runs is looked at again.
+        Complete-PSMutationBaselineSweep -Schedule $schedule
+        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 4
     }
 }
 

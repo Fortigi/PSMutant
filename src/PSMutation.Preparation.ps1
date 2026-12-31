@@ -876,7 +876,7 @@ function Get-PSMutationReloadFault {
     )
     $found = [System.Collections.Generic.List[string]]::new()
     $addType = @{}
-    foreach ($file in @(@($MutateFiles) + @($TestFiles) | Select-Object -Unique)) {
+    foreach ($file in [System.Collections.Generic.HashSet[string]][string[]]($MutateFiles + $TestFiles)) {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
         foreach ($f in (Get-PSMutationUsingModuleFault -Ast $ast -File $file -SandboxRoot $SandboxRoot)) { $found.Add($f) }
         $addType[$file] = @($ast.FindAll({ param($n)
