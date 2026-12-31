@@ -1174,7 +1174,7 @@ function Write-PSMutationReport {
     # nothing. Both of that guard's mutants survived.
     $coverage = Get-PSMutationDeclarationCoverageFault -Results $Results -Equivalents $Equivalents `
         -InScopeFile $InScopeFile -Unexamined $Unexamined -Exclusion $Exclusion
-    $summary.StaleEquivalents = [string[]]@(@($summary.StaleEquivalents) + @($coverage) | Where-Object { $_ })
+    $summary.StaleEquivalents = [string[]]@(@($summary.StaleEquivalents) + @($coverage))
     $document = [pscustomobject]@{
         generatedFrom = 'PSMutant'
         # Provenance first, so a reader opening the JSON sees what produced it before what

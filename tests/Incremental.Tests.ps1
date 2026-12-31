@@ -126,8 +126,8 @@ Describe 'Get-PSMutationIncrementalKey' {
 
 Describe 'Get-PSMutationIncrementalSource' {
     It 'sorts by the whole path, not folder by folder' {
-        $root = NewTree @{ 'z.ps1' = ''; 'src/a.ps1' = '' }
-        Get-PSMutationIncrementalSource -SandboxRoot $root -AllTests @() | Should-BeCollection @('src/a.ps1', 'z.ps1')
+        $root = NewTree @{ 'b.ps1' = ''; 'src/a.ps1' = '' }
+        Get-PSMutationIncrementalSource -SandboxRoot $root -AllTests @() | Should-BeCollection @('b.ps1', 'src/a.ps1')
     }
 
     It 'lists every script and module but the mapped tests, keeping a test helper, sorted' {

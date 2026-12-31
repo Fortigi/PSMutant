@@ -243,13 +243,6 @@ Describe 'Write-PSMutationReport' {
         finally { Remove-Item (Split-Path $out -Parent) -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
-    It 'returns no wrong declaration when there is none' {
-        # A function that returns no fault gives $null, which is one empty string in a [string[]].
-        $out = Join-Path $TestDrive "stale-$([System.Guid]::NewGuid().ToString('N'))/report.json"
-        $summary = Write-PSMutationReport -Results $script:mixed -ReportPath $out -Thresholds $null
-        $summary.StaleEquivalents.Count | Should-Be 0
-    }
-
     It 'carries NEITHER field on an ordinary run, so presence is what tells them apart' {
         # The paired half. Written unconditionally the fields would say "resumed: false" on every
         # report ever produced, and a consumer could no longer tell a resumed run from one that

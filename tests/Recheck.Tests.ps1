@@ -52,13 +52,6 @@ BeforeAll {
 }
 
 Describe 'Test-PSMutationRecheckCompatible' {
-    It 'accepts the same operators in another order' {
-        # The report has them sorted; the config has them as somebody wrote them.
-        $why = Test-PSMutationRecheckCompatible -Report (Get-FakeReport -Operators @('BinaryOperator', 'StringLiteral')) `
-            -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('StringLiteral', 'BinaryOperator')
-        @($why).Count | Should-Be 0
-    }
-
     It 'accepts a report whose hashes and operators still match' {
         $why = Test-PSMutationRecheckCompatible -Report (Get-FakeReport) `
             -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('BinaryOperator')
@@ -77,9 +70,10 @@ Describe 'Test-PSMutationRecheckCompatible' {
     It 'refuses when the operator set changed' {
         # Adding an operator renumbers everything, because ids are walk positions.
         $why = Test-PSMutationRecheckCompatible -Report (Get-FakeReport) `
-            -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('BinaryOperator', 'BooleanLiteral')
+            -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('BooleanLiteral', 'BinaryOperator')
         @($why).Count | Should-Be 1
-        $why[0] | Should-BeLikeString '*operator set changed*'
+        # Sorted, as the report has them, so that the two lists show what differs and nothing else.
+        $why[0] | Should-BeLikeString "the operator set changed ('BinaryOperator' -> 'BinaryOperator, BooleanLiteral')*"
     }
 
     It 'accepts the same operator set given in a different order' {
