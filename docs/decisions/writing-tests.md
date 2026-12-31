@@ -75,7 +75,7 @@ Where a guard has no observable output, assert the absence of it
 postcondition, assert that (`Should-BeFalse -Actual (Test-Path $gone)`).
 
 **Fixture source stays classic.** The here-strings written out as a consumer's test
-files — in `tests/EndToEnd.Tests.ps1`, `tests/Mutant.Tests.ps1` and
+files — in `tests/EndToEnd.Tests.ps1`, `tests/EndToEndProjects.Tests.ps1`, `tests/Mutant.Tests.ps1` and
 `tools/Test-PSMutantPesterCompatibility.ps1` — must keep `Should -Be`, because the
 compatibility guard runs one of them under **Pester 5.8.0**, where the `Should-*`
 commands do not exist. `DisableV5` cannot reach them: every one of those files is

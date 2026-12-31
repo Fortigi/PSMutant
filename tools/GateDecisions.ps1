@@ -305,8 +305,8 @@ $script:PSMutantToolTestFile = @(
     'NullPipeline.Tests.ps1'
 )
 
-# The test files that run on the oldest PowerShell only. This one takes about as long as all others together.
-$script:PSMutantOldestVersionTestFile = @('EndToEnd.Tests.ps1')
+# The test files that run on the oldest PowerShell only. These take about as long as all others together.
+$script:PSMutantOldestVersionTestFile = @('EndToEnd.Tests.ps1', 'EndToEndProjects.Tests.ps1')
 
 # The minors that run the test files, beside the newest one of the list. Every one is too much for a job of
 # 12 minutes. The oldest differ most from the rest, and 7.4 is the first with a Test-Json that reads a whole

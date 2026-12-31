@@ -1920,7 +1920,7 @@ function Get-PSMutationWorkerCount {
 
         Clamped rather than refused, unlike most numbers here, because the worker count does not
         change the ANSWER -- a parallel run and a serial one produce identical reports, which
-        tests/EndToEnd.Tests.ps1 asserts. Refusing would fail a run over a number that is merely
+        tests/EndToEndProjects.Tests.ps1 asserts. Refusing would fail a run over a number that is merely
         optimistic, and would fail "this machine" for owning a big one.
     .OUTPUTS
         [int] between 1 and 64.

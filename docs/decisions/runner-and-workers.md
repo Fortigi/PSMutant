@@ -159,7 +159,7 @@ would fill it as fast as the serial runs do. Eight things about it are easy to u
   process a baseline run has been in.
 - **A worker's covered lines are re-keyed to the primary sandbox** in `Receive-PSMutationBaselineJob`.
   Keyed by the copy, every candidate of the primary would read as uncovered, and `coveredLinesOnly`
-  would drop it in silence. The cache-clear test in `EndToEnd.Tests.ps1` runs both arms for real.
+  would drop it in silence. The cache-clear test in `EndToEndProjects.Tests.ps1` runs both arms for real.
 - **`DurationSeconds` is the larger of the wall clock and the SUM of the per-file times, and the
   per-mutant timeout is sized on `WallSeconds` instead.** The sum was measured with the other files
   running, so multiplied by the workers it counts the load twice. Divided by the number of processes
@@ -305,7 +305,7 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
 
   *`killersFirst`* first tried the tests that had killed a mutant nearby. A test that passed alone on
   unmutated source can still fail alone on a mutant the whole file lets survive: an earlier test filled a
-  cache, so the mutated line never ran there. `EndToEnd.Tests.ps1` keeps that example. The setting was on
+  cache, so the mutated line never ran there. `EndToEndProjects.Tests.ps1` keeps that example. The setting was on
   by default from 0.8.0, off from 0.10.0, and is removed in 0.11.0. A config that still has it stops, also
   with `false`, so that nobody believes it still does something.
 
@@ -445,7 +445,7 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
   `Start-PSMutantEvaluation` / `Complete-PSMutantEvaluation` pair. Two paths would be two places a
   verdict is decided, and they would disagree in whichever case nobody tests -- which is the failure
   this module exists to find in other people's code. It is also what makes the determinism test
-  meaningful: `tests/EndToEnd.Tests.ps1` runs one fixture at `workers: 1` and `workers: 4` and
+  meaningful: `tests/EndToEndProjects.Tests.ps1` runs one fixture at `workers: 1` and `workers: 4` and
   compares the rows, and that comparison would prove nothing if the two ran different code.
 
 - **Finished mutants are RETIRED IN CANDIDATE ORDER, and that one mechanism answers three

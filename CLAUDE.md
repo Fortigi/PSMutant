@@ -301,7 +301,7 @@ More: [gates and CI](docs/decisions/gates-and-ci.md).
 - A test must fail against the broken code. Name the failure it prevents, and call what its title says.
 - A covering suite needs only `src/`, `tests/` and `schemas/`, and is cheap: mock the
   child, and let an existing test carry a new check before starting another worker process.
-  `EndToEnd.Tests.ps1` and `Mutant.Tests.ps1` are not covering suites.
+  `EndToEnd.Tests.ps1`, `EndToEndProjects.Tests.ps1` and `Mutant.Tests.ps1` are not covering suites.
 - "This is filtered" needs one filtered and one kept item in the same call, through the real entry point.
 - Suites run beside themselves: never write `$env:` or name a fixture after `$PID`; use a GUID. Fixture
   paths are absolute and under temp.

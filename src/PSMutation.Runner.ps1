@@ -925,7 +925,7 @@ function Invoke-PSMutationLoop {
         A serial run is a pool of ONE worker through this same scheduler, not a separate simpler
         route. Two paths would be two places where a verdict is decided, and they would disagree
         in whichever case nobody tests -- so `workers` changes how many mutants are in flight and
-        nothing else. The report is identical either way, which tests/EndToEnd.Tests.ps1 asserts
+        nothing else. The report is identical either way, which tests/EndToEndProjects.Tests.ps1 asserts
         by running the same fixture both ways and comparing.
 
         Each worker owns its own sandbox copy and its own process, so nothing is

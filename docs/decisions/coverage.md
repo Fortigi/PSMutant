@@ -70,7 +70,7 @@ run's sandbox mid-baseline. The carve-out is gone, a live sandbox survives its o
   parse nest or are disjoint: after popping what ended above a line, the top is its innermost
   command.
 
-  The rule is proven against a REAL Pester coverage run in `EndToEnd.Tests.ps1`, not only against
+  The rule is proven against a REAL Pester coverage run in `EndToEndProjects.Tests.ps1`, not only against
   hand-built records in the covering suite -- the records are what make the covering suite cheap,
   and also what make it a claim about data Pester never produced. Confirmed it discriminates:
   restore the old collector and two of its four tests fail.

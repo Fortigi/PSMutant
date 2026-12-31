@@ -354,7 +354,7 @@ Describe 'Start-PSMutationBaselineJob' {
     # The text of Invoke-PSMutationWorkerFunction, run as a worker runs it, over a stand-in for the
     # sources that hands back what it was given -- in a runspace of this process, with no Pester run,
     # because every mutant of this file runs this suite. A real run in a worker process, with
-    # coverage, is proven in EndToEnd.Tests.ps1.
+    # coverage, is proven in EndToEndProjects.Tests.ps1.
     BeforeAll {
         $script:sproot = Join-Path $TestDrive 'primary'
         $script:wroot = Join-Path $TestDrive 'worker'
@@ -1394,7 +1394,7 @@ Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
     BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
     # PowerShell clears its cache of compiled script files at about 1024 entries, and a breakpoint
     # does not bind to a compile made after the clear. A Pester run of its own for each test file
-    # sets the breakpoints again. The real cache clear is in EndToEnd.Tests.ps1; here Pester is
+    # sets the breakpoints again. The real cache clear is in EndToEndProjects.Tests.ps1; here Pester is
     # mocked, and the point is how the runs are split and joined.
     BeforeAll {
         function script:Run([string]$Result, [int[]]$Hit, [int[]]$Miss, [object[]]$Failed) {
