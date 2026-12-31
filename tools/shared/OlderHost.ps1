@@ -101,30 +101,40 @@ function Install-GateRuntime {
         [Parameter(Mandatory)] [string]$Root
     )
     $name = $IsWindows ? 'pwsh.exe' : 'pwsh'
+    # In full, because .NET does not follow Set-Location.
+    $Root = (Resolve-Path -LiteralPath $Root).ProviderPath
     $dir = Join-Path $Root $PSVersion
     $exe = Join-Path $dir $name
     if (Test-Path -LiteralPath $exe) { return $exe }
 
     # Unpacked beside its place and moved there when it is whole. A download that was cut off would
-    # otherwise leave a pwsh without its libraries, which counts as installed ever after.
-    $new = "$dir.new"
-    foreach ($old in $new, $dir) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
-    New-Item -ItemType Directory -Path $new -Force | Out-Null
+    # otherwise leave a pwsh without its libraries, which counts as installed ever after. Under a name of
+    # its own, so that two runs at once do not write in each other's folder.
+    $new = "$dir.$([guid]::NewGuid().ToString('N'))"
     $archive = Get-GateRuntimeArchive -PSVersion $PSVersion
-    $file = Join-Path $Root $archive.Name
-    Invoke-WebRequest -Uri $archive.Uri -OutFile $file -UseBasicParsing
-    if ($archive.Name.EndsWith('.zip')) {
-        # Not an external unzip: some write the paths under lib/ as names with a backslash in them, and
-        # that PowerShell starts and then cannot find an assembly.
-        Expand-Archive -LiteralPath $file -DestinationPath $new -Force
+    $file = "$new.$($archive.Name)"
+    try {
+        $null = [System.IO.Directory]::CreateDirectory($new)
+        Invoke-WebRequest -Uri $archive.Uri -OutFile $file -UseBasicParsing
+        if ($archive.Name.EndsWith('.zip')) {
+            # .NET rather than Expand-Archive, which reads [ ] in the folder's name as a pattern, and rather
+            # than an external unzip: some write the paths under lib/ as names with a backslash in them.
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($file, $new)
+        }
+        else {
+            tar -xzf $file -C $new
+            if ($LASTEXITCODE -ne 0) { throw "tar failed to unpack $($archive.Name) (exit $LASTEXITCODE)." }
+            chmod +x (Join-Path $new $name)
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $new $name))) { throw "PowerShell $PSVersion unpacked without a $name." }
+        # Another run may have put it there in the meantime.
+        if (-not (Test-Path -LiteralPath $exe)) {
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+            [System.IO.Directory]::Move($new, $dir)
+        }
     }
-    else {
-        tar -xzf $file -C $new
-        if ($LASTEXITCODE -ne 0) { throw "tar failed to unpack $($archive.Name) (exit $LASTEXITCODE)." }
-        chmod +x (Join-Path $new $name)
+    finally {
+        foreach ($left in $new, $file) { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Recurse -Force } }
     }
-    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-    if (-not (Test-Path -LiteralPath (Join-Path $new $name))) { throw "PowerShell $PSVersion unpacked without a $name." }
-    Move-Item -LiteralPath $new -Destination $dir
     return $exe
 }

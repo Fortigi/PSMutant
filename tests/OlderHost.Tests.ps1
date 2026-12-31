@@ -24,8 +24,9 @@ Describe 'Install-GateRuntime' {
     BeforeEach {
         $script:serve = $script:archive
         $script:asked = [System.Collections.Generic.List[string]]::new()
-        $script:root = Join-Path $script:work ([guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType Directory -Path $script:root
+        # With brackets, which many commands read as a pattern.
+        $script:root = Join-Path $script:work "[a] $([guid]::NewGuid().ToString('N'))"
+        $null = [System.IO.Directory]::CreateDirectory($script:root)
     }
     AfterAll { Remove-Item -LiteralPath $script:work -Recurse -Force }
 
@@ -45,7 +46,7 @@ Describe 'Install-GateRuntime' {
         $script:serve = Join-Path $script:work 'broken'
         Set-Content -LiteralPath $script:serve -Value 'no archive'
         { Install-GateRuntime -PSVersion '7.0.13' -Root $script:root 2>$null } | Should-Throw
-        Test-Path -LiteralPath (Join-Path $script:root '7.0.13') | Should-BeFalse
+        @(Get-ChildItem -LiteralPath $script:root).Count | Should-Be 0
         # The next run gets it as if nothing had happened.
         $script:serve = $script:archive
         Test-Path -LiteralPath (Install-GateRuntime -PSVersion '7.0.13' -Root $script:root) | Should-BeTrue

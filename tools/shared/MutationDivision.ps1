@@ -37,7 +37,11 @@ function Get-GateMutationPart {
 }
 
 function Get-GateMutationPartConfig {
-    # The self config narrowed to one part's files, with every other setting unchanged.
+    # The self config narrowed to one part's files, with every other setting unchanged. Its comments and
+    # its $schema key stay behind.
+    #
+    # Whether the config may be divided is the caller's question. With coveredLinesOnly on, a part leaves
+    # out what only another part's tests reach, so the caller refuses that or looks at what was left out.
     #
     # Everything not narrowed is copied, rather than a list of keys worth copying: a setting added
     # to the self config later then applies to the parts too, instead of being dropped in silence.
