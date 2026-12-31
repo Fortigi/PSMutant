@@ -591,10 +591,6 @@ A **loop-condition guard** drops any candidate inside a `while`/`for`/`do` condi
 flipped comparison can never spin an infinite loop — which is what makes in-process
 execution safe and fast.
 
-The list a `foreach` statement goes through is left out by the same guard, although it cannot loop forever. In
-`foreach ($x in $items | Where-Object { $_.Size -gt 10 })` the `-gt` gets no mutant, and no line of the run says so
-([#459](https://github.com/Fortigi/PSMutant/issues/459)). Mutating it would change every user's score, so it waits for a 1.0.
-
 **Mutated code that reaches `exit`** cannot end the run. Reached inside a test, or a `BeforeAll`,
 it fails that test and the mutant is killed; reached while tests are being discovered, it is a
 `RuntimeError` as above; at the top of a file a test dot-sources, it ends only that file.
