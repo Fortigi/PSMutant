@@ -1512,17 +1512,6 @@ Describe 'a worker in a process of its own (#256)' {
             $script:real | Should-Be 'True 2000'
         }
 
-        It 'says what went wrong when a worker that lives cannot set its debugger' {
-            $script:realThread = ${function:Start-PSMutationThread}
-            Mock Start-PSMutationThread { & $script:realThread -Target $Target -Method $Method -Argument $Argument }
-            Mock Start-PSMutationThread { [System.Threading.Tasks.Task]::FromException([System.InvalidOperationException]::new('No debugging here.')) } -ParameterFilter { $Method.Name -eq 'SetDebugMode' }
-            # One attempt: each takes two seconds.
-            $keep = $script:PSMutationWorkerStartAttempts
-            $script:PSMutationWorkerStartAttempts = 1
-            try { { Get-PSMutationWarmShell -WorkerId 36 -WarningAction SilentlyContinue } | Should-Throw -ExceptionMessage 'Worker 36 could not start 1 times in a row: *No debugging here.*Its process was still running.' }
-            finally { $script:PSMutationWorkerStartAttempts = $keep }
-        }
-
         It 'stops after its attempts, says so, and leaves no process behind' {
             Mock New-PSMutationWorkerRunspace { New-FailedStart -WorkerId $WorkerId -Failure 'Debugger' }
             # Ends the test when nothing else stops the attempts, instead of waiting for a time limit.
@@ -1533,6 +1522,17 @@ Describe 'a worker in a process of its own (#256)' {
             Should-Invoke New-PSMutationWorkerRunspace -Exactly $script:PSMutationWorkerStartAttempts
             $script:PSMutationWarmProcess.ContainsKey(32) | Should-BeFalse
             $script:PSMutationWarmShell.ContainsKey(32) | Should-BeFalse
+        }
+
+        It 'says what went wrong when a worker that lives cannot set its debugger' {
+            $script:realThread = ${function:Start-PSMutationThread}
+            Mock Start-PSMutationThread { & $script:realThread -Target $Target -Method $Method -Argument $Argument }
+            Mock Start-PSMutationThread { [System.Threading.Tasks.Task]::FromException([System.InvalidOperationException]::new('No debugging here.')) } -ParameterFilter { $Method.Name -eq 'SetDebugMode' }
+            # After the test above, which ends when nothing else stops the attempts. One attempt: each takes two seconds.
+            $keep = $script:PSMutationWorkerStartAttempts
+            $script:PSMutationWorkerStartAttempts = 1
+            try { { Get-PSMutationWarmShell -WorkerId 36 -WarningAction SilentlyContinue } | Should-Throw -ExceptionMessage 'Worker 36 could not start 1 times in a row: *No debugging here.*Its process was still running.' }
+            finally { $script:PSMutationWorkerStartAttempts = $keep }
         }
 
         It 'says how the process of a failed start ended, and what it wrote<Name>' -ForEach @(
