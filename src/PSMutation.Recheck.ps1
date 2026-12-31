@@ -126,7 +126,7 @@ function Get-PSMutationMergeFault {
         $faults.Add('the baseline records nothing about its test files, so there is no way to tell whether a carried-over status still holds -- run the full set once to regenerate it')
         return , $faults.ToArray()
     }
-    foreach ($name in (@($BaselineTests.PSObject.Properties.Name) | Where-Object { $_ } | Sort-Object)) {
+    foreach ($name in ($BaselineTests.PSObject.Properties.Name | Sort-Object)) {
         if (-not $CurrentTests.ContainsKey($name)) {
             $faults.Add("$name was in the baseline and is gone -- every mutant it killed is carried over unverified, and a deleted test is exactly what revives one")
             continue
@@ -425,7 +425,7 @@ function Test-PSMutationRecheckCompatible {
     # It is reachable without any concurrency at all -- a scoped local run and a full run sharing
     # the default reportPath is enough -- which is why it is checked here rather than left to the
     # advice that concurrent runs should choose distinct paths.
-    foreach ($name in (@($Report.sourceHashes.PSObject.Properties.Name) | Where-Object { $_ } | Sort-Object)) {
+    foreach ($name in ($Report.sourceHashes.PSObject.Properties.Name | Sort-Object)) {
         if (-not $SourceHashes.ContainsKey($name)) {
             $reasons.Add("$name is in the report but not in this run's mutate set -- the report describes a different run, and its survivors for that file cannot be re-evaluated here")
         }
