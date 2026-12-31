@@ -928,6 +928,7 @@ Every worker is one PowerShell process serving many mutants. So each mutant's te
 | `. $PSScriptRoot/../src/Thing.ps1` in a `BeforeAll` (dot-source) | yes |
 | `Import-Module $PSScriptRoot/../src/Thing.psm1`, with or without `-Force` | yes -- PSMutant unloads every module loaded from its sandbox before each mutant |
 | code that defines a PowerShell `class` or `enum`, loaded either way above | yes -- see below |
+| `. ./src/Thing.ps1`, by the current folder | **no** -- it reads your own file and not the mutant, so the mutants survive. Use `$PSScriptRoot` |
 | `using module ../src/Thing.psm1` | **no** -- refused. PowerShell keeps the first version it loads for the life of the process, even across runspaces |
 | a mutant inside an `Add-Type` call | **no** -- refused. A compiled type cannot be compiled again in the process; only the opt-in `StringLiteral` operator reaches one |
 

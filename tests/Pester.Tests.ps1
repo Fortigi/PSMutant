@@ -1115,10 +1115,14 @@ Describe 'the runspaces of ended workers' {
         $log -join ',' | Should-Be 'shell,runspace'
     }
 
-    It 'are left alone until they know that the process is gone' {
+    It 'are left alone until they know that the process is gone, when <State>' -ForEach @(
+        @{ State = 'Opened' }
+        # One that did not answer in time when it was asked to close.
+        @{ State = 'Closing' }
+    ) {
         # Disposed before that, it waits for the process forever. Never disposed, it keeps its threads.
         $released = [System.Collections.Generic.List[string]]::new()
-        $parked = Add-Parked -State 'Opened' -Log $released
+        $parked = Add-Parked -State $State -Log $released
         Clear-PSMutationRetiredRunspace
         $released.Count | Should-Be 0
         $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeTrue
@@ -1182,6 +1186,14 @@ Describe 'Start-PSMutationWorkerProcess' {
         Mock Get-PSMutationShellPath { throw "no pwsh in $Folder" }
         { Start-PSMutationWorkerProcess -WorkerId 77 } | Should-Throw -ExceptionMessage "no pwsh in $PSHOME"
         @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-77-*").Count | Should-Be 0
+    }
+
+    It 'names the folder and leaves none behind when the process does not start' {
+        # As when the current folder is gone. A program that is not there fails the same call.
+        Mock Get-PSMutationShellPath { Join-Path $TestDrive 'no-pwsh-here' }
+        { Start-PSMutationWorkerProcess -WorkerId 78 } |
+            Should-Throw -ExceptionMessage "PSMutant could not start a PowerShell process in $((Get-Location -PSProvider FileSystem).ProviderPath)*"
+        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-78-*").Count | Should-Be 0
     }
 }
 

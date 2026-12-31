@@ -541,6 +541,14 @@ Describe 'the schema the validator reads' {
         (Get-PSMutationConfigSchemaPath) | Should-BeLikeString '*schemas*config.schema.json'
     }
 
+    It 'finds it from any current location' {
+        $here = Get-PSMutationConfigSchemaPath
+        Push-Location Env:
+        try { Get-PSMutationConfigSchemaPath | Should-Be $here }
+        finally { Pop-Location }
+        Test-Path -LiteralPath $here | Should-BeTrue
+    }
+
     It 'reads the schema once and remembers it' {
         # Not a performance assertion. The cache is the only thing standing between one file
         # read and one per config key checked, and a mutant that disables it is invisible in

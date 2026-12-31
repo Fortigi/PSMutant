@@ -44,7 +44,8 @@ function Get-PSMutationConfigSchemaPath {
     [OutputType([string])]
     [CmdletBinding()]
     param()
-    return (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'schemas' -AdditionalChildPath 'v1', 'config.schema.json')
+    # Not Join-Path: when the session is in Env: or Function:, -AdditionalChildPath drops all parts but the last.
+    return [System.IO.Path]::Combine((Split-Path -Parent $PSScriptRoot), 'schemas', 'v1', 'config.schema.json')
 }
 
 function Get-PSMutationConfigSchema {

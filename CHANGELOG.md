@@ -31,6 +31,8 @@ without it is told so at the start.
 **After a `cd`, a test that reads a file by a relative path passes for the mutants too.** They ran in the folder PowerShell
 was started in, and the run was refused because a test failed there.
 
+**A run that is started from `Env:` or `Function:` works.** It stopped with a message about a missing schema.
+
 **A second run in the same session finds the mutants in a class or enum again.** PowerShell remembered the class of the
 first run, so its lines looked as if no test ran them. The second run then checked fewer mutants, or none.
 
