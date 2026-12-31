@@ -541,6 +541,14 @@ Describe 'the schema the validator reads' {
         (Get-PSMutationConfigSchemaPath) | Should-BeLikeString '*schemas*config.schema.json'
     }
 
+    It 'finds it from any current location' {
+        $here = Get-PSMutationConfigSchemaPath
+        Push-Location Env:
+        try { Get-PSMutationConfigSchemaPath | Should-Be $here }
+        finally { Pop-Location }
+        Test-Path -LiteralPath $here | Should-BeTrue
+    }
+
     It 'reads the schema once and remembers it' {
         # Not a performance assertion. The cache is the only thing standing between one file
         # read and one per config key checked, and a mutant that disables it is invisible in
@@ -2072,20 +2080,6 @@ Describe 'Get-PSMutationModeFault with -ChangedFile' {
     It 'permits a scoped run on its own' {
         Get-PSMutationModeFault -ListOnly $false -Recheck $false -UpdateBaseline $false `
             -MergeIntoBaseline $false -Changed $true | Should-Be ''
-    }
-}
-
-Describe 'Test-PSMutationCoverageNeeded with nothing to mutate' {
-    It 'skips the tracer when the scope matched no file' {
-        # Nothing to instrument, and Pester would be handed an empty coverage target.
-        Test-PSMutationCoverageNeeded -CoveredLinesOnly $true -Recheck $false -HasMutateFile $false |
-            Should-BeFalse
-    }
-
-    It 'still instruments when there IS something, all else equal' {
-        # The pair, so the row above cannot pass by the function ignoring its other arguments.
-        Test-PSMutationCoverageNeeded -CoveredLinesOnly $true -Recheck $false -HasMutateFile $true |
-            Should-BeTrue
     }
 }
 

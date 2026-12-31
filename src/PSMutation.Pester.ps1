@@ -878,7 +878,12 @@ function Start-PSMutationWorkerProcess {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $proc = [System.Diagnostics.Process]::Start($start)
+    try { $proc = [System.Diagnostics.Process]::Start($start) }
+    catch {
+        # Nobody else knows this folder yet.
+        Remove-PSMutationSandbox -SandboxRoot $dir
+        throw "PSMutant could not start a PowerShell process in $($start.WorkingDirectory): $($_.Exception.Message)"
+    }
     $proc.StandardInput.Close()
     # Readable while it is open, for the message about a worker that ended.
     $errorFile = [System.IO.File]::Open((Join-Path $dir 'stderr'), [System.IO.FileMode]::CreateNew,

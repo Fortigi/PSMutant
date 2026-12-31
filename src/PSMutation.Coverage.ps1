@@ -278,6 +278,33 @@ function Select-PSMutationCandidate {
     return [pscustomobject]@{ Candidates = $out.ToArray(); PerFile = $perFile.ToArray(); Uncovered = $uncovered.ToArray(); Unchanged = $unchanged.ToArray(); IgnoredCall = $ignoredCall.ToArray() }
 }
 
+function Test-PSMutationWithinReach {
+    <#
+    .SYNOPSIS
+        Whether another test file could still reach one of these uncovered candidates. Pure.
+    .DESCRIPTION
+        A line that no command spans, such as a `param()` default, reads as uncovered whatever runs. Run
+        the other test files for that and every file with such a line would wait for all of them. A file
+        that no run instrumented says nothing about its lines, so it counts as within reach.
+    .PARAMETER Coverable
+        The lines a command spans, whether it ran or not: file -> set of line numbers.
+    #>
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Uncovered,
+        [Parameter(Mandatory)] [hashtable]$Coverable
+    )
+    foreach ($file in $Uncovered | Group-Object -Property File) {
+        if (-not $Coverable.ContainsKey([System.IO.Path]::GetFullPath($file.Name))) { return $true }
+        $ranges = @(Get-PSMutationParamAttributeRange -Path $file.Name)
+        foreach ($c in $file.Group) {
+            if (Test-PSMutantCovered -Candidate $c -CoveredLines $Coverable -AttributeRanges $ranges) { return $true }
+        }
+    }
+    return $false
+}
+
 function Split-PSMutationCandidateByCoverage {
     <#
     .SYNOPSIS
@@ -349,6 +376,21 @@ function ConvertTo-PSMutationUnexaminedRow {
                 Description = $_.Description
             }
         })
+}
+
+function Get-PSMutationScopedTest {
+    # The test files that cover any of these mutate files, in the config's order. Pure. All of them for the
+    # files of a whole run, and none when there is nothing to mutate.
+    [OutputType([string[]], [object[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$File,
+        [Parameter(Mandatory)] [hashtable]$TestsByFile,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$AllTests
+    )
+    $wanted = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($f in $File) { $wanted.UnionWith([string[]](Get-PSMutationCoveringSuite -File $f -TestsByFile $TestsByFile -AllTests $AllTests)) }
+    return , [string[]]@($AllTests | Where-Object { $wanted.Contains($_) })
 }
 
 function Get-PSMutationCoveringSuite {

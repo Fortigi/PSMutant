@@ -12,6 +12,8 @@ BeforeAll {
     # equivalent, which the report then shows as a stale declaration rather than as a race.
     $script:tag = [System.Guid]::NewGuid().ToString('N')
     $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
+    . (Join-Path $src 'PSMutation.Config.ps1')
+    . (Join-Path $src 'PSMutation.Operators.ps1')
     . (Join-Path $src 'PSMutation.Sandbox.ps1')
     . (Join-Path $src 'PSMutation.Operators.ps1')
     . (Join-Path $src 'PSMutation.Pester.ps1')
@@ -76,6 +78,8 @@ Describe 'Invoke-PSMutationBaselineFile' {
         $r = Invoke-PSMutationBaselineFile -TestPath 'a.Tests.ps1' -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir -Coverage
         $r.Result | Should-Be 'Failed'
         @($r.Covered[$script:key] | Sort-Object) -join ',' | Should-Be '3,7'
+        # With the lines of the commands that did not run.
+        @($r.Coverable[$script:key] | Sort-Object) -join ',' | Should-Be '3,5,7'
         @($r.Failed | ForEach-Object { "$($_.Name)=$($_.Why)" }) -join ' | ' | Should-Be 'A.one=bad a | A.two='
         $r.Seconds | Should-BeGreaterThanOrEqual 0
         Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
@@ -111,8 +115,8 @@ Describe 'Invoke-PSMutationBaselineFile' {
 
 Describe 'Join-PSMutationBaselineRun' {
     BeforeAll {
-        function script:RunOf([string]$Result = 'Passed', [double]$Seconds = 0, $Covered = @{}, [object[]]$Failed = @()) {
-            [pscustomobject]@{ Result = $Result; Seconds = $Seconds; Covered = $Covered; Failed = $Failed }
+        function script:RunOf([string]$Result = 'Passed', [double]$Seconds = 0, $Covered = @{}, [object[]]$Failed = @(), $Coverable = @{}) {
+            [pscustomobject]@{ Result = $Result; Seconds = $Seconds; Covered = $Covered; Coverable = $Coverable; Failed = $Failed }
         }
         function script:FailureOf([string]$Name, [string]$Why) { [pscustomobject]@{ Name = $Name; Why = $Why } }
     }
@@ -120,12 +124,13 @@ Describe 'Join-PSMutationBaselineRun' {
     It 'covers a line that any run covered, from a set or from the list a worker process sends back' {
         # The run itself makes a HashSet; one that came from a worker holds what PowerShell made
         # of it on the way, a list.
-        $here = RunOf -Covered @{ 'f1' = [System.Collections.Generic.HashSet[int]]@(3, 5) }
-        $there = RunOf -Covered @{ 'f1' = [System.Collections.ArrayList]@(5, 9); 'f2' = [System.Collections.ArrayList]@() }
+        $here = RunOf -Covered @{ 'f1' = [System.Collections.Generic.HashSet[int]]@(3, 5) } -Coverable @{ 'f1' = @(3, 5, 8) }
+        $there = RunOf -Covered @{ 'f1' = [System.Collections.ArrayList]@(5, 9); 'f2' = [System.Collections.ArrayList]@() } -Coverable @{ 'f1' = [System.Collections.ArrayList]@(5, 9) }
         $b = Join-PSMutationBaselineRun -Run $here, $there -WallSeconds 1 -Processes 2
         @($b.CoveredLines['f1'] | Sort-Object) -join ',' | Should-Be '3,5,9'
         $b.CoveredLines['f1'] -is [System.Collections.Generic.HashSet[int]] | Should-BeTrue
         $b.CoveredLines['f2'].Count | Should-Be 0
+        @($b.CoverableLines['f1'] | Sort-Object) -join ',' | Should-Be '3,5,8,9'
         $b.CoveredLines['f2'] -is [System.Collections.Generic.HashSet[int]] | Should-BeTrue
     }
 
@@ -209,11 +214,13 @@ Describe 'Receive-PSMutationBaselineJob' {
         # A worker ran the copy of the source in its own sandbox. The candidates are files of the
         # primary sandbox, and a covered line keyed by the copy would leave every one uncovered.
         $inCopy = [System.IO.Path]::GetFullPath((Join-Path $script:copy 'src/a.ps1'))
-        $run = [pscustomobject]@{ Result = 'Passed'; Seconds = 1.5; Covered = @{ $inCopy = @(3, 4) }; Failed = @() }
+        $run = [pscustomobject]@{ Result = 'Passed'; Seconds = 1.5; Covered = @{ $inCopy = @(3, 4) }; Coverable = @{ $inCopy = @(3, 4, 9) }; Failed = @() }
         $r = Receive-PSMutationBaselineJob -Job (FinishedJob -Root $script:copy -Run $run) -SandboxRoot $script:primary -State 'Complete'
         $key = [System.IO.Path]::GetFullPath((Join-Path $script:primary 'src/a.ps1'))
         @($r.Covered.Keys) -join ',' | Should-Be $key
         @($r.Covered[$key]) -join ',' | Should-Be '3,4'
+        @($r.Coverable.Keys) -join ',' | Should-Be $key
+        @($r.Coverable[$key]) -join ',' | Should-Be '3,4,9'
         $r.Result | Should-Be 'Passed'
         $r.Seconds | Should-Be 1.5
     }
@@ -831,7 +838,7 @@ Describe 'Get-PSMutationRunBaseline' {
         # timeout through Get-PSMutationTimeout, where the floor swallows any small value -- so
         # a mutant turning 0.0 into 1.0 produces the identical budget and would survive every
         # test that only looks at the run.
-        $b = Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 0 -Subtrees @('tests')
+        $b = Get-PSMutationRunBaseline -Plan $script:plan -TestPath $script:plan.AllTests -SandboxRoot $script:coverageDir -Workers 1 -Subtrees @('tests')
         $b.DurationSeconds | Should-Be 0
         $b.WallSeconds | Should-Be 0
         $b.CoveredLines.Count | Should-Be 0
@@ -840,44 +847,44 @@ Describe 'Get-PSMutationRunBaseline' {
     It 'carries no Passed flag when it did not measure' {
         # The one thing a skipped baseline did not establish. Fabricating a green verdict here
         # is the "a number nobody measured, reported as one" failure this module exists to catch.
-        $b = Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 0 -Subtrees @('tests')
+        $b = Get-PSMutationRunBaseline -Plan $script:plan -TestPath $script:plan.AllTests -SandboxRoot $script:coverageDir -Workers 1 -Subtrees @('tests')
         # The exact field list, not an absence: an absence certifies whatever the code happens
         # to return, and would still pass if the function stopped returning anything at all.
-        @($b.PSObject.Properties.Name) | Should-BeCollection @('DurationSeconds', 'WallSeconds', 'CoveredLines')
+        @($b.PSObject.Properties.Name) | Should-BeCollection @('DurationSeconds', 'WallSeconds', 'CoveredLines', 'CoverableLines')
     }
 
     It 'measures, and refuses a red suite, when asked to' {
         Mock Invoke-PSMutationBaseline { @{ Passed = $false; DurationSeconds = 3.0; CoveredLines = @{} } }
-        { Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 0 -Subtrees @('tests') -Measure -Quiet } |
+        { Get-PSMutationRunBaseline -Plan $script:plan -TestPath $script:plan.AllTests -SandboxRoot $script:coverageDir -Workers 1 -Subtrees @('tests') -Measure -Quiet } |
             Should-Throw
         Should-Invoke Invoke-PSMutationBaseline -Exactly 1
     }
 
     It 'returns the measured baseline when the suite is green' {
         Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 7.5; CoveredLines = @{ 'a.ps1' = @(1) } } }
-        $b = Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 0 -Subtrees @('tests') -Measure -Quiet
+        $b = Get-PSMutationRunBaseline -Plan $script:plan -TestPath $script:plan.AllTests -SandboxRoot $script:coverageDir -Workers 1 -Subtrees @('tests') -Measure -Quiet
         $b.DurationSeconds | Should-Be 7.5
         $b.CoveredLines.Count | Should-Be 1
     }
 
     It 'makes no worker copy when it does not measure' {
         Mock New-PSMutationWorkerSandbox { throw 'a baseline that does not run made a sandbox copy' }
-        $b = Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 3 -Subtrees @('tests')
+        $b = Get-PSMutationRunBaseline -Plan $script:plan -TestPath 't1.Tests.ps1', 't2.Tests.ps1' -SandboxRoot $script:coverageDir -Workers 3 -Subtrees @('tests')
         $b.DurationSeconds | Should-Be 0
     }
 
-    It 'runs the baseline over the worker copies it was asked for, and removes them afterwards' {
+    It 'runs the test files it is given over a copy for each worker past the first, no more than there are files, and removes the copies' {
         # The copies of the baseline are its own. Two test files that ran side by side in one tree
         # could meet in a file they both write, and a run that fails for that is not one the
         # consumer's CI ever shows.
         Mock New-PSMutationWorkerSandbox { , [string[]]@('copy1', 'copy2') }
         Mock Remove-PSMutationSandbox { }
         Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 1.0; CoveredLines = @{} } }
-        Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 2 -Subtrees 'src', 'tests' -Measure -Quiet | Out-Null
+        Get-PSMutationRunBaseline -Plan $script:plan -TestPath 't1.Tests.ps1', 't2.Tests.ps1', 't3.Tests.ps1' -SandboxRoot $script:coverageDir -Workers 5 -Subtrees 'src', 'tests' -Measure -Quiet | Out-Null
         Should-Invoke New-PSMutationWorkerSandbox -Exactly 1 -ParameterFilter {
             $Count -eq 2 -and $SandboxRoot -eq $script:coverageDir -and ($Subtrees -join ',') -eq 'src,tests'
         }
-        Should-Invoke Invoke-PSMutationBaseline -Exactly 1 -ParameterFilter { ($WorkerRoot -join ',') -eq 'copy1,copy2' }
+        Should-Invoke Invoke-PSMutationBaseline -Exactly 1 -ParameterFilter { ($WorkerRoot -join ',') -eq 'copy1,copy2' -and $TestPath.Count -eq 3 }
         Should-Invoke Remove-PSMutationSandbox -Exactly 1 -ParameterFilter { $SandboxRoot -eq 'copy1' }
         Should-Invoke Remove-PSMutationSandbox -Exactly 1 -ParameterFilter { $SandboxRoot -eq 'copy2' }
         Should-Invoke Remove-PSMutationSandbox -Exactly 2
@@ -887,7 +894,7 @@ Describe 'Get-PSMutationRunBaseline' {
         Mock New-PSMutationWorkerSandbox { , [string[]]@('copy1') }
         Mock Remove-PSMutationSandbox { }
         Mock Invoke-PSMutationBaseline { @{ Passed = $false; DurationSeconds = 1.0; CoveredLines = @{}; FailedTest = @('T') } }
-        { Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 1 -Subtrees @('tests') -Measure -Quiet } |
+        { Get-PSMutationRunBaseline -Plan $script:plan -TestPath 't1.Tests.ps1', 't2.Tests.ps1' -SandboxRoot $script:coverageDir -Workers 2 -Subtrees @('tests') -Measure -Quiet } |
             Should-Throw -ExceptionMessage 'Baseline suite is not green*'
         Should-Invoke Remove-PSMutationSandbox -Exactly 1 -ParameterFilter { $SandboxRoot -eq 'copy1' }
     }
@@ -896,9 +903,100 @@ Describe 'Get-PSMutationRunBaseline' {
         Mock New-PSMutationWorkerSandbox { , [string[]]@('copy1') }
         Mock Remove-PSMutationSandbox { }
         Mock Invoke-PSMutationBaseline { throw 'a worker process ended' }
-        { Get-PSMutationRunBaseline -Plan $script:plan -SandboxRoot $script:coverageDir -Copies 1 -Subtrees @('tests') -Measure -Quiet } |
+        { Get-PSMutationRunBaseline -Plan $script:plan -TestPath 't1.Tests.ps1', 't2.Tests.ps1' -SandboxRoot $script:coverageDir -Workers 2 -Subtrees @('tests') -Measure -Quiet } |
             Should-Throw -ExceptionMessage 'a worker process ended'
         Should-Invoke Remove-PSMutationSandbox -Exactly 1 -ParameterFilter { $SandboxRoot -eq 'copy1' }
+    }
+}
+
+Describe 'Get-PSMutationMeasuredSelection' {
+    BeforeAll {
+        $script:msDir = Join-Path $TestDrive 'measured'
+        $null = New-Item -ItemType Directory -Path $script:msDir
+        $script:msA = Join-Path $script:msDir 'a.ps1'
+        # Line 2 is a default, which no command spans.
+        "function Get-A {`n    param([int]`$n = 1)`n    `$n -gt 1`n    `$n -eq 2`n}" | Set-Content -LiteralPath $script:msA
+        $script:msB = Join-Path $script:msDir 'b.ps1'
+        'function Get-B { 1 -gt 1 }' | Set-Content -LiteralPath $script:msB
+        $script:msTest = @{}
+        foreach ($n in 'a', 'b', 'c') {
+            $script:msTest[$n] = Join-Path $script:msDir "$n.Tests.ps1"
+            '' | Set-Content -LiteralPath $script:msTest[$n]
+        }
+        function script:Measured([string[]]$Files, [switch]$NoCoverage, [switch]$NoMeasure, [string[]]$Operators = 'BinaryOperator') {
+            Get-PSMutationMeasuredSelection -Scope $Files -SandboxRoot $script:msDir -Subtrees 'src' -Workers 2 -Quiet `
+                -Plan @{ Mutate = $Files; AllTests = [string[]]@($script:msTest.b, $script:msTest.a, $script:msTest.c)
+                    TestsByFile = @{ $script:msA = @($script:msTest.a); $script:msB = @($script:msTest.b, $script:msTest.c) } } `
+                -Select @{ MutateFiles = $Files; Operators = $Operators; IgnoreCall = @() } -Measure:(-not $NoMeasure) -Coverage:(-not $NoCoverage)
+        }
+        function script:TestsOf([object[]]$Names) { @($Names | ForEach-Object { $script:msTest[$_] }) -join ',' }
+    }
+
+    BeforeEach {
+        $script:ran = [System.Collections.Generic.List[string]]::new()
+        $script:said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-PSMutationOutput { foreach ($l in $Lines) { $script:said.Add($l.Text) } }
+        Mock New-PSMutationWorkerSandbox { , [string[]]@() }
+        $script:first = @{ $script:msA = @(3) }
+        Mock Invoke-PSMutationBaseline {
+            $script:ran.Add($TestPath -join ',')
+            $all = @{ $script:msA = [System.Collections.Generic.HashSet[int]]@(3, 4); $script:msB = [System.Collections.Generic.HashSet[int]]@(1) }
+            $hit = @{}
+            if ($script:ran.Count -eq 1) { foreach ($f in $script:first.Keys) { $hit[$f] = [System.Collections.Generic.HashSet[int]][int[]]$script:first[$f] } }
+            else { $hit[$script:msA] = [System.Collections.Generic.HashSet[int]]@(4) }
+            @{ Passed = $true; DurationSeconds = 3.0; WallSeconds = 2.0; Processes = $script:ran.Count; CoveredLines = $hit; CoverableLines = $all }
+        }
+    }
+
+    It 'runs only the tests that cover the files, when these reach every line with a mutant' {
+        $script:first = @{ $script:msA = @(3, 4) }
+        $m = Measured $script:msA
+        $script:ran | Should-BeCollection @(TestsOf 'a')
+        $m.Measured | Should-BeTrue
+        $m.Selection.Candidates.Count | Should-Be 2
+        $m.Baseline.DurationSeconds | Should-Be 3
+        $script:said | Should-BeCollection @("`nPSMutant - PowerShell mutation testing (sandboxed)`n  Running baseline suite...")
+    }
+
+    It 'runs the others too, each once, when a mutant is on a line these do not reach, and keeps that mutant' {
+        $m = Measured $script:msA
+        $script:ran | Should-BeCollection @((TestsOf 'a'), (TestsOf 'b', 'c'))
+        $m.Selection.Candidates.Line | Should-BeCollection @(3, 4)
+        $m.Selection.Uncovered.Count | Should-Be 0
+        $m.Measured | Should-BeTrue
+        "$($m.Baseline.DurationSeconds) $($m.Baseline.WallSeconds) $($m.Baseline.Processes)" | Should-Be '6 4 2'
+        $script:said[1] | Should-Be '  Some mutants are on lines that these tests do not reach. Running the other 2 test file(s), which may reach them...'
+    }
+
+    It 'runs the one other test file, and leaves out a mutant that it does not reach either' {
+        $m = Measured $script:msB
+        $script:ran | Should-BeCollection @((TestsOf 'b', 'c'), (TestsOf 'a'))
+        $m.Selection.Uncovered.Count | Should-Be 1
+        $m.Selection.Candidates.Count | Should-Be 0
+    }
+
+    It 'does not run them for a mutant on a line that no command spans' {
+        $script:first = @{ $script:msA = @(3, 4) }
+        $m = Measured $script:msA -Operators 'BinaryOperator', 'NumberLiteral'
+        $m.Selection.Uncovered.Count | Should-BeGreaterThan 0
+        $script:ran.Count | Should-Be 1
+    }
+
+    It 'does not run them without the filter on covered lines' {
+        $m = Measured $script:msA -NoCoverage
+        $script:ran.Count | Should-Be 1
+        $m.Selection.Candidates.Count | Should-Be 2
+    }
+
+    It 'runs everything once, in the order of the config, for all the files' {
+        $null = Measured $script:msA, $script:msB
+        $script:ran | Should-BeCollection @(TestsOf 'b', 'a', 'c')
+    }
+
+    It 'runs no test with nothing to mutate, or when not asked to measure' {
+        (Measured @() -NoCoverage).Measured | Should-BeFalse
+        (Measured $script:msA -NoMeasure -NoCoverage).Measured | Should-BeFalse
+        $script:ran.Count | Should-Be 0
     }
 }
 

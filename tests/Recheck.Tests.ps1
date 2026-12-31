@@ -134,6 +134,25 @@ Describe 'Test-PSMutationRecheckCompatible' {
     }
 }
 
+Describe 'Get-PSMutationRecheckFile' {
+    It 'gives the mutate files with a survivor that is not declared equivalent' {
+        $root = Join-Path $TestDrive 'recheck-file'
+        $report = Join-Path $TestDrive 'recheck-file.json'
+        $row = { param($File, $Function) [pscustomobject]@{ File = $File; Id = 1; Line = 1; Function = $Function; Description = 'x -> y' } }
+        @{ survivors = @((& $row 'src/a.ps1' 'Get-A'), (& $row 'src/b.ps1' 'Get-B'), (& $row 'src/gone.ps1' 'Get-G')) } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $report
+        $mutate = @(foreach ($n in 'a', 'b', 'c') { Join-Path $root "src/$n.ps1" })
+        $declared = [pscustomobject]@{ 'src/b.ps1:Get-B:x -> y' = 'cannot be told apart' }
+        $files = Get-PSMutationRecheckFile -Mutate $mutate -RecheckFrom $report -SandboxRoot $root -Equivalents $declared
+        $files | Should-BeCollection @($mutate[0])
+        $all = Get-PSMutationRecheckFile -Mutate $mutate -RecheckFrom '' -SandboxRoot $root
+        $all | Should-BeCollection $mutate
+        $none = Get-PSMutationRecheckFile -Mutate $mutate[2] -RecheckFrom $report -SandboxRoot $root
+        $none.GetType().Name | Should-Be 'String[]'
+        $none.Count | Should-Be 0
+    }
+}
+
 Describe 'Select-PSMutationRecheckCandidate' {
     BeforeAll {
         $script:sandbox = Join-Path $TestDrive 'sb'

@@ -536,6 +536,47 @@ Describe 'ids are assigned before the coverage filter, not after' {
     }
 }
 
+Describe 'Get-PSMutationScopedTest' {
+    It 'gives the tests of the files, once each and in the order of the config' {
+        $map = @{ a = @('t2', 't1'); b = @('t1'); c = @('t3') }
+        $some = Get-PSMutationScopedTest -File 'a', 'b' -TestsByFile $map -AllTests 't1', 't3', 't2'
+        $some | Should-BeCollection @('t1', 't2')
+    }
+
+    It 'gives all of them for a file without tests of its own, and none for no file' {
+        $all = Get-PSMutationScopedTest -File 'a', 'x' -TestsByFile @{ a = @('t1') } -AllTests 't1', 't3'
+        $all | Should-BeCollection @('t1', 't3')
+        $none = Get-PSMutationScopedTest -File @() -TestsByFile @{ a = @('t1') } -AllTests 't1'
+        $none.GetType().Name | Should-Be 'String[]'
+        $none.Count | Should-Be 0
+    }
+}
+
+Describe 'Test-PSMutationWithinReach' {
+    BeforeAll {
+        $script:reach = Join-Path $TestDrive 'reach.ps1'
+        "function Get-R {`n    param(`n        [Parameter(Mandatory = `$true)]`n        [int]`$n = 1`n    )`n    `$n -gt 1`n}" | Set-Content -LiteralPath $script:reach
+        $script:all = Get-PSMutationCandidate -Path $script:reach -Operators 'BinaryOperator', 'BooleanLiteral', 'NumberLiteral'
+        function script:On([int]$Line) { @($script:all | Where-Object Line -EQ $Line) }
+    }
+
+    It 'is <Want> for <What>' -ForEach @(
+        @{ What = 'no uncovered mutant'; Lines = @(); Spanned = @(6); Want = $false }
+        @{ What = 'a line that a command spans'; Lines = @(6); Spanned = @(6); Want = $true }
+        @{ What = 'a default, which none spans'; Lines = @(4); Spanned = @(6); Want = $false }
+        @{ What = 'both'; Lines = @(4, 6); Spanned = @(6); Want = $true }
+        @{ What = 'an attribute, which follows the body'; Lines = @(3); Spanned = @(6); Want = $true }
+    ) {
+        $uncovered = @(foreach ($l in $Lines) { On $l })
+        $uncovered.Count | Should-BeGreaterThanOrEqual $Lines.Count
+        Test-PSMutationWithinReach -Uncovered $uncovered -Coverable @{ $script:reach = [System.Collections.Generic.HashSet[int]][int[]]$Spanned } | Should-Be $Want
+    }
+
+    It 'is true for a file that no run instrumented' {
+        Test-PSMutationWithinReach -Uncovered (On 4) -Coverable @{} | Should-BeTrue
+    }
+}
+
 Describe 'Get-PSMutationCoveringSuite' {
     It 'uses the file''s OWN mapping when it has one' {
         # Getting this wrong runs every mutant against the whole suite -- correct, but it turns a

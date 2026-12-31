@@ -15,6 +15,12 @@ so three workers use up to about 1.1 GB of memory instead of 0.6.
 **A run no longer hangs when a worker process ends while it starts.** PSMutant could wait for it for a minute, or
 forever. It now starts another one, and says so. Ctrl-C now also ends nearly every worker process that was still starting.
 
+**A run with `-ChangedFile` or `-RecheckFrom` no longer runs all your tests first.** It starts with the tests that cover
+the files in the run. In a project with 12 files that took 5 seconds instead of 18. The other tests run only when a mutant
+is on a line that these tests do not reach, so you see the same mutants as before. A red test of another file then
+no longer stops the run, and when no file in `mutate` changed, no test runs at all. Run your whole suite as a
+step of its own.
+
 **What you set up by hand in your session is not there for the tests any more.** Examples are a type made with
 `Add-Type`, a login that a module keeps in memory, and a global variable. With several workers this was already so. Set it up in the
 tests. Environment variables, the current folder and the culture are passed on.
@@ -24,6 +30,8 @@ without it is told so at the start.
 
 **After a `cd`, a test that reads a file by a relative path passes for the mutants too.** They ran in the folder PowerShell
 was started in, and the run was refused because a test failed there.
+
+**A run that is started from `Env:` or `Function:` works.** It stopped with a message about a missing schema.
 
 **A second run in the same session finds the mutants in a class or enum again.** PowerShell remembered the class of the
 first run, so its lines looked as if no test ran them. The second run then checked fewer mutants, or none.
