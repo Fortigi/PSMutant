@@ -92,7 +92,8 @@ function Get-PSMutationIncrementalKey {
 function Get-PSMutationIncrementalSource {
     # Every script in the sandbox that could be a covering suite's dependency: each .ps1 and .psm1,
     # less the mapped test files, which each key names on their own. A test HELPER is kept -- it is
-    # code the tests run. Repo-relative, sorted.
+    # code the tests run. Hidden ones too, which without -Force are in no key: a change to one would
+    # leave an old verdict standing. Repo-relative, sorted.
     [OutputType([string[]])]
     [CmdletBinding()]
     param(
@@ -101,10 +102,31 @@ function Get-PSMutationIncrementalSource {
     )
     $tests = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($t in $AllTests) { [void]$tests.Add([System.IO.Path]::GetFullPath($t)) }
-    $found = foreach ($f in Get-ChildItem -LiteralPath $SandboxRoot -Recurse -File -Include '*.ps1', '*.psm1') {
+    $found = foreach ($f in Get-ChildItem -LiteralPath $SandboxRoot -Recurse -File -Force -Include '*.ps1', '*.psm1') {
         if (-not $tests.Contains($f.FullName)) { ConvertFrom-PSMutationSandboxPath -Path $f.FullName -SandboxRoot $SandboxRoot }
     }
     return [string[]]@($found | Sort-Object -CaseSensitive)
+}
+
+function Get-PSMutationUnseenSource {
+    # Those of these source files whose use by a suite Pester does not show, so each counts as a dependency
+    # of every suite. A change to one then runs mutants that did not need it, and never reuses a verdict
+    # that no longer holds.
+    #   * A hidden file, on Linux and macOS one whose name starts with a dot: Pester measures none.
+    #   * One that defines a class or enum: a value of an enum, a base class or an attribute is no command.
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param(
+        # Repo-relative, as Get-PSMutationIncrementalSource gives them.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source,
+        [Parameter(Mandatory)] [string]$SandboxRoot
+    )
+    $unseen = foreach ($s in $Source) {
+        $full = Join-Path $SandboxRoot $s
+        if (([System.IO.File]::GetAttributes($full) -band [System.IO.FileAttributes]::Hidden) -or
+            (Test-PSMutationTypeDefinition -Path $full)) { $s }
+    }
+    return [string[]]@($unseen)
 }
 
 function Get-PSMutationSuiteDependency {
@@ -238,6 +260,7 @@ function Get-PSMutationIncrementalState {
     }
     $prior = Read-PSMutationIncrementalPrior -ReportPath $ReportPath -Basis $Basis
     $source = Get-PSMutationIncrementalSource -SandboxRoot $SandboxRoot -AllTests $Plan.AllTests
+    $unseen = Get-PSMutationUnseenSource -Source $source -SandboxRoot $SandboxRoot
     $files = [ordered]@{}
     $reused = [System.Collections.Generic.List[object]]::new()
     $evaluate = [System.Collections.Generic.List[object]]::new()
@@ -257,7 +280,7 @@ function Get-PSMutationIncrementalState {
         foreach ($c in $mine) { $evaluate.Add($c) }
         # No entry at all for a file whose suite could not be measured: with no key recorded, the
         # next run has nothing to match and evaluates it, which is the safe answer.
-        $entry = Get-PSMutationIncrementalEntry -File $f -Plan $Plan -SandboxRoot $SandboxRoot -Source $source -Measured $measured
+        $entry = Get-PSMutationIncrementalEntry -File $f -Plan $Plan -SandboxRoot $SandboxRoot -Source $source -Unseen @($unseen) -Measured $measured
         if ($entry) { $files[$rel] = $entry }
     }
     return [pscustomobject]@{
@@ -336,6 +359,8 @@ function Get-PSMutationIncrementalEntry {
         [Parameter(Mandatory)] [hashtable]$Plan,
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source,
+        # The sources every suite depends on, from Get-PSMutationUnseenSource.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Unseen,
         [Parameter(Mandatory)] [hashtable]$Measured
     )
     $rel = ConvertFrom-PSMutationSandboxPath -Path $File -SandboxRoot $SandboxRoot
@@ -348,7 +373,7 @@ function Get-PSMutationIncrementalEntry {
         catch { $Measured[$suiteKey] = @{ Fault = $_.Exception.Message } }
     }
     if ($Measured[$suiteKey].Fault) { return $null }
-    $deps = [string[]]@($Measured[$suiteKey].Files | Where-Object { $_ -cne $rel })
+    $deps = [string[]]@(@($Measured[$suiteKey].Files) + $Unseen | Sort-Object -Unique -CaseSensitive | Where-Object { $_ -cne $rel })
     return [ordered]@{ key = (Get-PSMutationIncrementalKey -Path (@($rel) + $suite.Relative + $deps) -SandboxRoot $SandboxRoot); dependsOn = $deps }
 }
 

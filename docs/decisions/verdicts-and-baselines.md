@@ -51,6 +51,11 @@
   suite loads but runs nothing from is not a dependency (the README says so); and an empty
   `dependsOn` reads back from JSON as `$null`, which `@()` turns into one path.
 
+  Two kinds of file count for every suite, because the measurement cannot see them (#463). Pester measures no
+  hidden file, also when it is named. A value of an enum and a base class are no command, so no breakpoint
+  is hit; tried on 0.11.3, a lower enum value kept a survivor that a fresh run kills. A project
+  with classes reuses less for it: a change in one class file evaluates everything.
+
 - **An equivalence declaration is a checkable claim, not a mute button.** It carries a
   written argument someone can disagree with, and the run fails if it is ever killed, stops
   matching a mutant, **or matches more than one**. Before declaring one, verify the claim --

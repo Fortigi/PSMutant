@@ -524,6 +524,13 @@ Describe 'Invoke-PSMutation' {
         Should-Invoke Clear-PSMutationStaleSandbox -Exactly 0
     }
 
+    It 'refuses the execution policy of the session before anything is copied' {
+        Mock Get-ExecutionPolicy { 'AllSigned' }
+        { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } |
+            Should-Throw -ExceptionMessage "PSMutant cannot run under the execution policy 'AllSigned'*"
+        Should-Invoke New-PSMutationSandbox -Exactly 0
+    }
+
     It 'hands -RecheckFrom to the recheck path and never writes the full report' {
         # A partial run overwriting the baseline would destroy the survivor list it was
         # derived from and hand CI a truncated number.

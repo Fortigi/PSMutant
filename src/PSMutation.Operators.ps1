@@ -206,6 +206,15 @@ function Get-PSMutationLoopRange {
     })
 }
 
+function Test-PSMutationTypeDefinition {
+    # Whether this file defines a PowerShell class or enum.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+    return $null -ne $ast.Find({ param($n) $n -is [System.Management.Automation.Language.TypeDefinitionAst] }, $true)
+}
+
 function Get-PSMutationFunctionRange {
     # Name and offset range of every function in the file, innermost last.
     #

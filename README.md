@@ -25,10 +25,9 @@ declared -- one leg per supported minor of each. On PowerShell 7.0 to 7.3 use Pe
 Pester 6 fails there with `Unable to find type [PesterConfiguration]`, which is Pester's
 constraint rather than this module's.
 
-**Windows PowerShell 5.1 is not supported, and cannot be.** The module's own source uses the
-ternary operator, which 5.1 cannot parse, so it fails to load rather than running degraded. And
-the operator set mutates ternaries by naming the 7.0 syntax-tree type for them, which does not
-exist before 7.0.
+**Windows PowerShell 5.1 is not supported.** The module's own source uses the ternary operator, which
+5.1 cannot parse, so it fails to load rather than running degraded. Support would be much work, and is
+not planned until someone needs it ([#247](https://github.com/Fortigi/PSMutant/issues/247)).
 
 **PSMutant does not import a Pester for you, and does not declare one as a required module.**
 It runs under whichever Pester >= 5.2.0 your session already has, and only imports one if none
@@ -463,10 +462,14 @@ says how many verdicts it reused, under `-Quiet` too, and the report marks each 
 - an **installed module**, which is not in the sandbox;
 - a file the suite **loads but runs nothing from**: dot-sourcing a file of functions none of which is
   called counts no command, so a later edit that adds top-level code to it, or redefines a function
-  the suite does call, is not seen.
+  the suite does call, is not seen;
+- a **new** script that a suite picks up by itself, such as with a loop that loads every file of a folder.
 
-After changing one of those, run without `-Incremental`. It cannot be combined with `-RecheckFrom`,
+After changing or adding one of those, run without `-Incremental`. It cannot be combined with `-RecheckFrom`,
 `-ResumeFrom`, `-MergeIntoBaseline`, `-ChangedFile` or `-ListOnly`.
+
+A hidden script and one that defines a class or enum count for every mutate file, because Pester does not show
+which suites use them. When one changes, every other file is evaluated again too.
 
 ### Declaring equivalent mutants
 

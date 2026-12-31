@@ -44,6 +44,12 @@ Pester 6.3.0 on Linux and the temp folder `/tmp/t[1]`: under plain Pester, witho
 written to `TestDrive:` cannot be read back, so right tests fail there. Starting a worker process fails
 too. Escaping every path of our own would still leave the first, and its red baseline blames the tests.
 
+**The execution policy `AllSigned` is refused** (#462). A mutant's signature does not fit its changed text, so
+PowerShell refuses the file, the tests fail, and that reads as a kill. Reasoned from the code and not tried: it
+needs Windows and a trusted certificate. The refusal is right either way, because no mutant can run there.
+In a real session with that policy, on Windows with PowerShell 7.7.1, `Get-ExecutionPolicy` itself did not load.
+`Get-PSMutationExecutionPolicy` therefore takes that failure for the policy, so the reader gets the same advice.
+
 **Residual, and stated rather than left to be discovered:** the sandbox directory is created with
 the process umask, so on a typical Unix box it is world-READABLE while the run lasts. Closing that
 needs `File.SetUnixFileMode`, which is .NET 7 (PowerShell 7.3) and above this module's PowerShell 7.0 floor. The

@@ -26,6 +26,11 @@ BeforeAll {
         $script:trees.Add($root)
         return $root
     }
+    function script:HideEntry {
+        # A leading dot hides it on Linux and macOS, the attribute on Windows.
+        param([string]$Path)
+        [System.IO.File]::SetAttributes($Path, [System.IO.File]::GetAttributes($Path) -bor [System.IO.FileAttributes]::Hidden)
+    }
     function script:Basis {
         param([string]$Pester = '6.2.0', [double]$Factor = 4)
         New-PSMutationIncrementalBasis -ModuleVersion '0.8.0' -PesterVersion $Pester -PowerShellVersion '7.5' `
@@ -127,6 +132,31 @@ Describe 'Get-PSMutationIncrementalSource' {
         }
         Get-PSMutationIncrementalSource -SandboxRoot $root -AllTests @((Join-Path $root 'tests/a.Tests.ps1')) |
             Should-BeCollection @('src/a.psm1', 'src/b.ps1', 'tests/helper.ps1')
+    }
+
+    It 'lists a hidden script and one in a hidden folder' {
+        # In no key, a change to one would leave an old verdict standing.
+        $root = NewTree @{ 'src/a.ps1' = ''; 'tests/.helper.ps1' = ''; 'tests/.lib/more.ps1' = ''; 'tests/.lib/data.json' = '' }
+        foreach ($p in 'tests/.helper.ps1', 'tests/.lib') { HideEntry (Join-Path $root $p) }
+        Get-PSMutationIncrementalSource -SandboxRoot $root -AllTests @() |
+            Should-BeCollection @('src/a.ps1', 'tests/.helper.ps1', 'tests/.lib/more.ps1') -IgnoreOrder
+    }
+}
+
+Describe 'Get-PSMutationUnseenSource' {
+    It 'gives a hidden file and one that defines a class or an enum, and no ordinary one' {
+        $root = NewTree @{
+            'src/a.ps1' = 'function Get-A { 1 }'; 'src/.h.ps1' = 'function Get-H { 1 }'
+            'src/c.ps1' = 'class C { }'; 'src/e.ps1' = '. { enum E { Max = 9 } }'
+        }
+        HideEntry (Join-Path $root 'src/.h.ps1')
+        Get-PSMutationUnseenSource -Source 'src/.h.ps1', 'src/a.ps1', 'src/c.ps1', 'src/e.ps1' -SandboxRoot $root |
+            Should-BeCollection @('src/.h.ps1', 'src/c.ps1', 'src/e.ps1')
+    }
+
+    It 'gives an empty list when every file is ordinary' {
+        $root = NewTree @{ 'src/a.ps1' = 'function Get-A { 1 }' }
+        @(Get-PSMutationUnseenSource -Source 'src/a.ps1' -SandboxRoot $root).Count | Should-Be 0
     }
 }
 
@@ -371,7 +401,7 @@ Describe 'Get-PSMutationIncrementalEntry' {
         $script:measured = $null
         Mock Get-PSMutationSuiteDependency { $script:measured = @($Suite); [string[]]@() }
         $plan = @{ Mutate = @($a); TestsByFile = @{ $a = @($t1, $t2) }; AllTests = @($t1, $t2) }
-        $e = Get-PSMutationIncrementalEntry -File $a -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Measured @{}
+        $e = Get-PSMutationIncrementalEntry -File $a -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Unseen @() -Measured @{}
         @($script:measured) | Should-BeCollection @($t1, $t2)
         $e.key | Should-Be (Get-PSMutationIncrementalKey -Path 'src/a.ps1', 'tests/a.Tests.ps1', 'tests/a2.Tests.ps1' -SandboxRoot $root)
     }
@@ -383,8 +413,8 @@ Describe 'Get-PSMutationIncrementalEntry' {
         Mock Get-PSMutationSuiteDependency { $script:measures++; throw 'could not measure what tests/ab.Tests.ps1 runs: boom' }
         $plan = @{ Mutate = @($a, $b); TestsByFile = @{ $a = @($t); $b = @($t) }; AllTests = @($t) }
         $measured = @{}
-        Should-BeNull -Actual (Get-PSMutationIncrementalEntry -File $a -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Measured $measured)
-        Should-BeNull -Actual (Get-PSMutationIncrementalEntry -File $b -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Measured $measured)
+        Should-BeNull -Actual (Get-PSMutationIncrementalEntry -File $a -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Unseen @() -Measured $measured)
+        Should-BeNull -Actual (Get-PSMutationIncrementalEntry -File $b -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Unseen @() -Measured $measured)
         $script:measures | Should-Be 1
         @($measured.Values)[0].Fault | Should-Be 'could not measure what tests/ab.Tests.ps1 runs: boom'
     }
@@ -396,7 +426,7 @@ Describe 'Get-PSMutationIncrementalEntry' {
         $a = Join-Path $root 'src/a.ps1'; $t = Join-Path $root 'tests/a.Tests.ps1'
         Mock Get-PSMutationSuiteDependency { [string[]]@('src/A.ps1', 'src/a.ps1') }
         $e = Get-PSMutationIncrementalEntry -File $a -Plan @{ Mutate = @($a); TestsByFile = @{ $a = @($t) }; AllTests = @($t) } `
-            -SandboxRoot $root -Source @('src/a.ps1', 'src/A.ps1') -Measured @{}
+            -SandboxRoot $root -Source @('src/a.ps1', 'src/A.ps1') -Unseen @() -Measured @{}
         @($e.dependsOn) | Should-BeCollection @('src/A.ps1')
     }
 }
@@ -493,6 +523,33 @@ Describe 'Get-PSMutationIncrementalState' {
         @($s.Record.files['src/a.ps1'].dependsOn) | Should-BeCollection @('src/b.ps1', 'src/helper.ps1')
         $s.Record.files['src/a.ps1'].key | Should-Be (Get-PSMutationIncrementalKey -Path 'src/a.ps1', 'tests/ab.Tests.ps1', 'src/b.ps1', 'src/helper.ps1' -SandboxRoot $t.Root)
         $s.Lines[0].Text | Should-Be '  INCREMENTAL from r.json: 1 verdict(s) reused from 1 unchanged file(s), not re-run; 3 mutant(s) to evaluate.'
+    }
+
+    It 'keys every file on a source whose use Pester does not show, and measures it as before' {
+        Mock Get-PSMutationSuiteDependency { [string[]]@('src/helper.ps1') }
+        $t = StateTree
+        [System.IO.File]::WriteAllText((Join-Path $t.Root 'src/c.ps1'), 'class C { }')
+        $s = State $t (Join-Path $t.Root 'none.json')
+        @($s.Record.files['src/a.ps1'].dependsOn) | Should-BeCollection @('src/c.ps1', 'src/helper.ps1')
+        # Not on itself: its key names it already.
+        @($s.Record.files['src/c.ps1'].dependsOn) | Should-BeCollection @('src/helper.ps1')
+    }
+
+    It 'reuses nothing in a second run after a change in a hidden script, and everything without one' {
+        Mock Get-PSMutationSuiteDependency { [string[]]@() }
+        $t = StateTree
+        $hidden = Join-Path $t.Root 'tests/.helper.ps1'
+        [System.IO.File]::WriteAllText($hidden, 'function Get-H { 1 }')
+        HideEntry $hidden
+        $r = Join-Path $t.Root 'r.json'
+        $first = State $t $r
+        @{ incremental = $first.Record; mutants = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2), (Row 'src/b.ps1' 1), (Row 'src/c.ps1' 1)) } |
+            ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $r
+        @((State $t $r).Reused).Count | Should-Be 4
+        [System.IO.File]::AppendAllText($hidden, '# changed')
+        $after = State $t $r
+        @($after.Reused).Count | Should-Be 0
+        @($after.Candidates).Count | Should-Be 4
     }
 
     It 're-runs a file whose key matches but whose candidates no longer match its rows' {

@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PSMutant.psm1'
-    ModuleVersion     = '0.11.3'
+    ModuleVersion     = '0.12.0'
     GUID              = '9c19f399-e58d-4087-829a-22e5a7ec3282'
     Author            = 'Fortigi'
     CompanyName       = 'Fortigi'
@@ -40,12 +40,13 @@
             Tags         = @('mutation-testing', 'testing', 'pester', 'ast', 'quality', 'test-quality', 'coverage')
             LicenseUri   = 'https://github.com/Fortigi/PSMutant/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
-            ReleaseNotes = 'PSMutant 0.11.3
+            ReleaseNotes = 'PSMutant 0.12.0
 
-- Mutants in a class or enum get the right verdict, also when the tests reach it through another script or have a using namespace line.
-- Mutants in a file with a class or enum take longer.
+- -Incremental no longer reuses an old verdict after a change in a hidden script, a class or an enum.
+- A run under the execution policy AllSigned is refused at the start.
+- On a drive made with subst, a link in sandboxSubtrees to a folder above the project is refused in two more cases.
 
-Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.11.3'
+Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.12.0'
         }
     }
 }

@@ -66,6 +66,7 @@ BeforeAll {
         # An incremental run keys each file on hashes the recheck already computes, measures a
         # suite's dependencies with the baseline's coverage setting, and asks Coverage which
         # tests cover a file -- the same answer every other caller gets (#255).
+        'PSMutation.Incremental.ps1 -> PSMutation.Operators.ps1'
         'PSMutation.Incremental.ps1 -> PSMutation.Output.ps1'
         'PSMutation.Incremental.ps1 -> PSMutation.Recheck.ps1'
         'PSMutation.Incremental.ps1 -> PSMutation.Coverage.ps1'
