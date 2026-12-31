@@ -316,6 +316,7 @@ More: [gates and CI](docs/decisions/gates-and-ci.md).
 - A mock with a filter needs a default mock too. A throwing property getter gives `$null`, not an error.
 - A broken fixture starts from a valid one; assert that it differs. Match line content, not `\r\n`.
   Shape fixtures like real output.
+- A loop that waits gets a quick test that fails when it never ends, before any test that runs it for real.
 - Move clock arithmetic and unreadable streams into a pure function. Test each arm of a `max()` at its
   limit.
 

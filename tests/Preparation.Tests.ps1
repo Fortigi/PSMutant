@@ -404,6 +404,24 @@ function Invoke-PSMutationBaselineFile {
     }
 }
 
+Describe 'Complete-PSMutationBaselineSweep' {
+    It 'receives a run that finished and one whose process ended, and leaves one that still runs' {
+        # Before every test that runs a baseline for real: one that is never received holds such a test
+        # until the run cuts it off.
+        Mock Resume-PSMutationWorkerBreakpoint { }
+        Mock Test-PSMutationWorkerExited { $WorkerId -eq 2 }
+        Mock Receive-PSMutationBaselineJob { "$($Job.WorkerId):$State" }
+        $inFlight = foreach ($id in 0, 1, 2) {
+            [pscustomobject]@{ WorkerId = $id; Index = $id; Async = [pscustomobject]@{ IsCompleted = $id -eq 0 } }
+        }
+        $schedule = [pscustomobject]@{ InFlight = @($inFlight); Runs = @($null, $null, $null); Received = 0; SandboxRoot = 'root' }
+        Complete-PSMutationBaselineSweep -Schedule $schedule
+        $schedule.Runs -join ',' | Should-Be '0:Complete,,2:Crashed'
+        $schedule.Received | Should-Be 2
+        @($schedule.InFlight | Where-Object { $null -ne $_ }).WorkerId | Should-Be 1
+    }
+}
+
 Describe 'the baseline coverage XML' {
     BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
     It 'points Pester at the sandbox, not at shared temp' {
@@ -1510,6 +1528,50 @@ Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
     }
 }
 
+Describe 'Wait-PSMutationGreenJob' {
+    BeforeAll {
+        # A job that finishes after this many milliseconds, or never.
+        function script:GreenStub([int]$WorkerId, [int]$Milliseconds = -1) {
+            [pscustomobject]@{ WorkerId = $WorkerId; Async = [System.IAsyncResult][System.Threading.Tasks.Task]::Delay($Milliseconds)
+                Clock = [System.Diagnostics.Stopwatch]::StartNew(); Run = $null }
+        }
+        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = "Passed $($Job.WorkerId)" } }
+        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = "$Outcome $($Job.WorkerId)" } }
+        # Fails a wait that never ends. Without it such a mutant runs to the time limit, twice.
+        Mock Resume-PSMutationWorkerBreakpoint { if (++$script:looks -gt 60) { throw 'The wait does not end.' } }
+        Mock Test-PSMutationWorkerExited { $false }
+    }
+    BeforeEach { $script:looks = 0 }
+
+    It 'keeps waiting, slice after slice, for a job that is still running inside its timeout' {
+        # The second finishes after the first one-second slice, before the timeout.
+        $jobs = (GreenStub 4 0), (GreenStub 5 1300)
+        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 10
+        $jobs.Run.Result | Should-BeCollection @('Passed 4', 'Passed 5')
+        Should-Invoke Receive-PSMutationJob -Exactly 1 -ParameterFilter { $Job.WorkerId -eq 4 }
+        # Resumed at every slice, so a worker stopped at a breakpoint does not wait out the timeout.
+        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 3 -ParameterFilter { $WorkerId -eq 5 }
+    }
+
+    It 'lets the time limits of all workers run at the same moment, and none sooner' {
+        $jobs = (GreenStub 4), (GreenStub 5), (GreenStub 6)
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 1
+        $jobs.Run.Result | Should-BeCollection @('TimedOut 4', 'TimedOut 5', 'TimedOut 6')
+        $sw.Elapsed.TotalSeconds | Should-BeGreaterThan 0.9
+        # One after another they take 3 seconds.
+        $sw.Elapsed.TotalSeconds | Should-BeLessThan 2.7
+    }
+
+    It 'notices a worker that died while one before it still runs' {
+        Mock Test-PSMutationWorkerExited { $WorkerId -eq 5 }
+        $script:order = @()
+        Mock Stop-PSMutationJob { $script:order += "$Outcome $($Job.WorkerId)"; [pscustomobject]@{ Result = $Outcome } }
+        Wait-PSMutationGreenJob -Job (GreenStub 4), (GreenStub 5) -TimeoutSeconds 2
+        $script:order | Should-BeCollection @('Crashed 5', 'TimedOut 4')
+    }
+}
+
 Describe 'the schedule of the unmutated check' {
     # No process and no Pester: each job is a stub, so these say which worker runs which suite, in
     # which order, and nothing about running one.
@@ -1716,47 +1778,5 @@ Describe 'the unmutated suite, in every worker, before any mutant' {
         Mock Get-PSMutationSuiteShell { throw 'must not run' }
         (Assert-PSMutationWorkerGreen -TypeFile (TypeFileOf) -Candidates @() -TestsByFile @{} -AllTests @('t.ps1') `
                 -TimeoutSeconds 5 -SandboxRoot $script:primary).Count | Should-Be 0
-    }
-}
-
-Describe 'Wait-PSMutationGreenJob' {
-    BeforeAll {
-        # A job that finishes after this many milliseconds, or never.
-        function script:GreenStub([int]$WorkerId, [int]$Milliseconds = -1) {
-            [pscustomobject]@{ WorkerId = $WorkerId; Async = [System.IAsyncResult][System.Threading.Tasks.Task]::Delay($Milliseconds)
-                Clock = [System.Diagnostics.Stopwatch]::StartNew(); Run = $null }
-        }
-        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = "Passed $($Job.WorkerId)" } }
-        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = "$Outcome $($Job.WorkerId)" } }
-        Mock Resume-PSMutationWorkerBreakpoint { }
-        Mock Test-PSMutationWorkerExited { $false }
-    }
-
-    It 'keeps waiting, slice after slice, for a job that is still running inside its timeout' {
-        # The second finishes after the first one-second slice, before the timeout.
-        $jobs = (GreenStub 4 0), (GreenStub 5 1300)
-        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 10
-        $jobs.Run.Result | Should-BeCollection @('Passed 4', 'Passed 5')
-        Should-Invoke Receive-PSMutationJob -Exactly 1 -ParameterFilter { $Job.WorkerId -eq 4 }
-        # Resumed at every slice, so a worker stopped at a breakpoint does not wait out the timeout.
-        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 3 -ParameterFilter { $WorkerId -eq 5 }
-    }
-
-    It 'lets the time limits of all workers run at the same moment, and none sooner' {
-        $jobs = (GreenStub 4), (GreenStub 5), (GreenStub 6)
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 1
-        $jobs.Run.Result | Should-BeCollection @('TimedOut 4', 'TimedOut 5', 'TimedOut 6')
-        $sw.Elapsed.TotalSeconds | Should-BeGreaterThan 0.9
-        # One after another they take 3 seconds.
-        $sw.Elapsed.TotalSeconds | Should-BeLessThan 2.7
-    }
-
-    It 'notices a worker that died while one before it still runs' {
-        Mock Test-PSMutationWorkerExited { $WorkerId -eq 5 }
-        $script:order = @()
-        Mock Stop-PSMutationJob { $script:order += "$Outcome $($Job.WorkerId)"; [pscustomobject]@{ Result = $Outcome } }
-        Wait-PSMutationGreenJob -Job (GreenStub 4), (GreenStub 5) -TimeoutSeconds 2
-        $script:order | Should-BeCollection @('Crashed 5', 'TimedOut 4')
     }
 }

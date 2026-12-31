@@ -255,6 +255,10 @@ Two traps worth knowing when adding assertions:
   to end caught it. When a fixture stands in for something a real run produces, build it the way
   that run does or assert against a real one.
 
+- **A loop that waits needs a quick test that fails when it never ends.** A mutant that makes such a loop endless
+  runs to its time limit, and then once more with every other worker waiting. Five of them, in the two loops of
+  `PSMutation.Preparation.ps1`, cost the self-mutation of that file many minutes. Test the step inside the loop, or let a mock
+  throw after some looks, and put it before any test that runs the loop for real.
 - **A value written to an unredirectable stream cannot be asserted, so compute it separately.**
   `Write-Progress` goes where PowerShell cannot capture it, so the percentage inside the reporter
   was unobservable and every mutant of the arithmetic survived a test that could only say "did not
