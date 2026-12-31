@@ -147,7 +147,7 @@ Describe 'Get-PSMutationUnseenSource' {
     It 'gives a hidden file and one that defines a class or an enum, and no ordinary one' {
         $root = NewTree @{
             'src/a.ps1' = 'function Get-A { 1 }'; 'src/.h.ps1' = 'function Get-H { 1 }'
-            'src/c.ps1' = 'class C { }'; 'src/e.ps1' = 'if ($true) { enum E { Max = 9 } }'
+            'src/c.ps1' = 'class C { }'; 'src/e.ps1' = '. { enum E { Max = 9 } }'
         }
         HideEntry (Join-Path $root 'src/.h.ps1')
         Get-PSMutationUnseenSource -Source 'src/.h.ps1', 'src/a.ps1', 'src/c.ps1', 'src/e.ps1' -SandboxRoot $root |
