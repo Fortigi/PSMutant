@@ -146,6 +146,11 @@ folder under another name, as with `subst`. Name it as git does, or through the 
 When `mutate` reaches a file through a link to another drive, a changed file with the same name and content
 counts as that file, and it is then mutated whole.
 
+**Only the tests that cover those files run first.** The other test files run only when a mutant is on a line
+that these do not reach and `coveredLinesOnly` is on, because another test may reach it. So a red test of
+another file does not always stop the run, and when nothing in `mutate` changed, no test runs. Keep a step
+that runs your whole suite.
+
 The score is real — every mutant in those files was evaluated — but it is not the project's. So the
 report goes to `<report>.changed.json` and never the project's file, `mode` is `"Changed"`, and
 `changedFiles` sits beside the score in both the document and the result object. The schema
@@ -344,7 +349,8 @@ the mutants x suite that a run pays.
 Killing survivors is an edit-run-edit loop, and re-running the mutants you already killed
 is most of the wait. `-RecheckFrom` runs **only** the mutants a previous report recorded as
 survivors, minus any you have declared equivalent — the config already states in writing that
-no test can kill those, so re-evaluating them is guaranteed-wasted work.
+no test can kill those, so re-evaluating them is guaranteed-wasted work. Before that it runs only the
+tests of the files that still have a survivor.
 
 **A recheck report can seed the next recheck**, so the loop gets shorter every round rather
 than starting over from the full set:

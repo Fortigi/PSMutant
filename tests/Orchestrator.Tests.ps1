@@ -96,7 +96,8 @@ Describe 'Invoke-PSMutation' {
             $sb
         }
         Mock Remove-PSMutationSandbox { }
-        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{} } }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{}; CoverableLines = @{} } }
+        Mock Get-PSMutationRecheckFile { , $Mutate }
         Mock Get-PSMutationSourceHashMap { @{ 'src/a.ps1' = 'hash' } }
         # Returns candidates AND the per-file tally the coverage filter produced. A bare
         # array here binds $null to -PerFile downstream, which is the shape the real function
@@ -105,6 +106,7 @@ Describe 'Invoke-PSMutation' {
             [pscustomobject]@{
                 Candidates = @('cand-1', 'cand-2')
                 Unchanged  = @()
+                Uncovered  = @()
                 # ByOperator too: the real function attaches it on every row, and a preview
                 # rendering a $null map would pass here and print nothing there.
                 PerFile    = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 2; Kept = 2
@@ -615,7 +617,7 @@ Describe 'Invoke-PSMutation' {
     It 'refuses to mutate against a red baseline' {
         # Every mutant would "die" for the reason the suite was already failing, and the
         # run would report a perfect score that means nothing.
-        Mock Invoke-PSMutationBaseline { @{ Passed = $false; DurationSeconds = 1.0; CoveredLines = @{} } }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $false; DurationSeconds = 1.0; CoveredLines = @{}; CoverableLines = @{} } }
         { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } |
             Should-Throw -ExceptionMessage '*Baseline suite is not green*'
     }
@@ -631,7 +633,8 @@ Describe 'Invoke-PSMutation' {
         Mock Get-PSMutationMissingSandboxPath { }
         Mock New-PSMutationSandbox { $script:root }
         Mock Remove-PSMutationSandbox { }
-        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{} } }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{}; CoverableLines = @{} } }
+        Mock Get-PSMutationRecheckFile { , $Mutate }
         { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } |
             Should-Throw -ExceptionMessage "'tests' names hidden test files: tests/.a.Tests.ps1.*"
         Should-NotInvoke Invoke-PSMutationBaseline
@@ -647,7 +650,8 @@ Describe 'Invoke-PSMutation' {
         Mock New-PSMutationSandbox { Join-Path $script:root 'emptysandbox' }
         # A baseline that WOULD pass, so a failure here cannot be blamed on the suite: this
         # asserts the check runs first, not merely that something threw.
-        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{} } }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{}; CoverableLines = @{} } }
+        Mock Get-PSMutationRecheckFile { , $Mutate }
         { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet } |
             Should-Throw -ExceptionMessage '*sandboxSubtrees*'
         # And it never got as far as the baseline.
@@ -704,7 +708,7 @@ Describe 'Invoke-PSMutation' {
 
     It 'takes the longer limit for the whole run when the files have shorter ones, and lets one of the config stand' {
         # Factor 4: 10s in the baseline gives 40, 0.1s in a worker the floor of 15. 10 + 2 x 40 x 3 = 250.
-        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 10.0; WallSeconds = 10.0; CoveredLines = @{} } }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 10.0; WallSeconds = 10.0; CoveredLines = @{}; CoverableLines = @{} } }
         Mock Assert-PSMutationWorkerGreen { @{ 'x.ps1' = 0.1 } }
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet | Out-Null
         Should-Invoke Invoke-PSMutationLoop -Exactly 1 -ParameterFilter { $DeadlineSeconds -eq 250 -and $DeadlineGrows }
@@ -770,12 +774,14 @@ Describe 'Invoke-PSMutation -ListOnly' {
             $sb
         }
         Mock Remove-PSMutationSandbox { }
-        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{} } }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{}; CoverableLines = @{} } }
+        Mock Get-PSMutationRecheckFile { , $Mutate }
         Mock Get-PSMutationSourceHashMap { @{ 'src/a.ps1' = 'hash' } }
         Mock Select-PSMutationCandidate {
             [pscustomobject]@{
                 Candidates = @('cand-1', 'cand-2')
                 Unchanged  = @()
+                Uncovered  = @()
                 PerFile    = @(
                     [pscustomobject]@{ File = (Join-Path $script:root 'sandbox/src/a.ps1'); Produced = 2; Kept = 2
                         ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 2; Kept = 2 } }
@@ -905,12 +911,14 @@ Describe 'Invoke-PSMutation pipeline binding' {
             $sb
         }
         Mock Remove-PSMutationSandbox { }
-        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{} } }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{}; CoverableLines = @{} } }
+        Mock Get-PSMutationRecheckFile { , $Mutate }
         Mock Get-PSMutationSourceHashMap { @{ 'src/a.ps1' = 'hash' } }
         Mock Select-PSMutationCandidate {
             [pscustomobject]@{
                 Candidates = @('cand-1')
                 Unchanged  = @()
+                Uncovered  = @()
                 PerFile    = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 1; Kept = 1
                         ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 1; Kept = 1 } }
                     })
@@ -991,7 +999,8 @@ Describe 'Invoke-PSMutation -ChangedFile' {
             $sb
         }
         Mock Remove-PSMutationSandbox { }
-        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{} } }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{}; CoverableLines = @{} } }
+        Mock Get-PSMutationRecheckFile { , $Mutate }
         Mock Get-PSMutationSourceHashMap { @{ 'src/a.ps1' = 'hash' } }
         # Returns one candidate per mutate file it is GIVEN, so the scoped set is visible in the
         # counts rather than only in a Should-Invoke filter.
@@ -1004,6 +1013,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
             [pscustomobject]@{
                 Candidates = @($MutateFiles | ForEach-Object { "cand-$_" })
                 Unchanged  = @()
+                Uncovered  = @()
                 PerFile    = @($rows)
             }
         }
@@ -1148,10 +1158,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Lines.Text -match 'nothing to mutate' }
     }
 
-    It 'DOES instrument coverage when the scope matched something' {
-        # The other side of the HasMutateFile decision. A count compared against 1 instead of 0
-        # turns a single-file pull request -- the ordinary case -- into an uninstrumented run,
-        # which then filters on coverage it never measured and evaluates nothing.
+    It 'instruments coverage for a single changed file' {
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
             -ChangedFile @('src/a.ps1') -Quiet | Out-Null
         Should-Invoke Invoke-PSMutationBaseline -Exactly 1 -ParameterFilter { $Coverage }
@@ -1264,19 +1271,21 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         Should-Invoke Write-PSMutationOutput -Exactly 0 -ParameterFilter { $Lines.Text -match 'no longer survives' }
     }
 
-    It 'does not instrument coverage when the scope matched nothing' {
-        # Nothing to instrument, and Pester would be handed an empty coverage target.
-        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
-            -ChangedFile @('README.md') -Quiet | Out-Null
-        Should-Invoke Invoke-PSMutationBaseline -Exactly 1 -ParameterFilter { -not $Coverage }
+    It 'runs no test when the scope matched nothing, and passes' {
+        # A pull request that changes only documentation. The tests of the project are checked elsewhere.
+        Mock Invoke-PSMutationBaseline { throw 'a test ran' }
+        Mock Write-PSMutationOutput { }
+        $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -ChangedFile @('README.md') -Quiet
+        $r.ExitCode | Should-Be 0
+        Should-Invoke Write-PSMutationOutput -Exactly 0 -ParameterFilter { $Lines.Text -match 'Baseline green' }
     }
 
-    It 'still runs the baseline for a docs-only run, so a red suite fails it' {
-        # The green gate is not scoped. A run that mutated nothing must still refuse to report on
-        # a broken suite -- the guard belongs on the tracer, not on the baseline.
-        Mock Assert-PSMutationBaselineGreen { throw 'baseline red' }
-        { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root `
-                -ChangedFile @('README.md') -Quiet } | Should-Throw
+    It 'runs only the tests of the files that a recheck still has survivors in' {
+        Mock Invoke-PSMutationRecheckRun { }
+        Mock Get-PSMutationRecheckFile { , [string[]]@($Mutate | Where-Object { $_ -like '*b.ps1' }) }
+        Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -RecheckFrom 'prior.json' -Quiet | Out-Null
+        Should-Invoke Get-PSMutationRecheckFile -Exactly 1 -ParameterFilter { $RecheckFrom -eq 'prior.json' }
+        Should-Invoke Invoke-PSMutationBaseline -Exactly 1 -ParameterFilter { $TestPath.Count -eq 1 -and $TestPath[0] -like '*b.Tests.ps1' -and -not $Coverage }
     }
 
     It 'hands the selection the changed lines of each mutated file, by its sandbox path' {
@@ -1287,6 +1296,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
             [pscustomobject]@{
                 Candidates = @($MutateFiles | ForEach-Object { "cand-$_" })
                 Unchanged  = @()
+                Uncovered  = @()
                 PerFile    = @($MutateFiles | ForEach-Object { [pscustomobject]@{ File = $_; Produced = 1; Kept = 1; Unchanged = 3; ByOperator = [ordered]@{} } })
             }
         }
@@ -1309,6 +1319,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
             [pscustomobject]@{
                 Candidates = @('cand-1')
                 Unchanged  = @($out)
+                Uncovered  = @()
                 PerFile    = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 1; Kept = 1; Unchanged = 1; ByOperator = [ordered]@{} })
             }
         }
@@ -1346,7 +1357,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         $script:sawLines = 'not called'
         Mock Select-PSMutationCandidate {
             $script:sawLines = $ChangedLines
-            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); PerFile = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 1; Kept = 1; ByOperator = [ordered]@{} }) }
+            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); Uncovered = @(); PerFile = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 1; Kept = 1; ByOperator = [ordered]@{} }) }
         }
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet -ChangedFile @('src/a.ps1') | Out-Null
         $null -eq $script:sawLines | Should-BeTrue
@@ -1381,7 +1392,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         $script:sawLines = $null
         Mock Select-PSMutationCandidate {
             $script:sawLines = $ChangedLines
-            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); PerFile = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 1; Kept = 1; Unchanged = 2; ByOperator = [ordered]@{} }) }
+            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); Uncovered = @(); PerFile = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 1; Kept = 1; Unchanged = 2; ByOperator = [ordered]@{} }) }
         }
         $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet -ListOnly `
             -ChangedFile @('src/a.ps1') -ChangedLine @{ 'src/a.ps1' = @(3) }
@@ -1420,12 +1431,14 @@ Describe 'Get-PSMutationRunContext' {
             $sb
         }
         Mock Remove-PSMutationSandbox { }
-        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{} } }
+        Mock Invoke-PSMutationBaseline { @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{}; CoverableLines = @{} } }
+        Mock Get-PSMutationRecheckFile { , $Mutate }
         Mock Get-PSMutationSourceHashMap { @{ 'src/a.ps1' = 'hash' } }
         Mock Select-PSMutationCandidate {
             [pscustomobject]@{
                 Candidates = @('cand-1', 'cand-2')
                 Unchanged  = @()
+                Uncovered  = @()
                 PerFile    = @([pscustomobject]@{ File = (Join-Path $script:root 'sandbox/src/a.ps1'); Produced = 2; Kept = 2
                         ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 2; Kept = 2 } }
                     })
@@ -1492,9 +1505,7 @@ Describe 'Get-PSMutationRunContext' {
         @($script:said | Where-Object { $_ -like '*no tests entry*: b.ps1, c.ps1' }).Count | Should-Be 1
     }
 
-    It 'runs the baseline in as many copies of the sandbox as the workers, past the first, and no more than its test files' {
-        # Three workers, three mutants, and two test files once one named twice is counted once: the
-        # baseline gets one copy beside the primary sandbox, where the mutants get two.
+    It 'hands the baseline the workers and every test file, and each mutant worker past the first a copy' {
         [ordered]@{
             mutate          = @('src/a.ps1', 'src/b.ps1')
             tests           = @{ 'src/a.ps1' = @('tests/a.Tests.ps1'); 'src/b.ps1' = @('tests/a.Tests.ps1', 'tests/b.Tests.ps1') }
@@ -1513,10 +1524,10 @@ Describe 'Get-PSMutationRunContext' {
             $sb
         }
         Mock Select-PSMutationCandidate {
-            [pscustomobject]@{ Candidates = @('cand-1', 'cand-2', 'cand-3'); Unchanged = @(); PerFile = @() }
+            [pscustomobject]@{ Candidates = @('cand-1', 'cand-2', 'cand-3'); Unchanged = @(); Uncovered = @(); PerFile = @() }
         }
         Mock Get-PSMutationRunBaseline {
-            [pscustomobject]@{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 1.5; Processes = 2; CoveredLines = @{} }
+            [pscustomobject]@{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 1.5; Processes = 2; CoveredLines = @{}; CoverableLines = @{} }
         }
         Mock New-PSMutationWorkerSandbox { , [string[]]@(for ($i = 1; $i -le $Count; $i++) { Join-Path $script:root "copy$i" }) }
         Mock Assert-PSMutationWorkerGreen { @{} }
@@ -1524,7 +1535,7 @@ Describe 'Get-PSMutationRunContext' {
         Mock Write-PSMutationOutput { foreach ($l in @($Lines)) { $script:said.Add($l.Text) } }
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet | Out-Null
         Should-Invoke Get-PSMutationRunBaseline -Exactly 1 -ParameterFilter {
-            $Copies -eq 1 -and ($Subtrees -join ',') -eq 'src,tests' -and $SandboxRoot -eq (Join-Path $script:root 'sandbox')
+            $Workers -eq 3 -and $TestPath.Count -eq 3 -and ($Subtrees -join ',') -eq 'src,tests' -and $SandboxRoot -eq (Join-Path $script:root 'sandbox')
         }
         Should-Invoke New-PSMutationWorkerSandbox -Exactly 1 -ParameterFilter { $Count -eq 2 }
         # The wall clock of 1.5s, times the factor of 4 and the 3 workers, is over the 15s floor. The 2s

@@ -2075,20 +2075,6 @@ Describe 'Get-PSMutationModeFault with -ChangedFile' {
     }
 }
 
-Describe 'Test-PSMutationCoverageNeeded with nothing to mutate' {
-    It 'skips the tracer when the scope matched no file' {
-        # Nothing to instrument, and Pester would be handed an empty coverage target.
-        Test-PSMutationCoverageNeeded -CoveredLinesOnly $true -Recheck $false -HasMutateFile $false |
-            Should-BeFalse
-    }
-
-    It 'still instruments when there IS something, all else equal' {
-        # The pair, so the row above cannot pass by the function ignoring its other arguments.
-        Test-PSMutationCoverageNeeded -CoveredLinesOnly $true -Recheck $false -HasMutateFile $true |
-            Should-BeTrue
-    }
-}
-
 Describe 'Get-PSMutationSandboxPlan ConfigByPath' {
     BeforeAll {
         $script:planRoot = Join-Path $TestDrive 'planrepo'
