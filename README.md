@@ -25,10 +25,9 @@ declared -- one leg per supported minor of each. On PowerShell 7.0 to 7.3 use Pe
 Pester 6 fails there with `Unable to find type [PesterConfiguration]`, which is Pester's
 constraint rather than this module's.
 
-**Windows PowerShell 5.1 is not supported, and cannot be.** The module's own source uses the
-ternary operator, which 5.1 cannot parse, so it fails to load rather than running degraded. And
-the operator set mutates ternaries by naming the 7.0 syntax-tree type for them, which does not
-exist before 7.0.
+**Windows PowerShell 5.1 is not supported.** The module's own source uses the ternary operator, which
+5.1 cannot parse, so it fails to load rather than running degraded. Support would be much work, and is
+not planned until someone needs it ([#247](https://github.com/Fortigi/PSMutant/issues/247)).
 
 **PSMutant does not import a Pester for you, and does not declare one as a required module.**
 It runs under whichever Pester >= 5.2.0 your session already has, and only imports one if none
@@ -591,6 +590,10 @@ above it.
 A **loop-condition guard** drops any candidate inside a `while`/`for`/`do` condition, so a
 flipped comparison can never spin an infinite loop — which is what makes in-process
 execution safe and fast.
+
+The list a `foreach` statement goes through is left out by the same guard, although it cannot loop forever. In
+`foreach ($x in $items | Where-Object { $_.Size -gt 10 })` the `-gt` gets no mutant, and no line of the run says so
+([#459](https://github.com/Fortigi/PSMutant/issues/459)). Mutating it would change every user's score, so it waits for a 1.0.
 
 **Mutated code that reaches `exit`** cannot end the run. Reached inside a test, or a `BeforeAll`,
 it fails that test and the mutant is killed; reached while tests are being discovered, it is a
