@@ -149,8 +149,10 @@
   their two times (#445). When the project itself is on such a drive, the folders above the drive's own are
   not in its path. `subst` is then asked where the drive leads (#450), only for a subtree that is a link. It is
   asked again until the path stays the same, because that folder can be on such a drive too (#452).
-  `subst` writes `?` for letters its code page lacks, and then nothing tells what the link holds, so it is
-  refused. Windows' `QueryDosDevice` gives every name right, but needs C# through `Add-Type`, about 275 ms.
+  On a Dutch Windows an `é` is read back as another letter, because `subst` writes in another code page than the
+  console's, and `subst` itself writes `a` for `ā` and `?` for a Japanese letter. The path then leads nowhere and
+  nothing tells what the link holds, so it is refused, a harmless one too. PowerShell itself gives the folder
+  behind a drive only for a network share. Windows' `QueryDosDevice` gives every name right, but needs C# through `Add-Type`, about 275 ms.
 
 - **`-ChangedFile`, never `-ChangedSince <ref>`.** A diff is not a fact this module can compute:
   it needs a base, and every failure -- shallow clone, detached HEAD, wrong merge base -- happens

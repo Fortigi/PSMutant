@@ -1002,7 +1002,7 @@ Describe 'a config path answers for itself before anything uses it' {
     }
 
     It 'refuses a link when the folder behind the subst drive of the project cannot be found, and says why' {
-        # What subst prints for a folder whose name has a letter that its code page does not have.
+        # What subst prints for a folder with Japanese letters in its name.
         $script:base = [System.IO.Path]::GetFullPath($TestDrive)
         $script:behind, $script:leadsTo = [System.IO.Path]::GetFullPath('t??p/proj', $script:base), [System.IO.Path]::GetFullPath('lib', $script:base)
         Mock Get-SharedRealPath { $Path }

@@ -1847,7 +1847,7 @@ function Get-PSMutationLinkAboveFault {
         $behind = Get-SharedRealPath -Path (Get-PSMutationSubstPath -Path $before) -Known $known
         $wide = $wide -or -not (Test-PSMutationPathOutsideRoot -Path $behind -Root $real)
     } until ($behind -eq $before)
-    # subst writes `?` or a look-alike for a letter its code page does not have, and the path then leads nowhere.
+    # A letter such as an accented one comes out of subst as another letter or as `?`, and the path then leads nowhere.
     if (-not $wide -and $behind -ne $root -and -not (Test-SharedEntryExist -Path $behind)) {
         return ("Config key 'sandboxSubtrees' names '$Subtree', a link to '$real', and the project is on a drive made " +
             "with subst. Windows gives the folder behind that drive as '$behind', which is not there, so nothing tells " +
