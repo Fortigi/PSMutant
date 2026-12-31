@@ -311,14 +311,16 @@ Describe 'the suite in two processes' {
     It 'runs both parts for real, and is not fooled by a test that ends its process' {
         # Exit code 0, and the tests after it never ran.
         $dir = Join-Path $TestDrive 'suite'
-        $null = New-Item -ItemType Directory -Path $dir
+        $null = New-Item -ItemType Directory -Path (Join-Path $dir 'deeper')
+        # In a subfolder, where it counts too.
+        Set-Content -LiteralPath (Join-Path $dir 'deeper/B.Tests.ps1') -Value "Describe 'b' { It 'fails' { 1 | Should-Be 2 } }"
         Set-Content -LiteralPath (Join-Path $dir 'A.Tests.ps1') -Value "Describe 'a' { It 'passes' { 1 | Should-Be 1 } }"
         foreach ($file in $script:PSMutantFirstTestPart) {
             Set-Content -LiteralPath (Join-Path $dir $file) -Value "Describe 'e' { It 'ends' { [Environment]::Exit(0) } }"
         }
         $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Invoke-PSMutantUnitTest.ps1'
         { & $script -Path $dir -PesterVersion (Get-Module Pester).Version 6>$null } |
-            Should-Throw -ExceptionMessage "The suite is not green. named-files ended without saying that all its $($script:PSMutantFirstTestPart.Count) test file(s) ran. The output of each part is above."
+            Should-Throw -ExceptionMessage "The suite is not green. named-files ended without saying that all its $($script:PSMutantFirstTestPart.Count) test file(s) ran. other-files failed with exit code 1. The output of each part is above."
     }
 }
 

@@ -44,6 +44,7 @@
 
 - Your tests no longer run in your own PowerShell session, also with one worker.
 - Mutants in a class or enum take less time with one worker.
+- A run no longer hangs when a worker process ends while it starts.
 - What you set up by hand in your session is not there for the tests any more.
 - One worker now also needs pwsh beside the PowerShell that runs PSMutant.
 - After a cd, a test that reads a file by a relative path passes for the mutants too.

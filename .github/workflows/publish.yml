@@ -75,27 +75,10 @@ jobs:
 
       - name: Gate on unit tests
         shell: pwsh
+        # The script that ci.yml runs, so nothing passes here that the merge gate refuses. It throws unless
+        # every test file ran and passed.
         run: |
-          Import-Module Pester -RequiredVersion $env:PESTER_VERSION -Force
-          $cfg = New-PesterConfiguration
-          $cfg.Run.Path = './tests'
-          $cfg.Run.PassThru = $true
-          $cfg.Output.Verbosity = 'Normal'
-          # Set here for the same reason ci.yml sets it: Pester 6 keeps the classic Should
-          # syntax working, so without this the suite may drift back into a mix one test at a
-          # time. A publish gate that permits what the merge gate forbids is the weaker of the
-          # two in the direction that matters -- it is the last one to run before something
-          # irreversible. Found by the parity gate on its first run here.
-          $cfg.Should.DisableV5 = $true
-          $r = Invoke-Pester -Configuration $cfg
-          # FailedCount alone cannot see a test file that failed to PARSE: it contributes
-          # zero tests and zero failures, so the run reads green while a whole file never
-          # executed. The decision is a tested pure function.
-          . ./tools/GateDecisions.ps1
-          $fault = Get-GateTestRunFault -FailedCount $r.FailedCount `
-              -ContainerResult @($r.Containers | ForEach-Object { [string]$_.Result }) `
-              -ContainerName @($r.Containers | ForEach-Object { Split-Path $_.Item -Leaf })
-          if ($fault) { throw "$fault Not publishing." }
+          ./tools/Invoke-PSMutantUnitTest.ps1
 
       # The tag name arrives through the ENVIRONMENT, never through ${{ }}. An expression is
       # pasted into this script as text before pwsh parses it, so a tag name that closes the

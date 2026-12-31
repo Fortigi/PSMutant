@@ -9,7 +9,11 @@ takes two to three seconds longer, and up to seven for a second run in the same 
 
 **Mutants in a class or enum take less time with one worker.** Each runs in a PowerShell process of its own. The next
 one now starts while a mutant runs, instead of after it. In a small project that saved about a fifth of the whole run on Linux.
-The gain is smaller with as many workers as the processor has cores.
+The gain is smaller with as many workers as the processor has cores. Each worker can have two processes at a time then,
+so three workers use up to about 1.1 GB of memory instead of 0.6.
+
+**A run no longer hangs when a worker process ends while it starts.** PSMutant could wait for it for a minute, or
+forever. It now starts another one, and says so. Ctrl-C now also ends nearly every worker process that was still starting.
 
 **What you set up by hand in your session is not there for the tests any more.** Examples are a type made with
 `Add-Type`, a login that a module keeps in memory, and a global variable. With several workers this was already so. Set it up in the

@@ -453,6 +453,8 @@ function Close-PSMutationWarmRunspacePool {
     foreach ($id in @($script:PSMutationWarmShell.Keys)) { Close-PSMutationWarmRunspace -WorkerId $id }
     # Its worker can have no shell: the baseline's are closed before the mutants' are made.
     foreach ($id in @($script:PSMutationNextProcess.Keys)) { Close-PSMutationNextProcess -WorkerId $id }
+    # Neither has a worker whose shell was still being made when the run was stopped.
+    foreach ($id in @($script:PSMutationWarmProcess.Keys)) { Close-PSMutationWorkerProcess -WorkerId $id }
     Clear-PSMutationRetiredRunspace
 }
 
@@ -533,7 +535,8 @@ $script:PSMutationWorkerStartAttempts = 3
 
 # How long a worker process whose start failed is given to end, before the failure is called the
 # start's own. A process that is ending closes its pipe before it counts as exited, and the
-# runspace sees the closed pipe first. Also the limit for the answer of a worker that is asked to close.
+# runspace sees the closed pipe first. Also the limit for the answer of a worker that is asked to
+# close, and for the debugger of a runspace that has opened.
 $script:PSMutationWorkerEndWaitMs = 2000
 
 function Get-PSMutationWorkerEndText {
@@ -571,9 +574,9 @@ function New-PSMutationWarmShell {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [int]$WorkerId)
     $rs = New-PSMutationWorkerRunspace -WorkerId $WorkerId
-    # Named, so the caller can tell it from an import that fails. A worker that does not answer in
-    # time throws here exactly as one that ended does -- the same message -- while its process lives.
-    try { $rs.Open() }
+    # Named, so the caller can tell it from an import that fails.
+    $process = $script:PSMutationWarmProcess[$WorkerId].Process
+    try { Open-PSMutationWorkerRunspace -Runspace $rs -Worker $script:PSMutationWarmProcess[$WorkerId] }
     catch {
         # Released here, because the caller never sees it: it would keep its threads for as long as this process.
         Remove-PSMutationShell -Shell ([powershell]::Create()) -Runspace $rs
@@ -587,31 +590,36 @@ function New-PSMutationWarmShell {
     # Resume-PSMutationWorkerBreakpoint resumes it.
     #
     # The client makes the debugger of a remote runspace once, when the runspace opens, from the
-    # application private data that the worker sent. That data can arrive after the message that opens
-    # the runspace -- PowerShell 7.6 reads it there without waiting -- and a worker that ends early
-    # sends none; either way the runspace never gets a debugger, also while its process lives. Measured
-    # on a CI run with four workers: the process lived on.
-    $debugger = $rs.Debugger
-    if ($null -eq $debugger) {
-        Remove-PSMutationShell -Shell ([powershell]::Create()) -Runspace $rs
-        throw [System.Management.Automation.ErrorRecord]::new(
-            [System.InvalidOperationException]::new('The worker process opened its runspace without a debugger.'),
-            'PSMutationWorkerNoDebugger', [System.Management.Automation.ErrorCategory]::ResourceUnavailable, $WorkerId)
-    }
-    $debugger.SetDebugMode([System.Management.Automation.DebugModes]::RemoteScript)
+    # application private data that the worker sent. It makes it just after the runspace counts as opened, so
+    # it is waited for. And that data can arrive after the message that opens the runspace -- PowerShell 7.6
+    # reads it there without waiting -- and a worker that ends early sends none; either way the runspace
+    # never gets a debugger, also while its process lives. Measured on a CI run with four workers: the
+    # process lived on.
     $shell = [PowerShell]::Create()
     $shell.Runspace = $rs
+    try {
+        if (-not (Wait-PSMutationWorkerStart -Process $process -Value $rs -Until { param($rs) $null -ne $rs.Debugger } -TimeoutMs $script:PSMutationWorkerEndWaitMs)) {
+            throw 'The worker process opened its runspace without a debugger.'
+        }
+        # This asks the worker and waits for the answer, so on a thread of its own.
+        $debugMode = Start-PSMutationThread -Target $rs.Debugger -Argument ([System.Management.Automation.DebugModes]::RemoteScript) `
+            -Method ([System.Management.Automation.Debugger].GetMethod('SetDebugMode'))
+        Wait-PSMutationWorkerAnswer -Process $process -Async $debugMode
+        # Throws what the call threw.
+        $debugMode.Wait()
+    }
+    catch {
+        Remove-PSMutationShell -Shell $shell -Runspace $rs
+        throw [System.Management.Automation.ErrorRecord]::new($_.Exception, 'PSMutationWorkerNoDebugger',
+            [System.Management.Automation.ErrorCategory]::ResourceUnavailable, $WorkerId)
+    }
     # Started where the user's session is, as the baseline is. A runspace starts in the user's home instead,
     # measured, and a suite reading a relative path would read it from there. Not the current directory of
     # the process: `cd` does not change that.
-    #
-    # In a process started ahead it first waits until that one is ready, and a minute at most. Two runspaces
-    # at work in a new process at the same time can fail with "An error occurred while creating the pipeline".
-    [void]$shell.AddScript('param($pester, $cwd, $ahead) if ($ahead) { foreach ($i in 1..6000) { if ([System.AppDomain]::CurrentDomain.GetData(''PSMutantAhead'')) { break }; Start-Sleep -Milliseconds 10 } }; Set-Location -LiteralPath $cwd; Import-Module $pester -Force -ErrorAction Stop').
-        AddParameter('pester', (Get-PSMutationPesterPath)).AddParameter('cwd', (Get-Location -PSProvider FileSystem).ProviderPath).
-        AddParameter('ahead', $script:PSMutationWarmProcess[$WorkerId].Ahead)
+    [void]$shell.AddScript('param($pester, $cwd) Set-Location -LiteralPath $cwd; Import-Module $pester -Force -ErrorAction Stop').
+        AddParameter('pester', (Get-PSMutationPesterPath)).AddParameter('cwd', (Get-Location -PSProvider FileSystem).ProviderPath)
     # Caught and re-thrown with context, not swallowed. The child's -ErrorAction Stop makes a
-    # failed import TERMINATING, so this arrives as an exception from Invoke() rather than on the
+    # failed import TERMINATING, so this arrives as an exception from EndInvoke() rather than on the
     # error stream -- which is why there is no HadErrors check beside it: with the import
     # terminating, that branch could never fire, and a branch that cannot fire looks exactly like
     # one that keeps passing.
@@ -620,13 +628,70 @@ function New-PSMutationWarmShell {
     # caller. A shell without Pester would run every covering suite into a command-not-found and
     # report no verdict, which the verdict reader treats as a KILL -- the same shape as the version
     # collision this file exists to prevent.
-    try { $null = $shell.Invoke() }
+    try {
+        $import = $shell.BeginInvoke()
+        Wait-PSMutationWorkerAnswer -Process $process -Async $import
+        $null = $shell.EndInvoke($import)
+    }
     catch {
         Remove-PSMutationShell -Shell $shell -Runspace $rs
         throw "Could not import Pester into the mutant runspace: $($_.Exception.Message)"
     }
     $shell.Commands.Clear()
     return $shell
+}
+
+function Wait-PSMutationWorkerStart {
+    # Wait until something holds for a worker, and no longer than its process lives or a start may take. False
+    # when it does not hold by then. In short sleeps, so Ctrl-C ends it.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param(
+        # The worker's process.
+        [Parameter(Mandatory)] $Process,
+        # What has to hold. It gets -Value as its argument.
+        [Parameter(Mandatory)] [scriptblock]$Until,
+        [Parameter(Mandatory)] $Value,
+        [int]$TimeoutMs = $script:PSMutationWorkerOpenTimeoutMs
+    )
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not (& $Until $Value)) {
+        if ($Process.HasExited -or $clock.ElapsedMilliseconds -ge $TimeoutMs) { return $false }
+        Start-Sleep -Milliseconds 10
+    }
+    return $true
+}
+
+function Wait-PSMutationWorkerAnswer {
+    # Wait for the answer of a worker, and throw when its process has ended without one. The runspace does not
+    # always notice that end, and then the answer never comes. No time limit: a slow machine is no fault.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Process, [Parameter(Mandatory)] [System.IAsyncResult]$Async)
+    if (-not (Wait-PSMutationWorkerStart -Process $Process -Value $Async -Until { param($a) $a.IsCompleted } -TimeoutMs ([int]::MaxValue))) {
+        throw 'The worker process ended while its shell was being made.'
+    }
+}
+
+function Open-PSMutationWorkerRunspace {
+    # Open the runspace of a worker, or throw. The caller then starts another process, and says so.
+    #
+    # Not Open(): when the process ends while it is at work, that waits for an answer that never comes, and
+    # Ctrl-C does not end it either.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Runspace, [Parameter(Mandatory)] $Worker)
+    # A process started ahead is left alone until it has loaded Pester. Two runspaces at work in a new process
+    # is the most likely cause of an error that tests on Windows gave: "An error occurred while creating the
+    # pipeline". Waited for here and not in the worker, because a command that waits there is itself one
+    # that is made during that work.
+    if ($Worker.Ready -and -not (Wait-PSMutationWorkerStart -Process $Worker.Process -Value $Worker.Ready -Until { param($path) [System.IO.File]::Exists($path) })) {
+        throw 'The process that was started ahead did not get ready.'
+    }
+    $Runspace.OpenAsync()
+    $null = Wait-PSMutationWorkerStart -Process $Worker.Process -Value $Runspace -Until { param($rs) "$($rs.RunspaceStateInfo.State)" -notin 'BeforeOpen', 'Opening' }
+    $state = $Runspace.RunspaceStateInfo
+    if ("$($state.State)" -ne 'Opened') { throw "The worker's runspace did not open, its state is $($state.State). $($state.Reason.Message)" }
 }
 
 function New-PSMutationWorkerRunspace {
@@ -707,15 +772,25 @@ function Start-PSMutationStreamCopy {
     # Not CopyToAsync: on PowerShell 7.0 on Windows that holds a thread of the pool for as long as a worker
     # lives, and the pool grows by about one thread a second. With a few workers everything else that needs
     # one then waits. On 7.7.1 it made no difference.
-    # The call is compiled from an expression, because a script block cannot run on a thread without a runspace.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Reads the output of a process this module started; there is no user state to confirm.')]
     [OutputType([System.Threading.Tasks.Task])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [System.IO.Stream]$From, [Parameter(Mandatory)] [System.IO.Stream]$To)
-    $copyTo = [System.IO.Stream].GetMethod('CopyTo', [type[]]@([System.IO.Stream]))
-    $call = [System.Linq.Expressions.Expression]::Call([System.Linq.Expressions.Expression]::Constant($From), $copyTo,
-        [System.Linq.Expressions.Expression[]]@([System.Linq.Expressions.Expression]::Constant($To)))
+    return Start-PSMutationThread -Target $From -Argument $To -Method ([System.IO.Stream].GetMethod('CopyTo', [type[]]@([System.IO.Stream])))
+}
+
+function Start-PSMutationThread {
+    # Call a method with one argument on a thread of its own. Returns the task.
+    #
+    # The call is compiled from an expression, because a script block cannot run on a thread without a runspace.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Calls a method of an object this module owns; there is no user state to confirm.')]
+    [OutputType([System.Threading.Tasks.Task])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Target, [Parameter(Mandatory)] [System.Reflection.MethodInfo]$Method, [Parameter(Mandatory)] $Argument)
+    $call = [System.Linq.Expressions.Expression]::Call([System.Linq.Expressions.Expression]::Constant($Target), $Method,
+        [System.Linq.Expressions.Expression[]]@([System.Linq.Expressions.Expression]::Constant($Argument)))
     return [System.Threading.Tasks.Task]::Factory.StartNew(
         [System.Linq.Expressions.Expression]::Lambda([System.Action], $call).Compile(),
         [System.Threading.CancellationToken]::None, [System.Threading.Tasks.TaskCreationOptions]::LongRunning,
@@ -740,13 +815,18 @@ function Get-PSMutationWorkerCommand {
     # started ahead loads Pester first.
     [OutputType([string])]
     [CmdletBinding()]
-    param([switch]$Ahead)
+    param(
+        # Where one started ahead says that it is ready.
+        [string]$Ready
+    )
     # One look-up, and then the same process asked again. Windows gives an id to another process at once,
     # and a worker that looks the id up each time would wait for that one. Reading Handle keeps this
     # process's id from being given away while the worker lives.
     $watch = "`$p = Get-Process -Id $PID -ErrorAction Ignore; `$null = `$p.Handle; {0}while (`$p -and -not `$p.HasExited) {{ Start-Sleep -Seconds 1 }}"
-    if (-not $Ahead) { return $watch -f '' }
-    return $watch -f "& { $(Get-PSMutationAheadScript) } '$((Get-PSMutationPesterPath).Replace("'", "''"))'; "
+    if (-not $Ready) { return $watch -f '' }
+    # A curly quote ends a string as well, so doubling the straight one is not enough.
+    $literal = foreach ($path in (Get-PSMutationPesterPath), $Ready) { "'$([System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($path))'" }
+    return $watch -f "& { $(Get-PSMutationAheadScript) } $literal; "
 }
 
 function Start-PSMutationWorkerProcess {
@@ -783,8 +863,9 @@ function Start-PSMutationWorkerProcess {
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) $name
     $temp = Join-Path $dir 't'
     $null = New-Item -ItemType Directory -Path $dir, $temp -ErrorAction Stop
+    $ready = $Ahead ? (Join-Path $dir 'ready') : ''
     $start = [System.Diagnostics.ProcessStartInfo]::new($pwsh)
-    foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', (Get-PSMutationWorkerCommand -Ahead:$Ahead)) {
+    foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', (Get-PSMutationWorkerCommand -Ready $ready)) {
         $start.ArgumentList.Add($argument)
     }
     $start.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
@@ -806,7 +887,7 @@ function Start-PSMutationWorkerProcess {
     $errorCopy = Start-PSMutationStreamCopy -From $proc.StandardError.BaseStream -To $errorFile
     return [pscustomobject]@{
         Process = $proc; PipeName = (Get-PSMutationPipeAddress -Name $pipe -Temp $temp); Directory = $dir; Temp = $temp
-        ErrorFile = $errorFile; ErrorCopy = $errorCopy; Ahead = [bool]$Ahead
+        ErrorFile = $errorFile; ErrorCopy = $errorCopy; Ready = $ready
     }
 }
 
@@ -863,16 +944,16 @@ function Get-PSMutationAheadScript {
     # What a process started ahead does before it is needed: load Pester, so that its code is compiled. The
     # compiled code is the process's, so the runspace opened later has it too.
     #
-    # It says when it is done, also after an error: the worker's runspace waits for that. It then loads
-    # Pester again itself, and reports what is wrong with it.
+    # It says when it is done, with a file, also after an error: the worker's runspace is not opened before that.
+    # That one then loads Pester again itself, and reports what is wrong with it.
     #
     # Pester alone, and no test run to compile more. That takes longer than many a mutant, which then waits.
     [OutputType([scriptblock])]
     param()
     return {
-        param([string]$pester)
+        param([string]$pester, [string]$ready)
         try { Import-Module $pester -ErrorAction Stop }
-        finally { [System.AppDomain]::CurrentDomain.SetData('PSMutantAhead', 'done') }
+        finally { [System.IO.File]::WriteAllText($ready, '') }
     }
 }
 

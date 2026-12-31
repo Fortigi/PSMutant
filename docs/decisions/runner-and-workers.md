@@ -209,12 +209,22 @@ Linux and 1.7 s on Windows, and 3.5 s on Windows when the test loads 100 files, 
   process ahead per worker, not two: in a trial the second saved a quarter more with one worker and nothing with
   three. It is handed out once, to any run that needs a new process, so the promise above holds: it has loaded
   Pester and nothing else.
-- **The worker waits until that process has loaded Pester.** The first version opened its runspace and went on
-  while the process was still busy. On a GitHub Windows machine two tests then failed with "An error occurred while
-  creating the pipeline". The cause inside PowerShell was not found, and hundreds of tries on Linux did not show it.
-- **It loads Pester and runs no test to compile more.** That made one worker faster (17.5 s) and three slower (18 s). It
-  also made a time limit measured in a prepared process too short for one that was not ready. As it is, the first
-  test run is as cold in every new process, so the limit and the mutant are alike.
+- **Its runspace is opened only once that process has loaded Pester.** The process writes a file `ready` in its folder,
+  and the parent waits for that. The first version opened the runspace and went on while the process was still busy.
+  On a GitHub Windows machine two tests then failed with "An error occurred while creating the pipeline". PowerShell
+  gives that for any unexpected error while it turns a script into a command. That the overlap was the cause is likely
+  and not proven: neither hundreds of tries on Linux nor 40 runs and 243,000 commands on Windows showed the error. A
+  wait in the worker's own first command was dropped, because that command is itself made during the overlap.
+- **`OpenAsync` and a look at the process, not `Open`.** When a worker process ends while its runspace opens, `Open` returns
+  after a minute or never. With processes ended on purpose around that moment 6 of 15 runs hung. Now such a
+  worker is replaced by another process, with a warning. The same holds for the two questions that follow, setting the
+  debugger and loading Pester: on Linux 3 of about 160 processes that were ended there left the run waiting.
+- **The debugger is waited for, two seconds at most.** PowerShell makes it just after the runspace counts as opened.
+  Without that wait a busy machine lost a good worker now and then.
+- **It loads Pester and runs no test to compile more.** In a trial a first test run in the process ahead made one worker
+  faster (17.5 s instead of 20) and three slower (18 s instead of 16). It also made a time limit measured in a
+  prepared process too short for one that was not ready. As it is, the first test run is as cold in every new process,
+  so the limit and the mutant are alike.
 - **The baseline does the same for the mutants' processes,** once its last test file has started. Its own processes
   are still closed, and none of them gets a mutant.
 - **The schedule counts the same tests as other tests** for the two kinds of mutant. Else a mutant with its own
