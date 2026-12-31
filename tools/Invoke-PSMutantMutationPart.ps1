@@ -41,8 +41,9 @@ try {
 finally { Remove-Item -LiteralPath $configFile -Force -ErrorAction SilentlyContinue }
 
 Write-Output "Self mutation score, part ${Part}: $($result.Score)% ($($result.Killed)/$($result.Total))"
+$report = Get-Content -LiteralPath (Join-Path $repo "reports/ps-mutation-self-$Part.json") -Raw | ConvertFrom-Json
+Get-PSMutantTimedOutLine -Report $report | Write-Output
 $fault = Get-GateSelfMutationFault -Result $result
 if ($fault) { throw $fault }
-$report = Get-Content -LiteralPath (Join-Path $repo "reports/ps-mutation-self-$Part.json") -Raw | ConvertFrom-Json
 $fault = Get-PSMutantUncoveredMutantFault -Uncovered @($report.uncoveredMutants) -Unreachable $unreachable
 if ($fault) { throw $fault }

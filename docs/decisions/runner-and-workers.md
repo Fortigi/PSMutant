@@ -196,13 +196,40 @@ extension, and `using module` of another module. On Windows it was slow as well:
 the class, 15 mutants took 88.6 s, about 5 s each, because PowerShell reads and compiles every changed file again.
 
 A new process gives the right verdict in all of these. Its price is the start of PowerShell, the import of
-Pester and a first run in which nothing is compiled: about 2 s per mutant on
+Pester and a first run in which nothing is compiled: without the start ahead about 2 s per mutant on
 Linux and 1.7 s on Windows, and 3.5 s on Windows when the test loads 100 files, which are all compiled again.
 
 - **Only for mutants in a file that defines a class or enum** (`Get-PSMutationTypeFile`). In a shared process the
   other mutants see the same class every time, which gave the right verdicts too.
 - **It is never used again, also not by a run that asks to stay.** The check of these mutants gets a new process as well.
   It can only see what is left outside a process, and nothing else can be left.
+- **The next process starts while this one runs** (`Start-PSMutationNextProcess`), and loads Pester by itself. On
+  Linux with four cores 8 mutants of a small class took 20 s instead of 25 with one worker, and 16 s instead of 22
+  with three. With as many workers as cores it saves little, because there is no core left to do it on. One
+  process ahead per worker, not two: in a trial the second saved a quarter more with one worker and nothing with
+  three. It is handed out once, to any run that needs a new process, so the promise above holds: it has loaded
+  Pester and nothing else.
+- **Its runspace is opened only once that process is done with loading Pester.** It then writes a file `ready` in its
+  folder, also when Pester did not load, and the parent waits for that. The worker loads Pester again and reports the
+  error. The first version opened the runspace and went on while the process was still busy. On a GitHub Windows
+  machine two tests then failed with "An error occurred while creating the pipeline". PowerShell gives that for any
+  unexpected error while it turns a script into a command. That the overlap was the cause is likely and not proven:
+  neither hundreds of tries on Linux nor 40 runs and 243,000 commands on Windows showed the error. A wait in the
+  worker's own first command was dropped, because that command is itself made during the overlap.
+- **`OpenAsync` and a look at the process, not `Open`.** When a worker process ends while its runspace opens, `Open`
+  returns after a minute or never. With processes ended on purpose around that moment 6 of 15 runs hung. `OpenAsync`
+  itself waits for the pipe, a minute or more when the process ended before it made one, so it is called on a thread
+  of its own. Now such a worker is replaced by another process, with a warning. The same holds for the two questions
+  that follow, setting the debugger and loading Pester: on Linux 3 of about 160 processes that were ended there left
+  the run waiting.
+- **The debugger is waited for, two seconds at most.** PowerShell makes it just after the runspace counts as opened.
+  Without that wait a busy machine lost a good worker now and then.
+- **It loads Pester and runs no test to compile more.** In a trial a first test run in the process ahead made one worker
+  faster (17.5 s instead of 20) and three slower (18 s instead of 16). It also made a time limit measured in a
+  prepared process too short for one that was not ready. As it is, the first test run is as cold in every new process,
+  so the limit and the mutant are alike.
+- **The baseline does the same for the mutants' processes,** once its last test file has started. Its own processes
+  are still closed, and none of them gets a mutant.
 - **The schedule counts the same tests as other tests** for the two kinds of mutant. Else a mutant with its own
   process ends the shared one before the mutants in it were checked.
 - **The time limit comes from a run in a new process.** From one that already ran the tests it is too short, and a

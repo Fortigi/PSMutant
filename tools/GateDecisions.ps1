@@ -278,6 +278,90 @@ function Get-PSMutantTestFailureLine {
     return [string[]]@($lines[0..($Limit - 1)]) + "and $($lines.Count - $Limit) more."
 }
 
+# The test files that run in a process of their own beside all others, for Get-PSMutantTestPart.
+$script:PSMutantFirstTestPart = @('EndToEndProjects.Tests.ps1', 'MutationPartsRun.Tests.ps1')
+
+function Get-PSMutantTestPart {
+    <#
+    .SYNOPSIS
+        The two parts of the suite that run side by side: the name of each and its test files. Pure.
+    .DESCRIPTION
+        Only the first part names its files. Every other one, a new one too, is in the second, so none can
+        be left out.
+    #>
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
+    [CmdletBinding()]
+    param(
+        # The names of all test files.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Name,
+        # Together they take about as long as all the others.
+        [string[]]$Named = $script:PSMutantFirstTestPart
+    )
+    $gone = @($Named | Where-Object { $_ -notin $Name })
+    if ($gone) { throw "The suite is divided by the names of its slow test files, and there is no $($gone -join ', '). Correct `$script:PSMutantFirstTestPart." }
+    $rest = [string[]]@($Name | Where-Object { $_ -notin $Named })
+    # Pester refuses an empty list, and a part that lost its files must not look like one that passed.
+    if ($rest.Count -eq 0) { throw 'The suite is divided over two processes, and there is no test file for the second.' }
+    return [ordered]@{ 'named-files' = [string[]]$Named; 'other-files' = $rest }
+}
+
+function Get-PSMutantTestPartMark {
+    # The last line of a part that passed. One function writes it and the verdict looks for it.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Part, [Parameter(Mandatory)] [int]$FileCount)
+    return "PART PASSED: $Part, $FileCount test file(s)"
+}
+
+function Get-PSMutantTestPartFault {
+    <#
+    .SYNOPSIS
+        Why the divided suite is not green, or $null when it is. Pure.
+    .DESCRIPTION
+        An exit code of 0 is not enough. A test, or the code under it, that ends its process gives 0 too,
+        and the test files after it never ran.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        # From Get-PSMutantTestPart.
+        [Parameter(Mandatory)] [System.Collections.Specialized.OrderedDictionary]$Part,
+        # One object per process: Part, ExitCode, Output.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Run
+    )
+    $faults = foreach ($name in $Part.Keys) {
+        $mine = $Run | Where-Object { $_.Part -eq $name }
+        if (-not $mine) { "$name did not run."; continue }
+        if ($mine.ExitCode -ne 0) { "$name failed with exit code $($mine.ExitCode)."; continue }
+        if ($mine.Output -cnotcontains (Get-PSMutantTestPartMark -Part $name -FileCount $Part[$name].Count)) {
+            "$name ended without saying that all its $($Part[$name].Count) test file(s) ran."
+        }
+    }
+    if ($faults) { return "The suite is not green. $($faults -join ' ') The output of each part is above." }
+    return $null
+}
+
+function Get-PSMutantTimedOutLine {
+    <#
+    .SYNOPSIS
+        The mutants of a run that ran out of time, one line each, for a gate that runs PSMutant without output. Pure.
+    .DESCRIPTION
+        Such a mutant counts as killed, so nothing fails. But it costs its whole time limit twice, and the
+        mutants that waited in its worker run again: a few of them make a part of the run minutes slower.
+    #>
+    [OutputType([string[]])]
+    [CmdletBinding()]
+    param(
+        # The run's report.
+        [Parameter(Mandatory)] $Report
+    )
+    # One taken from an earlier report cost this run nothing.
+    $slow = @($Report.mutants | Where-Object { $_.Status -eq 'TimedOut' -and -not $_.Reused })
+    if ($slow.Count -eq 0) { return [string[]]@() }
+    return [string[]]@("$($slow.Count) mutant(s) ran out of time, each twice. A quick test that catches one before that makes this run faster:") +
+        @(foreach ($m in $slow) { "  $($m.File):$($m.Line) $($m.Function): $($m.Description)" })
+}
+
 function Get-PSMutantFirstLine {
     # The first line of the first error that says something. A parse error opens with the place it is at.
     [OutputType([string])]
@@ -785,6 +869,7 @@ $script:PSMutantJobOnBothSystems = @('gates', 'suite')
 
 # The steps whose name promises more than their script does by itself, and the exact line that must be in them.
 $script:PSMutantStepCommand = @{
+    'Unit tests'                                                        = './tools/Invoke-PSMutantUnitTest.ps1'
     'Order independence and coverage (the suite reversed, 100% of src)' = './tools/Test-PSMutantOrderIndependence.ps1 -WithCoverage'
 }
 

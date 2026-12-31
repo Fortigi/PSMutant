@@ -356,6 +356,11 @@ function Invoke-PSMutationBaselineSet {
     try {
         while ($schedule.Received -lt $TestPath.Count) {
             Start-PSMutationBaselineDispatch -Schedule $schedule
+            # Each worker's process for the mutants, once every test file has started: until then it would
+            # take time from the baseline.
+            if ($schedule.Next -ge $TestPath.Count) {
+                for ($w = 0; $w -lt $roots.Count; $w++) { Start-PSMutationNextProcess -WorkerId $w }
+            }
             Wait-PSMutationBaselineJob -Schedule $schedule
             Complete-PSMutationBaselineSweep -Schedule $schedule
         }

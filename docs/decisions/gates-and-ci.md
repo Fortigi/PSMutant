@@ -10,7 +10,7 @@ over several machines. Order independence and coverage are the job `suite`, the 
 |---|---|
 | Import smoke | module loads, `Invoke-PSMutation` is exported |
 | Lint | `tools/Invoke-PSMutantAnalyzer.ps1` — PSScriptAnalyzer over `PSSA_PATHS`, **every severity**. The same script code scanning runs |
-| Unit tests | whole `tests/` directory, must be 0 failures. Two gates live only here: `Layering.Tests.ps1` (file-to-file edges, acyclicity, the one `Write-Host`) and the public-help and schema assertions in `EndToEnd.Tests.ps1` |
+| Unit tests | `tools/Invoke-PSMutantUnitTest.ps1` — whole `tests/` directory in two processes, must be 0 failures. Two gates live only here: `Layering.Tests.ps1` (file-to-file edges, acyclicity, the one `Write-Host`) and the public-help and schema assertions in `EndToEnd.Tests.ps1` |
 | Order independence | `tools/Test-PSMutantOrderIndependence.ps1` — the same suite again, reversed, plus an environment comparison |
 | Coverage | `tools/Measure-PSMutantCoverage.ps1` — **100%** over `src/`, enforced. In CI measured in the reversed run |
 | Complexity | PSComplexity, 15 cyclomatic / 15 cognitive per unit |
@@ -360,6 +360,17 @@ be withdrawn — and runs, in order:
     Without that switch the step stays green and measures nothing, so `Get-PSMutantStepCommandFault` holds
     its command.
 
+  - **The unit tests run in two processes on one machine.** One after another the files took 10.6 minutes on Linux,
+    of which `EndToEndProjects.Tests.ps1` and `MutationPartsRun.Tests.ps1` took 5.7, mostly waiting for processes they
+    start. Those two run in one process and every other file in the second: `Get-PSMutantTestPart` names only
+    the first part, so a new test file cannot be left out. Two and not three, because
+    four cores are busy by then: all files but the two `EndToEnd` ones took 263 s beside one other process and 371 s
+    beside two. A test that ends its process gives exit code 0 while the files after it never ran, so each process says at its
+    end how many files it ran. A leak between files in different parts is found by the reversed run, which stays
+    one process. Dividing one file by its blocks was tried: later blocks need what earlier ones wrote.
+  - **A part of the self-mutation run names the mutants that ran out of time** (`Get-PSMutantTimedOutLine`).
+    They count as killed, so nothing fails, and PSMutant runs there without output. Two of them, which never
+    ended, made one part take 15 minutes instead of 6, and nothing in the log said so.
   - **Both jobs run on both systems.** The parity rule reads the workflow as a whole, so one job with both
     systems would hide that the other lost Windows. `Get-PSMutantMissingCheckFault` holds it per job.
   - **`test` prints the time and warns above 20 minutes,** with `Measure-PSMutantCiTime.ps1`. It never

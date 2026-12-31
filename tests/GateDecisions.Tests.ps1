@@ -270,6 +270,82 @@ Describe 'Get-PSMutantTestFailureLine' {
     }
 }
 
+Describe 'the suite in two processes' {
+    BeforeAll {
+        $script:part = Get-PSMutantTestPart -Name 'A.Tests.ps1', 'Slow.Tests.ps1', 'B.Tests.ps1' -Named 'Slow.Tests.ps1'
+        function script:Run([string]$Part, [int]$ExitCode, [int]$Count) {
+            [pscustomobject]@{ Part = $Part; ExitCode = $ExitCode; Output = @('[+] a test', (Get-PSMutantTestPartMark -Part $Part -FileCount $Count)) }
+        }
+    }
+
+    It 'puts every test file in exactly one part, one that nobody named too' {
+        @($script:part.Keys) | Should-BeCollection @('named-files', 'other-files')
+        $script:part['named-files'] | Should-BeCollection @('Slow.Tests.ps1')
+        $script:part['other-files'] | Should-BeCollection @('A.Tests.ps1', 'B.Tests.ps1')
+    }
+
+    It 'refuses a part without files' {
+        { Get-PSMutantTestPart -Name 'A.Tests.ps1', 'S.Tests.ps1' -Named 'S.Tests.ps1', 'Gone.Tests.ps1' } | Should-Throw -ExceptionMessage '*there is no Gone.Tests.ps1. Correct*'
+        { Get-PSMutantTestPart -Name 'S.Tests.ps1' -Named 'S.Tests.ps1' } | Should-Throw -ExceptionMessage '*there is no test file for the second.'
+    }
+
+    It 'passes when both parts ran all their files' {
+        Get-PSMutantTestPartFault -Part $script:part -Run (Run 'other-files' 0 2), (Run 'named-files' 0 1) | Should-BeNull
+    }
+
+    It 'fails, and says which part, when one <Name>' -ForEach @(
+        @{ Name = 'failed'; Code = 1; Count = 2; Say = 'other-files failed with exit code 1.' }
+        # The mark is there and says less than the files that were asked for.
+        @{ Name = 'ran a file less'; Code = 0; Count = 1; Say = 'other-files ended without saying that all its 2 test file(s) ran.' }
+    ) {
+        Get-PSMutantTestPartFault -Part $script:part -Run (Run 'named-files' 0 1), (Run 'other-files' $Code $Count) |
+            Should-Be "The suite is not green. $Say The output of each part is above."
+    }
+
+    It 'fails when a part did not run, and names both when both are wrong' {
+        Get-PSMutantTestPartFault -Part $script:part -Run @(Run 'named-files' 3 1) |
+            Should-Be 'The suite is not green. named-files failed with exit code 3. other-files did not run. The output of each part is above.'
+        Get-PSMutantTestPartFault -Part $script:part -Run @() | Should-BeLikeString '*named-files did not run. other-files did not run.*'
+    }
+
+    It 'runs both parts for real, and is not fooled by a test that ends its process' {
+        # Exit code 0, and the tests after it never ran.
+        $dir = Join-Path $TestDrive 'suite'
+        $null = New-Item -ItemType Directory -Path (Join-Path $dir 'deeper')
+        # In a subfolder and hidden, where it counts too.
+        $hidden = Join-Path $dir 'deeper/.B.Tests.ps1'
+        Set-Content -LiteralPath $hidden -Value "Describe 'b' { It 'fails' { 1 | Should-Be 2 } }"
+        if ($IsWindows) { [System.IO.File]::SetAttributes($hidden, [System.IO.FileAttributes]::Hidden) }
+        Set-Content -LiteralPath (Join-Path $dir 'A.Tests.ps1') -Value "Describe 'a' { It 'passes' { 1 | Should-Be 1 } }"
+        foreach ($file in $script:PSMutantFirstTestPart) {
+            Set-Content -LiteralPath (Join-Path $dir $file) -Value "Describe 'e' { It 'ends' { [Environment]::Exit(0) } }"
+        }
+        $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Invoke-PSMutantUnitTest.ps1'
+        { & $script -Path $dir -PesterVersion (Get-Module Pester).Version 6>$null } |
+            Should-Throw -ExceptionMessage "The suite is not green. named-files ended without saying that all its $($script:PSMutantFirstTestPart.Count) test file(s) ran. other-files failed with exit code 1. The output of each part is above."
+    }
+}
+
+Describe 'Get-PSMutantTimedOutLine' {
+    It 'names the mutants that ran out of time in this run' {
+        $row = { param($Status, $Line, $Reused) [pscustomobject]@{ File = 'src/a.ps1'; Line = $Line; Function = 'Get-A'; Description = '-lt -> -ge'; Status = $Status; Reused = $Reused } }
+        $report = [pscustomobject]@{ mutants = @((& $row 'Killed' 1 $null), (& $row 'TimedOut' 2 $null), (& $row 'TimedOut' 3 $true), (& $row 'TimedOut' 4 $null)) }
+        $lines = Get-PSMutantTimedOutLine -Report $report
+        $lines.Count | Should-Be 3
+        $lines[0] | Should-BeLikeString '2 mutant(s) ran out of time, each twice.*'
+        $lines[1..2] | Should-BeCollection @('  src/a.ps1:2 Get-A: -lt -> -ge', '  src/a.ps1:4 Get-A: -lt -> -ge')
+    }
+
+    It 'says nothing when none did' {
+        @(Get-PSMutantTimedOutLine -Report ([pscustomobject]@{ mutants = @([pscustomobject]@{ Status = 'Killed' }) })).Count | Should-Be 0
+    }
+
+    It 'is printed by the script that runs a part, before it can fail' {
+        $text = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Invoke-PSMutantMutationPart.ps1') -Raw
+        $text | Should-MatchString '(?s)\nGet-PSMutantTimedOutLine -Report \$report \|.*Get-GateSelfMutationFault'
+    }
+}
+
 Describe 'Get-GatePesterLegFault' {
     It 'blames the module only for a child that started and failed: exit code <Code>' -ForEach @(
         @{ Code = 1; Say = 'Pester 5.7.1: PSMutant does not work correctly under it*' }

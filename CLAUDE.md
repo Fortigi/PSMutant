@@ -139,6 +139,11 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 - **A mutant in a file with a class or enum, and its check, each run in a new process that nothing else uses**.
   Don't change the text of scripts instead: that missed `using namespace`. The time
   limit of such a file is measured in a new process too.
+- A run in a process of its own starts that worker's next process ahead (`Start-PSMutationNextProcess`), and so
+  does the baseline once its last test file has started. It only loads Pester, and it is handed out once.
+  The parent opens its runspace only once that process says it is ready, and never waits for one that has ended.
+  Never wait for a worker without watching its process: the answer may never come. So call no `Open()`,
+  `OpenAsync()` or `Invoke()` on the run's own thread.
 - The child body is a script block with parameters, never a string or lines added to it.
 - A mutant that runs out of time counts as killed, so a limit that is too short makes the score too good.
   One timeout never decides: the mutant runs again under the same limit, with nothing beside it.
@@ -277,6 +282,8 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
 - The lint gate refuses to run over nothing; empty input must never look like a pass.
 - Exclude a lint rule by name with a reason, never by severity.
 - Don't write a count that changes into prose; let a script print it.
+- The unit tests run in two processes, `tools/Invoke-PSMutantUnitTest.ps1`: the slow files it names, and
+  every other file. An exit code of 0 is no pass; each process has to say that all its files ran.
 - Every workflow has a concurrency group and `timeout-minutes`.
 - The branch ruleset and `publish.yml` read one check, `test`. A new job in `ci.yml` goes in its `needs`,
   and every job and step in `$script:PSMutantJobStep`.
