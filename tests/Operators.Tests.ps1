@@ -83,6 +83,14 @@ Describe 'Get-PSMutationCandidate - operator selection' {
 }
 
 Describe 'Loop guard' {
+    It 'gives one range per condition, and none for a loop without one' {
+        # A range without offsets covers nothing, but every candidate is compared with it.
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput('for (;;) { } while ($a) { }', [ref]$null, [ref]$null)
+        $ranges = Get-PSMutationLoopRange -Ast $ast
+        $ranges.Count | Should-Be 1
+        $ranges[0].Start | Should-Be 20
+    }
+
     It 'never emits a candidate inside a while/for condition' {
         $loop = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-loop-$PID-$($script:tag).ps1"
         "function L { `$i = 0; while (`$i -lt 10) { `$i = `$i + 1 }; for (`$j = 0; `$j -gt 3; `$j++) { } }" | Set-Content $loop

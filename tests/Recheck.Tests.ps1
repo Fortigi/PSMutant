@@ -52,6 +52,13 @@ BeforeAll {
 }
 
 Describe 'Test-PSMutationRecheckCompatible' {
+    It 'accepts the same operators in another order' {
+        # The report has them sorted; the config has them as somebody wrote them.
+        $why = Test-PSMutationRecheckCompatible -Report (Get-FakeReport -Operators @('BinaryOperator', 'StringLiteral')) `
+            -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('StringLiteral', 'BinaryOperator')
+        @($why).Count | Should-Be 0
+    }
+
     It 'accepts a report whose hashes and operators still match' {
         $why = Test-PSMutationRecheckCompatible -Report (Get-FakeReport) `
             -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('BinaryOperator')
@@ -333,6 +340,15 @@ Describe 'Write-PSMutationRecheckReport' {
         $json.nowKilled     | Should-Be 1
         $json.priorSurvivors | Should-Be 5
         @($json.stillSurviving).Count | Should-Be 1
+    }
+
+    It 'carries what the next round needs: only the survivors, and the operators in a fixed order' {
+        $out = Join-Path $TestDrive 'r-chain.recheck.json'
+        Write-PSMutationRecheckReport -Results $script:results -ReportPath $out -PriorSurvivorCount 2 `
+            -SourceReportPath 'f.json' -Operators @('StringLiteral', 'BinaryOperator') | Out-Null
+        $json = Get-Content $out -Raw | ConvertFrom-Json
+        $json.survivors.Id | Should-BeCollection @(2)
+        $json.operators | Should-BeCollection @('BinaryOperator', 'StringLiteral')
     }
 
     It 'records which report it was derived from' {

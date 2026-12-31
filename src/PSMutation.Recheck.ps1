@@ -838,7 +838,7 @@ function Invoke-PSMutationRecheckRun {
         }
         Save-SharedDocument -Path $RecheckFrom -Document (
             Get-PSMutationMergedBaseline -Baseline $prior -Rechecked $results -TestFileLength $testLength -MergedAt $made.generatedAt -Equivalents $Equivalents `
-                -IgnoredRow @($Exclusion.IgnoredRow | Where-Object { $_ }))
+                -IgnoredRow $Exclusion.IgnoredRow)
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Muted' `
                 -Text ("  Merged {0} rechecked verdict(s) into {1}; {2} mutant(s) carried over unverified." -f `
                         @($results).Count, $RecheckFrom, (@($prior.mutants).Count - @($results).Count)))
