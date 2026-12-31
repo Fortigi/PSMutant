@@ -56,6 +56,19 @@ function Assert-PSMutationTempFolder {
         '(Linux and macOS) at another folder and start PowerShell again.')
 }
 
+function Get-PSMutationExecutionPolicy {
+    # The execution policy of this session.
+    #
+    # Under AllSigned the command that tells it can fail itself: the module that holds it has files of its
+    # own, and PowerShell refuses those until their publisher is trusted. Every PowerShell has that module,
+    # so one that does not load means AllSigned.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param()
+    try { return [string](Get-ExecutionPolicy) }
+    catch [System.Management.Automation.CommandNotFoundException] { return 'AllSigned' }
+}
+
 function Assert-PSMutationExecutionPolicy {
     # Refuse a session in which PowerShell runs only signed scripts.
     #

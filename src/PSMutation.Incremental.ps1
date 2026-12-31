@@ -123,9 +123,8 @@ function Get-PSMutationUnseenSource {
     )
     $unseen = foreach ($s in $Source) {
         $full = Join-Path $SandboxRoot $s
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile($full, [ref]$null, [ref]$null)
         if (([System.IO.File]::GetAttributes($full) -band [System.IO.FileAttributes]::Hidden) -or
-            $ast.Find({ param($n) $n -is [System.Management.Automation.Language.TypeDefinitionAst] }, $true)) { $s }
+            (Test-PSMutationTypeDefinition -Path $full)) { $s }
     }
     return [string[]]@($unseen)
 }

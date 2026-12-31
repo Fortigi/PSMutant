@@ -462,13 +462,14 @@ says how many verdicts it reused, under `-Quiet` too, and the report marks each 
 - an **installed module**, which is not in the sandbox;
 - a file the suite **loads but runs nothing from**: dot-sourcing a file of functions none of which is
   called counts no command, so a later edit that adds top-level code to it, or redefines a function
-  the suite does call, is not seen.
+  the suite does call, is not seen;
+- a **new** script that a suite picks up by itself, such as with a loop that loads every file of a folder.
+
+After changing or adding one of those, run without `-Incremental`. It cannot be combined with `-RecheckFrom`,
+`-ResumeFrom`, `-MergeIntoBaseline`, `-ChangedFile` or `-ListOnly`.
 
 A hidden script and one that defines a class or enum count for every mutate file, because Pester does not show
 which suites use them. When one changes, every other file is evaluated again too.
-
-After changing one of those, run without `-Incremental`. It cannot be combined with `-RecheckFrom`,
-`-ResumeFrom`, `-MergeIntoBaseline`, `-ChangedFile` or `-ListOnly`.
 
 ### Declaring equivalent mutants
 

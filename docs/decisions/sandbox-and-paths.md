@@ -47,6 +47,8 @@ too. Escaping every path of our own would still leave the first, and its red bas
 **The execution policy `AllSigned` is refused** (#462). A mutant's signature does not fit its changed text, so
 PowerShell refuses the file, the tests fail, and that reads as a kill. Reasoned from the code and not tried: it
 needs Windows and a trusted certificate. The refusal is right either way, because no mutant can run there.
+In a real session with that policy, on Windows with PowerShell 7.7.1, `Get-ExecutionPolicy` itself did not load.
+`Get-PSMutationExecutionPolicy` therefore takes that failure for the policy, so the reader gets the same advice.
 
 **Residual, and stated rather than left to be discovered:** the sandbox directory is created with
 the process umask, so on a typical Unix box it is world-READABLE while the run lasts. Closing that

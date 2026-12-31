@@ -535,6 +535,23 @@ Describe 'Get-PSMutationIncrementalState' {
         @($s.Record.files['src/c.ps1'].dependsOn) | Should-BeCollection @('src/helper.ps1')
     }
 
+    It 'reuses nothing in a second run after a change in a hidden script, and everything without one' {
+        Mock Get-PSMutationSuiteDependency { [string[]]@() }
+        $t = StateTree
+        $hidden = Join-Path $t.Root 'tests/.helper.ps1'
+        [System.IO.File]::WriteAllText($hidden, 'function Get-H { 1 }')
+        HideEntry $hidden
+        $r = Join-Path $t.Root 'r.json'
+        $first = State $t $r
+        @{ incremental = $first.Record; mutants = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2), (Row 'src/b.ps1' 1), (Row 'src/c.ps1' 1)) } |
+            ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $r
+        @((State $t $r).Reused).Count | Should-Be 4
+        [System.IO.File]::AppendAllText($hidden, '# changed')
+        $after = State $t $r
+        @($after.Reused).Count | Should-Be 0
+        @($after.Candidates).Count | Should-Be 4
+    }
+
     It 're-runs a file whose key matches but whose candidates no longer match its rows' {
         Mock Get-PSMutationSuiteDependency { [string[]]@() }
         $t = StateTree

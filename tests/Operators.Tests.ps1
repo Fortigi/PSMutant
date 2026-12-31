@@ -96,6 +96,18 @@ Describe 'Loop guard' {
     }
 }
 
+Describe 'Test-PSMutationTypeDefinition' {
+    It 'is <Expected> for <Text>' -ForEach @(
+        @{ Text = 'class C { }'; Expected = $true }
+        @{ Text = 'function F { . { enum E { A } } }'; Expected = $true }
+        @{ Text = 'function F { [int]1 }'; Expected = $false }
+    ) {
+        $file = Join-Path $TestDrive "type-$([System.Guid]::NewGuid().ToString('N')).ps1"
+        [System.IO.File]::WriteAllText($file, $Text)
+        Test-PSMutationTypeDefinition -Path $file | Should-Be $Expected
+    }
+}
+
 Describe 'Skipped constructs' {
     # Every collector has a "not this one" branch, and none of them were exercised:
     # an operator outside the map, a bareword, an empty string, and the loop guard on

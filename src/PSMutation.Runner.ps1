@@ -490,8 +490,7 @@ function Get-PSMutationTypeFile {
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path)
     $found = [System.Collections.Generic.HashSet[string]]::new()
     foreach ($p in $Path) {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile($p, [ref]$null, [ref]$null)
-        if ($ast.Find({ param($n) $n -is [System.Management.Automation.Language.TypeDefinitionAst] }, $true)) { [void]$found.Add($p) }
+        if (Test-PSMutationTypeDefinition -Path $p) { [void]$found.Add($p) }
     }
     # The comma keeps an empty set a set.
     return , $found

@@ -202,6 +202,19 @@ Describe 'New/Remove-PSMutationSandbox' {
         Assert-PSMutationTempFolder -Path ([System.IO.Path]::GetTempPath()) | Should-BeNull
     }
 
+    It 'gives the execution policy of the session' {
+        Mock Get-ExecutionPolicy { 'RemoteSigned' }
+        Get-PSMutationExecutionPolicy | Should-Be 'RemoteSigned'
+    }
+
+    It 'takes a command that cannot be loaded for AllSigned, and hides no other error' {
+        # What PowerShell throws when it finds the module of a command and refuses its files.
+        Mock Get-ExecutionPolicy { throw [System.Management.Automation.CommandNotFoundException]::new('could not be loaded') }
+        Get-PSMutationExecutionPolicy | Should-Be 'AllSigned'
+        Mock Get-ExecutionPolicy { throw 'something else' }
+        { Get-PSMutationExecutionPolicy } | Should-Throw -ExceptionMessage 'something else'
+    }
+
     It 'refuses the execution policy AllSigned, and says how to start instead' {
         { Assert-PSMutationExecutionPolicy -Policy 'AllSigned' } | Should-Throw -ExceptionMessage (
             "PSMutant cannot run under the execution policy 'AllSigned': a mutant is a changed script, so its signature is no " +
