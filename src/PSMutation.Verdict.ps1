@@ -267,7 +267,7 @@ function Get-PSMutationKillerOwner {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Mapped
     )
     $owner = @{}
-    foreach ($f in @(foreach ($r in $Results) { foreach ($n in $r.KilledByFile) { $n } }) | Select-Object -Unique) {
+    foreach ($f in [System.Collections.Generic.HashSet[string]][string[]]@(foreach ($r in $Results) { foreach ($n in $r.KilledByFile) { $n } })) {
         $owner[$f] = @($Mapped | Where-Object { "$f/".StartsWith("$($_.TrimEnd('/'))/", [System.StringComparison]::OrdinalIgnoreCase) })
     }
     return $owner

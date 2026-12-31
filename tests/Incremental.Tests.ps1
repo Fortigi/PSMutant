@@ -125,6 +125,11 @@ Describe 'Get-PSMutationIncrementalKey' {
 }
 
 Describe 'Get-PSMutationIncrementalSource' {
+    It 'sorts by the whole path, not folder by folder' {
+        $root = NewTree @{ 'b.ps1' = ''; 'src/a.ps1' = '' }
+        Get-PSMutationIncrementalSource -SandboxRoot $root -AllTests @() | Should-BeCollection @('b.ps1', 'src/a.ps1')
+    }
+
     It 'lists every script and module but the mapped tests, keeping a test helper, sorted' {
         $root = NewTree @{
             'src/b.ps1' = ''; 'src/a.psm1' = ''; 'src/m.psd1' = ''; 'src/data.json' = ''
@@ -523,6 +528,13 @@ Describe 'Get-PSMutationSuiteDependency' {
         }
         Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1', 'src/helper.ps1') -SandboxRoot $root |
             Should-BeCollection @('src/a.ps1', 'src/helper.ps1')
+    }
+
+    It 'gives each file once, sorted, whatever order they ran in' {
+        $root = [System.IO.Path]::GetTempPath()
+        Mock Get-PSMutationExecutedFile { foreach ($n in 'c', 'a', 'c', 'b') { Join-Path $SandboxRoot "src/$n.ps1" } }
+        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 't.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root |
+            Should-BeCollection @('src/a.ps1', 'src/b.ps1', 'src/c.ps1')
     }
 
     It 'runs nothing when there is no source to measure' {

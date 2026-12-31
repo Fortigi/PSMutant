@@ -58,6 +58,9 @@ $script:PSMutationBitwiseMap = @{ '-band' = '-bor'; '-bor' = '-band'; '-bxor' = 
 # A list rather than a hashtable of flags: a flag's value is never read, so every one of them was
 # a mutant nothing could kill.
 $script:PSMutationStringOperator = @('-replace', '-creplace', '-ireplace', '-split', '-csplit', '-isplit', '-join')
+# The commands PipelineStageRemoval skips, with their aliases: each only filters or sorts what comes in, so
+# the pipeline still runs without it. A list for the reason above.
+$script:PSMutationPipelineStage = @('Where-Object', 'where', '?', 'Sort-Object', 'sort', 'Select-Object', 'select')
 # ArithmeticOperator (#260): the remainder BinaryOperator leaves alone, and the compound
 # assignments. %= goes to *= rather than to a partner, as % does: there is no inverse to swap with.
 $script:PSMutationRemainderMap = @{ '%' = '*' }
@@ -639,6 +642,34 @@ function Get-PSMutationStringOperatorCandidate {
     }
 }
 
+function Get-PSMutationPipelineStageCandidate {
+    # `$a | Where-Object { ... }` -> `$a`, and the same for Sort-Object and Select-Object: the step skipped.
+    #
+    # Of the step and what stands in front of it, not of the whole pipeline: a description is cut off, and two
+    # steps of one long pipeline would then get the same one.
+    [OutputType([pscustomobject[]])]
+    [CmdletBinding()]
+    param($Ast, [string]$File, [object[]]$Ranges = @())
+    $nodes = @(Get-PSMutationNodeByKind -Ast $Ast -Type ([System.Management.Automation.Language.PipelineAst]))
+    foreach ($n in $nodes) {
+        $before = $null
+        foreach ($stage in $n.PipelineElements) {
+            $from, $before = $before, $stage
+            # The first step has nothing in front of it, and `$a | & $step` names no command.
+            if (-not $from -or $stage -isnot [System.Management.Automation.Language.CommandAst]) { continue }
+            if ($stage.GetCommandName() -notin $script:PSMutationPipelineStage) { continue }
+            if (Test-PSMutationInLoop -Extent $stage.Extent -Ranges $Ranges) { continue }
+            $length = $stage.Extent.EndOffset - $from.Extent.StartOffset
+            $extent = [pscustomobject]@{
+                StartOffset = $from.Extent.StartOffset; EndOffset = $stage.Extent.EndOffset
+                StartLineNumber = $from.Extent.StartLineNumber; EndLineNumber = $stage.Extent.EndLineNumber
+            }
+            $text = $n.Extent.Text.Substring($from.Extent.StartOffset - $n.Extent.StartOffset, $length)
+            New-PSMutationCandidate -Extent $extent -File $File -Original $text -Mutated $from.Extent.Text -Operator 'PipelineStageRemoval'
+        }
+    }
+}
+
 function New-PSMutationForcedCandidate {
     # Emit the $true and $false forcings of one decision extent. Shared by the three
     # constructs below so the loop guard, the already-forced guard and the operator name
@@ -899,6 +930,7 @@ $script:PSMutationOperatorMap = @{
     'StringOperatorRemoval' = 'Get-PSMutationStringOperatorCandidate'
     'NumberBoundary' = 'Get-PSMutationNumberBoundaryCandidate'
     'ArithmeticOperator' = 'Get-PSMutationArithmeticCandidate'
+    'PipelineStageRemoval' = 'Get-PSMutationPipelineStageCandidate'
 }
 
 function Get-PSMutationCandidate {
@@ -913,7 +945,7 @@ function Get-PSMutationCandidate {
         Operator classes to emit. Defaults to the four expression operators: BinaryOperator,
         BooleanLiteral, NumberLiteral, NegationRemoval.
 
-        TEN more are opt-in, not one. ConditionalBoundary reaches off-by-one errors,
+        ELEVEN more are opt-in, not one. ConditionalBoundary reaches off-by-one errors,
         ConditionForcing reaches a bare guard with no comparison in it, ReturnValue reaches a
         result nothing asserts on, and StringLiteral is high-volume and low-signal. The first
         three are what stop structural code scoring a vacuous 100%; each roughly doubles the
@@ -924,6 +956,7 @@ function Get-PSMutationCandidate {
         default, they would lower the score of a repo that changed nothing but its PSMutant.
         NumberBoundary and ArithmeticOperator (#260) do the same for numbers: N-1 and 0 where
         NumberLiteral tries only N+1, fractional literals, %, ++/--, and += and its siblings.
+        PipelineStageRemoval (#259) skips a Where-Object, Sort-Object or Select-Object step.
 
         An unknown name is an error, not an empty result: a misspelling in a config would
         otherwise be dropped and then written into the report as though it had run, handing back

@@ -217,8 +217,8 @@ function Get-PSMutationRunContext {
         # Derived here in the wiring and carried, because the pre-filter counts exist only
         # inside the selection; recomputing them later means parsing every file again.
         Exclusion        = Get-PSMutationCoverageExclusion -PerFile $perFile -IgnoreCall $ignoreCalls `
-            -Uncovered (ConvertTo-PSMutationUncoveredRow -Candidates @($selection.Uncovered | Where-Object { $_ }) -SandboxRoot $SandboxRoot) `
-            -IgnoredRow (ConvertTo-PSMutationUnexaminedRow -Candidates @($selection.IgnoredCall | Where-Object { $_ }) -SandboxRoot $SandboxRoot)
+            -Uncovered (ConvertTo-PSMutationUncoveredRow -Candidates @($selection.Uncovered) -SandboxRoot $SandboxRoot) `
+            -IgnoredRow (ConvertTo-PSMutationUnexaminedRow -Candidates @($selection.IgnoredCall) -SandboxRoot $SandboxRoot)
         SourceHashes     = $hashes
         ReportPath       = $reportPath
         # $null when the config asks for no SARIF. Scoped beside the report, for the reason

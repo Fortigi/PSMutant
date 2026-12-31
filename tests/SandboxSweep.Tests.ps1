@@ -43,6 +43,22 @@ Describe 'Clear-PSMutationStaleSandbox' {
         finally { Remove-Item $stale -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It 'leaves a link alone, though its name is that of a sandbox left behind' {
+        # Anyone can put a link in temp, and following one is a deletion somebody else chose.
+        do { $deadId = Get-Random -Minimum 100000 -Maximum 999999 }
+        until (-not (Get-Process -Id $deadId -ErrorAction SilentlyContinue))
+        $temp = [System.IO.Path]::GetTempPath()
+        $link, $folder = foreach ($n in 1, 2) { Join-Path $temp "psmut-sandbox-$deadId-$([System.Guid]::NewGuid().ToString('N'))" }
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $link -Target $TestDrive | Out-Null
+        try {
+            Clear-PSMutationStaleSandbox
+            Test-Path -LiteralPath $link | Should-BeTrue
+            Test-Path -LiteralPath $folder | Should-BeFalse
+        }
+        finally { foreach ($d in $link, $folder) { if (Test-Path -LiteralPath $d) { [System.IO.Directory]::Delete($d) } } }
+    }
+
     It 'spares a live process''s sandbox while reclaiming a dead one in the same sweep' {
         # THE test for issue #2, and the one thing nothing asserted: that the sweep APPLIES
         # its filter. Deleting the `Where-Object { Test-PSMutationSandboxAbandoned ... }`

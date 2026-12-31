@@ -107,6 +107,7 @@ Describe 'Invoke-PSMutation' {
                 Candidates = @('cand-1', 'cand-2')
                 Unchanged  = @()
                 Uncovered  = @()
+                IgnoredCall = @()
                 # ByOperator too: the real function attaches it on every row, and a preview
                 # rendering a $null map would pass here and print nothing there.
                 PerFile    = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 2; Kept = 2
@@ -782,6 +783,7 @@ Describe 'Invoke-PSMutation -ListOnly' {
                 Candidates = @('cand-1', 'cand-2')
                 Unchanged  = @()
                 Uncovered  = @()
+                IgnoredCall = @()
                 PerFile    = @(
                     [pscustomobject]@{ File = (Join-Path $script:root 'sandbox/src/a.ps1'); Produced = 2; Kept = 2
                         ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 2; Kept = 2 } }
@@ -919,6 +921,7 @@ Describe 'Invoke-PSMutation pipeline binding' {
                 Candidates = @('cand-1')
                 Unchanged  = @()
                 Uncovered  = @()
+                IgnoredCall = @()
                 PerFile    = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 1; Kept = 1
                         ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 1; Kept = 1 } }
                     })
@@ -1014,6 +1017,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
                 Candidates = @($MutateFiles | ForEach-Object { "cand-$_" })
                 Unchanged  = @()
                 Uncovered  = @()
+                IgnoredCall = @()
                 PerFile    = @($rows)
             }
         }
@@ -1297,6 +1301,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
                 Candidates = @($MutateFiles | ForEach-Object { "cand-$_" })
                 Unchanged  = @()
                 Uncovered  = @()
+                IgnoredCall = @()
                 PerFile    = @($MutateFiles | ForEach-Object { [pscustomobject]@{ File = $_; Produced = 1; Kept = 1; Unchanged = 3; ByOperator = [ordered]@{} } })
             }
         }
@@ -1320,6 +1325,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
                 Candidates = @('cand-1')
                 Unchanged  = @($out)
                 Uncovered  = @()
+                IgnoredCall = @()
                 PerFile    = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 1; Kept = 1; Unchanged = 1; ByOperator = [ordered]@{} })
             }
         }
@@ -1357,7 +1363,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         $script:sawLines = 'not called'
         Mock Select-PSMutationCandidate {
             $script:sawLines = $ChangedLines
-            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); Uncovered = @(); PerFile = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 1; Kept = 1; ByOperator = [ordered]@{} }) }
+            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); Uncovered = @(); IgnoredCall = @(); PerFile = @([pscustomobject]@{ File = 'src/a.ps1'; Produced = 1; Kept = 1; ByOperator = [ordered]@{} }) }
         }
         Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet -ChangedFile @('src/a.ps1') | Out-Null
         $null -eq $script:sawLines | Should-BeTrue
@@ -1392,7 +1398,7 @@ Describe 'Invoke-PSMutation -ChangedFile' {
         $script:sawLines = $null
         Mock Select-PSMutationCandidate {
             $script:sawLines = $ChangedLines
-            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); Uncovered = @(); PerFile = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 1; Kept = 1; Unchanged = 2; ByOperator = [ordered]@{} }) }
+            [pscustomobject]@{ Candidates = @('cand-1'); Unchanged = @(); Uncovered = @(); IgnoredCall = @(); PerFile = @([pscustomobject]@{ File = $MutateFiles[0]; Produced = 1; Kept = 1; Unchanged = 2; ByOperator = [ordered]@{} }) }
         }
         $r = Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet -ListOnly `
             -ChangedFile @('src/a.ps1') -ChangedLine @{ 'src/a.ps1' = @(3) }
@@ -1439,6 +1445,7 @@ Describe 'Get-PSMutationRunContext' {
                 Candidates = @('cand-1', 'cand-2')
                 Unchanged  = @()
                 Uncovered  = @()
+                IgnoredCall = @()
                 PerFile    = @([pscustomobject]@{ File = (Join-Path $script:root 'sandbox/src/a.ps1'); Produced = 2; Kept = 2
                         ByOperator = [ordered]@{ BinaryOperator = @{ Produced = 2; Kept = 2 } }
                     })
@@ -1524,7 +1531,7 @@ Describe 'Get-PSMutationRunContext' {
             $sb
         }
         Mock Select-PSMutationCandidate {
-            [pscustomobject]@{ Candidates = @('cand-1', 'cand-2', 'cand-3'); Unchanged = @(); Uncovered = @(); PerFile = @() }
+            [pscustomobject]@{ Candidates = @('cand-1', 'cand-2', 'cand-3'); Unchanged = @(); Uncovered = @(); IgnoredCall = @(); PerFile = @() }
         }
         Mock Get-PSMutationRunBaseline {
             [pscustomobject]@{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 1.5; Processes = 2; CoveredLines = @{}; CoverableLines = @{} }

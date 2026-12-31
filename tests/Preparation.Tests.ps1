@@ -134,6 +134,15 @@ Describe 'Join-PSMutationBaselineRun' {
         $b.CoveredLines['f2'] -is [System.Collections.Generic.HashSet[int]] | Should-BeTrue
     }
 
+    It 'hands on what failed outside the tests, and nothing for a run without it' {
+        $broken = RunOf 'Failed'
+        $broken | Add-Member -NotePropertyName Errors -NotePropertyValue @('d.Tests.ps1: cannot load')
+        $clean = RunOf
+        $clean | Add-Member -NotePropertyName Errors -NotePropertyValue $null
+        (Join-PSMutationBaselineRun -Run $clean, $broken -WallSeconds 1 -Processes 1).Errors |
+            Should-BeCollection @('d.Tests.ps1: cannot load')
+    }
+
     It 'is green only when every run passed' {
         (Join-PSMutationBaselineRun -Run (RunOf), (RunOf) -WallSeconds 1 -Processes 1).Passed | Should-BeTrue
         (Join-PSMutationBaselineRun -Run (RunOf), (RunOf 'Failed') -WallSeconds 1 -Processes 1).Passed | Should-BeFalse
@@ -426,6 +435,9 @@ Describe 'Complete-PSMutationBaselineSweep' {
         $schedule.Runs -join ',' | Should-Be '0:Complete,,2:Crashed'
         $schedule.Received | Should-Be 2
         @($schedule.InFlight | Where-Object { $null -ne $_ }).WorkerId | Should-Be 1
+        # The slots that are free now are no worker 0: only the one that still runs is looked at again.
+        Complete-PSMutationBaselineSweep -Schedule $schedule
+        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 4
     }
 }
 

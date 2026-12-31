@@ -1309,6 +1309,12 @@ Describe 'Get-PSMutationOrphanTestsFault' {
             -Mutate @('/sb/src/a.ps1') | Should-BeLikeString '*src/typo.ps1*'
     }
 
+    It 'names several keys in the order of their names, each once' {
+        Get-PSMutationOrphanTestsFault -Raw @('src/z.ps1', 'src/b.ps1', 'src/z.ps1') `
+            -Resolved @('/sb/src/z.ps1', '/sb/src/b.ps1', '/sb/src/z.ps1') -Mutate @('/sb/src/a.ps1') |
+            Should-BeLikeString "*in 'mutate': src/b.ps1, src/z.ps1. *"
+    }
+
     It 'names the key AS WRITTEN, not the path it resolved to' {
         # The reader has to go and edit the config, and the resolved path is a temp directory
         # that appears nowhere in it.

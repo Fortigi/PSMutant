@@ -83,6 +83,14 @@ Describe 'Get-PSMutationCandidate - operator selection' {
 }
 
 Describe 'Loop guard' {
+    It 'gives one range per condition, and none for a loop without one' {
+        # A range without offsets covers nothing, but every candidate is compared with it.
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput('for (;;) { } while ($a) { }', [ref]$null, [ref]$null)
+        $ranges = Get-PSMutationLoopRange -Ast $ast
+        $ranges.Count | Should-Be 1
+        $ranges[0].Start | Should-Be 20
+    }
+
     It 'never emits a candidate inside a while/for condition' {
         $loop = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-loop-$PID-$($script:tag).ps1"
         "function L { `$i = 0; while (`$i -lt 10) { `$i = `$i + 1 }; for (`$j = 0; `$j -gt 3; `$j++) { } }" | Set-Content $loop
@@ -1032,6 +1040,50 @@ Describe 'Get-PSMutationOperatorList' {
     }
 }
 
+Describe 'PipelineStageRemoval (#259)' {
+    BeforeAll {
+        function script:Get-StageMutation {
+            # Each mutant as `original -> mutated`, for the source given as lines.
+            param([string[]]$Line, [string[]]$Operators = 'PipelineStageRemoval')
+            $path = Join-Path $TestDrive "stage-$([System.Guid]::NewGuid().ToString('N')).ps1"
+            [System.IO.File]::WriteAllText($path, ($Line -join "`n"))
+            @(Get-PSMutationCandidate -Path $path -Operators $Operators)
+        }
+    }
+
+    It 'skips each filter, sort and select step, and no other step' {
+        $got = Get-StageMutation '$a | Where-Object { $_ } | ForEach-Object { 1 } | Sort-Object -Unique | Select-Object -First 1'
+        @($got | ForEach-Object Description) | Should-BeCollection @(
+            '$a | Where-Object { $_ } -> $a'
+            'ForEach-Object { 1 } | Sort-Object -Unique -> ForEach-Object { 1 }'
+            'Sort-Object -Unique | Select-Object -First 1 -> Sort-Object -Unique')
+    }
+
+    It 'knows <Name>, whatever its case' -ForEach @(
+        @{ Name = 'where' }, @{ Name = '?' }, @{ Name = 'SORT' }, @{ Name = 'select' }
+    ) {
+        (Get-StageMutation "`$a | $Name X").Mutated | Should-Be '$a'
+    }
+
+    It 'leaves a pipeline that runs without the step, and the lines it covers' {
+        $line = '$x = Get-A |', '    Where-Object B |', '    Out-Null', '$y = 1'
+        $c = Get-StageMutation $line
+        Set-PSMutationText -Content ($line -join "`n") -Candidate $c | Should-Be "`$x = Get-A |`n    Out-Null`n`$y = 1"
+        $c.Line | Should-Be 1
+        $c.EndLine | Should-Be 2
+    }
+
+    It 'leaves alone a first step, a step whose command is not written out, and a loop condition' {
+        $got = Get-StageMutation 'Sort-Object -InputObject $a | Out-Null', '$a | & $step', 'while ($a | Where-Object { $_ }) { $b | Sort-Object }'
+        @($got | ForEach-Object Original) | Should-BeCollection @('$b | Sort-Object')
+    }
+
+    It 'is not in the default set' {
+        $got = Get-StageMutation '$a | Where-Object { $_ -eq 1 }' -Operators (Get-PSMutationOperatorList -Cfg $null)
+        @($got | ForEach-Object Operator | Sort-Object -Unique) | Should-BeCollection @('BinaryOperator', 'NumberLiteral')
+    }
+}
+
 Describe 'Get-PSMutationKnownOperator' {
     It 'names every operator the dispatcher can run' {
         # The config validator quotes this list back at a user who misspelled an operator,
@@ -1041,7 +1093,7 @@ Describe 'Get-PSMutationKnownOperator' {
         Get-PSMutationKnownOperator | Should-BeCollection @(
             'BinaryOperator', 'BitwiseOperator', 'BooleanLiteral', 'CaseSensitivity', 'ComparisonOperator',
             'ConditionalBoundary', 'ConditionForcing', 'NegationRemoval', 'NumberLiteral', 'ReturnValue',
-            'StringLiteral', 'StringOperatorRemoval', 'NumberBoundary', 'ArithmeticOperator') -IgnoreOrder
+            'StringLiteral', 'StringOperatorRemoval', 'NumberBoundary', 'ArithmeticOperator', 'PipelineStageRemoval') -IgnoreOrder
     }
 
     It 'lists them sorted, so the error message reads predictably' {

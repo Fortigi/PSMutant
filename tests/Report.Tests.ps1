@@ -467,6 +467,13 @@ Describe 'Get-PSMutationSummaryLine' {
 }
 
 Describe 'Get-PSMutationFailureReason' {
+    It 'does not take an empty entry in the list of baseline faults for a fault' {
+        # A function that returns no fault gives $null, which is one empty string in a [string[]].
+        $s = [pscustomobject]@{ Score = 100; StaleEquivalents = @() }
+        Get-PSMutationFailureReason -Summary $s -Thresholds $null -BaselineFault @('') | Should-Be 'None'
+        Get-PSMutationFailureReason -Summary $s -Thresholds $null -BaselineFault @('', 'x') | Should-Be 'SurvivorBaseline'
+    }
+
     # The verdict and the reason are one judgement asked at two resolutions, so the exit code is
     # DERIVED from this rather than deciding the same two rules again. Each case below checks
     # both at the same inputs, which is what makes that derivation observable.
@@ -1319,7 +1326,7 @@ Describe 'Write-PSMutationPartialReport' {
             param($Results = @(), [int]$Planned = 7)
             $path = Join-Path $script:pRoot "p-$([System.Guid]::NewGuid().ToString('N')).json"
             $null = Write-PSMutationPartialReport -Results $Results -Planned $Planned -ReportPath $path `
-                -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
+                -Operators @('StringLiteral', 'BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
                 -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
             return (Get-Content $path -Raw | ConvertFrom-Json)
         }
@@ -1333,6 +1340,10 @@ Describe 'Write-PSMutationPartialReport' {
         # Without this field Get-PSMutationMergeFault refuses every resume -- correctly, since it
         # cannot tell, and uselessly, since that is every partial report there is.
         (script:WritePartial).testFiles.'tests/a.Tests.ps1' | Should-Be 42
+    }
+
+    It 'names the operators in a fixed order, as a resume compares them' {
+        (script:WritePartial).operators | Should-BeCollection @('BinaryOperator', 'StringLiteral')
     }
 
     It 'marks the document Partial so nothing reads it as a measurement' {
@@ -1621,6 +1632,12 @@ Describe 'Get-PSMutationSurvivorBaselineFault' {
         $script:mutate = @('src/a.ps1')
     }
 
+    It 'reports the entries in the order of their names, whatever the order in the file' {
+        $recorded = [ordered]@{ 'src/a.ps1:Z:d' = ''; 'src/a.ps1:B:d' = ''; 'src/a.ps1:M:d' = '' }
+        $f = Get-PSMutationSurvivorBaselineFault -Results @() -Baseline $recorded -MutateFiles $script:mutate
+        @($f | ForEach-Object { ($_ -split ':')[1] }) | Should-BeCollection @('B', 'M', 'Z')
+    }
+
     It 'says nothing when no baseline is configured' {
         # The default. The gate is off unless the config names a path, so an ordinary run must not
         # acquire a new way to fail.
@@ -1897,6 +1914,15 @@ Describe 'Invoke-PSMutationSurvivorBaseline' {
         @($f).Count | Should-Be 0
         $doc = Get-Content $script:bPath -Raw | ConvertFrom-Json
         @($doc.survivors.PSObject.Properties.Name) | Should-BeCollection @('src/a.ps1:F:d')
+    }
+
+    It 'says how many survivors it recorded, leaving out what a test killed' {
+        Mock Write-PSMutationOutput { $script:bText = $Lines.Text }
+        $killed = [pscustomobject]@{ Id = 2; Function = 'F'; File = 'src/a.ps1'
+            Line = 2; Operator = 'BinaryOperator'; Description = 'e'; Status = 'Killed'; KilledBy = @() }
+        $null = Invoke-PSMutationSurvivorBaseline -BaselinePath $script:bPath -Results ($script:oneSurvivor + $killed) `
+            -MutateFiles @('src/a.ps1') -Update
+        $script:bText | Should-MatchString '^  Recorded 1 accepted survivor'
     }
 
     It 'returns an empty collection, never $null, on the update path' {

@@ -32,7 +32,7 @@ BeforeAll {
 
     function Get-FakeReport {
         param(
-            [hashtable]$SourceHashes = @{ 'src/a.ps1' = 'hash-a' },
+            [System.Collections.IDictionary]$SourceHashes = @{ 'src/a.ps1' = 'hash-a' },
             [string[]]$Operators = @('BinaryOperator'),
             [object[]]$Survivors = @(),
             [switch]$OmitHashes
@@ -70,9 +70,10 @@ Describe 'Test-PSMutationRecheckCompatible' {
     It 'refuses when the operator set changed' {
         # Adding an operator renumbers everything, because ids are walk positions.
         $why = Test-PSMutationRecheckCompatible -Report (Get-FakeReport) `
-            -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('BinaryOperator', 'BooleanLiteral')
+            -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('BooleanLiteral', 'BinaryOperator')
         @($why).Count | Should-Be 1
-        $why[0] | Should-BeLikeString '*operator set changed*'
+        # Sorted, as the report has them, so that the two lists show what differs and nothing else.
+        $why[0] | Should-BeLikeString "the operator set changed ('BinaryOperator' -> 'BinaryOperator, BooleanLiteral')*"
     }
 
     It 'accepts the same operator set given in a different order' {
@@ -80,6 +81,21 @@ Describe 'Test-PSMutationRecheckCompatible' {
         # a false alarm, and a guard that cries wolf gets worked around.
         $why = Test-PSMutationRecheckCompatible -Report (Get-FakeReport -Operators @('BinaryOperator', 'BooleanLiteral')) `
             -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('BooleanLiteral', 'BinaryOperator')
+        @($why).Count | Should-Be 0
+    }
+
+    It 'names several files in the order of their names, those of this run first' {
+        # A hashtable gives its keys in another order in each process.
+        $names = 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'
+        $now = @{}
+        foreach ($n in $names) { $now["now/$n"] = 'x' }
+        $why = Test-PSMutationRecheckCompatible -Report (Get-FakeReport -SourceHashes ([ordered]@{ 'old/c' = 'x'; 'old/a' = 'x'; 'old/b' = 'x' })) `
+            -SourceHashes $now -Operators @('BinaryOperator')
+        @($why | ForEach-Object { ($_ -split ' ')[0] }) | Should-BeCollection @(@($names | ForEach-Object { "now/$_" }) + @('old/a', 'old/b', 'old/c'))
+    }
+
+    It 'has nothing to say about the files of a report that covers none' {
+        $why = Test-PSMutationRecheckCompatible -Report (Get-FakeReport -SourceHashes @{}) -SourceHashes @{} -Operators @('BinaryOperator')
         @($why).Count | Should-Be 0
     }
 
@@ -333,6 +349,15 @@ Describe 'Write-PSMutationRecheckReport' {
         $json.nowKilled     | Should-Be 1
         $json.priorSurvivors | Should-Be 5
         @($json.stillSurviving).Count | Should-Be 1
+    }
+
+    It 'carries what the next round needs: only the survivors, and the operators in a fixed order' {
+        $out = Join-Path $TestDrive 'r-chain.recheck.json'
+        Write-PSMutationRecheckReport -Results $script:results -ReportPath $out -PriorSurvivorCount 2 `
+            -SourceReportPath 'f.json' -Operators @('StringLiteral', 'BinaryOperator') | Out-Null
+        $json = Get-Content $out -Raw | ConvertFrom-Json
+        $json.survivors.Id | Should-BeCollection @(2)
+        $json.operators | Should-BeCollection @('BinaryOperator', 'StringLiteral')
     }
 
     It 'records which report it was derived from' {
@@ -889,6 +914,16 @@ Describe 'Get-PSMutationMergeFault' {
         # recorded as killed -- which a recheck never looks at.
         (Get-PSMutationMergeFault -BaselineTests $script:priorTests -CurrentTests @{ 'tests/a.Tests.ps1' = 800 }) -join ' ' |
             Should-MatchString 'is shorter than when the baseline was written \(800 bytes against 1000\)'
+    }
+
+    It 'names several test files in the order of their names' {
+        $prior = [pscustomobject][ordered]@{ 'tests/z.Tests.ps1' = 1; 'tests/b.Tests.ps1' = 1; 'tests/m.Tests.ps1' = 1 }
+        $faults = Get-PSMutationMergeFault -BaselineTests $prior -CurrentTests @{}
+        @($faults | ForEach-Object { ($_ -split ' ')[0] }) | Should-BeCollection @('tests/b.Tests.ps1', 'tests/m.Tests.ps1', 'tests/z.Tests.ps1')
+    }
+
+    It 'permits a merge into a baseline that had no test files' {
+        (Get-PSMutationMergeFault -BaselineTests ([pscustomobject]@{}) -CurrentTests @{ 'tests/a.Tests.ps1' = 1 }).Count | Should-Be 0
     }
 
     It 'refuses when a test file is gone' {

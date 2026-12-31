@@ -250,7 +250,7 @@ function Resolve-PSMutationConfigPattern {
     if ($twins) { $lines.Add("  mutate leaves out, as another path to a file it already has: $($twins.Name -join ', ')") }
     $copy.mutate = [string[]]@(foreach ($n in $names) { if ($n -cnotin $twins.Name) { $n } })
     $tests = [ordered]@{}
-    foreach ($p in @($Cfg.tests.PSObject.Properties | Where-Object { $_ })) {
+    foreach ($p in $Cfg.tests.PSObject.Properties) {
         $list = Expand-PSMutationPathList -Entry @($p.Value) -Root $Root -Key "tests['$($p.Name)']"
         $faults.AddRange([string[]]$list.Faults)
         foreach ($x in $list.Expanded) { $lines.Add("  tests['$($p.Name)'] '$($x.Pattern)' -> $($x.Files -join ', ')") }

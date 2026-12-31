@@ -77,7 +77,8 @@ Describe 'New/Remove-PSMutationSandbox' {
         # The default name, which is the only kind that the removal accepts.
         $name = 'none'
         try {
-            $sb = New-PSMutationSandbox -RepoRoot $srcDir -Subtrees @('keep')
+            # A subtree the project does not have is left out without an error.
+            $sb = New-PSMutationSandbox -RepoRoot $srcDir -Subtrees @('keep', 'absent') -ErrorAction Stop
             $name = Split-Path $sb -Leaf
             Test-Path (Join-Path $sb 'keep/file.txt') | Should-BeTrue
             Test-Path (Join-Path $sb 'skip')          | Should-BeFalse
