@@ -302,8 +302,8 @@ function Remove-PSMutationShell {
     #
     # Disposing the runspace of a process asks that process to close it, and waits without a limit for the
     # answer. On 7.0 and 7.1 the answer can stay away while the process runs, and the whole run hangs. So
-    # the caller ends the process, and Clear-PSMutationRetiredRunspace disposes the runspace once it has
-    # noticed. Never disposed, each one keeps threads and handles in this process for as long as it lives.
+    # the caller ends the process, and Clear-PSMutationRetiredRunspace disposes the runspace once it is
+    # closed or has noticed. Never disposed, each one keeps threads and handles in this process for as long as it lives.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Releases a runspace this module opened; there is no system state to confirm.')]
     [OutputType([void])]
@@ -312,12 +312,32 @@ function Remove-PSMutationShell {
     $script:PSMutationRetiredRunspace.Add([pscustomobject]@{ Shell = $Shell; Runspace = $Runspace })
 }
 
+function Close-PSMutationIdleRunspace {
+    # Close the runspace of a worker in which nothing runs, while its process still lives. That takes some
+    # milliseconds. A busy one is left alone: it answers no request.
+    #
+    # A runspace whose process is ended does not always notice: on Unix the pipe ends in an error when the
+    # process had not read all of it, and the runspace then stays open for good. On the Linux machines of
+    # GitHub a PowerShell that ended with such runspaces took 60 seconds more to do so.
+    #
+    # With a limit, because on 7.0 and 7.1 the answer can stay away.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Closes a runspace this module opened; there is no user state to confirm.')]
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Runspace)
+    if ("$($Runspace.RunspaceAvailability)" -ne 'Available') { return }
+    $Runspace.CloseAsync()
+    $null = [System.Threading.SpinWait]::SpinUntil([Func[bool]]{ "$($Runspace.RunspaceStateInfo.State)" -ne 'Closing' },
+        $script:PSMutationWorkerEndWaitMs)
+}
+
 function Close-PSMutationWarmRunspace {
-    # Release ONE worker's shell and end its process at once, also while a run is going on in it. Safe to call
+    # Release ONE worker's shell and end its process, also while a run is going on in it. Safe to call
     # when it has none.
     #
-    # Not asked to stop first: a blocking .NET call ends with its process, and answers no request. Every
-    # other worker would wait for that.
+    # A run that is going on is not asked to stop first: a blocking .NET call ends with its process, and
+    # answers no request. Every other worker would wait for that.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Ends a process this module started; there is no user state to confirm.')]
     [OutputType([void])]
@@ -330,6 +350,7 @@ function Close-PSMutationWarmRunspace {
     # false left the OTHER object disposed, so a test asking whether the shell still works threw
     # anyway and both mutants survived. One guard is both simpler and observable.
     if ($script:PSMutationWarmShell.ContainsKey($WorkerId)) {
+        Close-PSMutationIdleRunspace -Runspace $script:PSMutationWarmRunspace[$WorkerId]
         Remove-PSMutationShell -Shell $script:PSMutationWarmShell[$WorkerId] -Runspace $script:PSMutationWarmRunspace[$WorkerId]
     }
     # Removed rather than set to $null. A key whose value is $null still answers ContainsKey, so
@@ -388,15 +409,15 @@ function Test-PSMutationWorkerExited {
 }
 
 function Clear-PSMutationRetiredRunspace {
-    # Dispose every retired runspace that knows its process to be gone; leave the rest. A runspace that has
-    # not noticed the end of its process yet would wait for it forever.
+    # Dispose every retired runspace that is closed or knows its process to be gone; leave the rest. A
+    # runspace that has not noticed the end of its process yet would wait for it forever.
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
         Justification = 'Disposes in-process runspaces; there is no system state to confirm.')]
     [OutputType([void])]
     [CmdletBinding()]
     param()
     foreach ($r in @($script:PSMutationRetiredRunspace)) {
-        if ("$($r.Runspace.RunspaceStateInfo.State)" -ne 'Broken') { continue }
+        if ("$($r.Runspace.RunspaceStateInfo.State)" -notin 'Broken', 'Closed') { continue }
         $r.Shell.Dispose()
         $r.Runspace.Dispose()
         [void]$script:PSMutationRetiredRunspace.Remove($r)
@@ -494,7 +515,7 @@ $script:PSMutationWorkerStartAttempts = 3
 
 # How long a worker process whose start failed is given to end, before the failure is called the
 # start's own. A process that is ending closes its pipe before it counts as exited, and the
-# runspace sees the closed pipe first.
+# runspace sees the closed pipe first. Also the limit for the answer of a worker that is asked to close.
 $script:PSMutationWorkerEndWaitMs = 2000
 
 function Get-PSMutationWorkerEndText {
@@ -562,10 +583,11 @@ function New-PSMutationWarmShell {
     $debugger.SetDebugMode([System.Management.Automation.DebugModes]::RemoteScript)
     $shell = [PowerShell]::Create()
     $shell.Runspace = $rs
-    # Started in this process's current directory. A worker process starts in the user's home instead,
-    # measured, and a suite reading a relative path would read it from there.
+    # Started where the user's session is, as the baseline is. A runspace starts in the user's home instead,
+    # measured, and a suite reading a relative path would read it from there. Not the current directory of
+    # the process: `cd` does not change that.
     [void]$shell.AddScript('param($pester, $cwd) Set-Location -LiteralPath $cwd; Import-Module $pester -Force -ErrorAction Stop').
-        AddParameter('pester', (Get-PSMutationPesterPath)).AddParameter('cwd', [System.Environment]::CurrentDirectory)
+        AddParameter('pester', (Get-PSMutationPesterPath)).AddParameter('cwd', (Get-Location -PSProvider FileSystem).ProviderPath)
     # Caught and re-thrown with context, not swallowed. The child's -ErrorAction Stop makes a
     # failed import TERMINATING, so this arrives as an exception from Invoke() rather than on the
     # error stream -- which is why there is no HadErrors check beside it: with the import
@@ -710,15 +732,17 @@ function Start-PSMutationWorkerProcess {
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [int]$WorkerId)
+    # The pwsh running this one, so the same PowerShell version -- and not this process's own path,
+    # which is dotnet when PowerShell runs as a dotnet tool. Before the folder is made, which would stay
+    # behind when there is none.
+    $pwsh = Get-PSMutationShellPath -Folder $PSHOME
     # Random, so a renewed worker never meets the pipe of the one it replaces.
     $pipe = '{0:x8}' -f (Get-Random)
     $name = "psmut-worker-$PID-$WorkerId-$pipe"
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) $name
     $temp = Join-Path $dir 't'
     $null = New-Item -ItemType Directory -Path $dir, $temp -ErrorAction Stop
-    # The pwsh running this one, so the same PowerShell version -- and not this process's own path,
-    # which is dotnet when PowerShell runs as a dotnet tool.
-    $start = [System.Diagnostics.ProcessStartInfo]::new((Get-PSMutationShellPath -Folder $PSHOME))
+    $start = [System.Diagnostics.ProcessStartInfo]::new($pwsh)
     # One look-up, and then the same process asked again. Windows gives an id to another process at once,
     # and a worker that looks the id up each time would wait for that one. Reading Handle keeps this
     # process's id from being given away while the worker lives.

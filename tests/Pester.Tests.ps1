@@ -925,6 +925,13 @@ Describe 'the runspaces of ended workers' {
         $log.Count | Should-Be 4
     }
 
+    It 'are disposed too when they are closed' {
+        $log = [System.Collections.Generic.List[string]]::new()
+        $null = Add-Parked -State 'Closed' -Log $log
+        Clear-PSMutationRetiredRunspace
+        $log -join ',' | Should-Be 'shell,runspace'
+    }
+
     It 'are left alone until they know that the process is gone' {
         # Disposed before that, it waits for the process forever. Never disposed, it keeps its threads.
         $released = [System.Collections.Generic.List[string]]::new()
@@ -942,6 +949,56 @@ Describe 'the runspaces of ended workers' {
         $before = $script:PSMutationRetiredRunspace.Count
         Close-PSMutationWarmRunspace -WorkerId 99
         $script:PSMutationRetiredRunspace.Count | Should-Be $before
+    }
+}
+
+Describe 'Close-PSMutationIdleRunspace' {
+    BeforeAll {
+        # Says that it is closing for the first -Slow times it is asked, and then that it is closed.
+        function New-FakeRunspace {
+            [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Test helper.')]
+            param([string]$Availability, [int]$Slow)
+            $rs = [pscustomobject]@{ RunspaceAvailability = $Availability; Asked = 0; Looks = 0; Slow = $Slow }
+            $rs | Add-Member -MemberType ScriptMethod -Name CloseAsync -Value { $this.Asked++ }
+            $rs | Add-Member -MemberType ScriptProperty -Name RunspaceStateInfo -Value {
+                $this.Looks++
+                [pscustomobject]@{ State = $this.Looks -gt $this.Slow ? 'Closed' : 'Closing' }
+            }
+            return $rs
+        }
+    }
+
+    It 'asks an idle one to close, and waits until it is' {
+        $rs = New-FakeRunspace -Availability 'Available' -Slow 3
+        Close-PSMutationIdleRunspace -Runspace $rs
+        $rs.Asked | Should-Be 1
+        $rs.Looks | Should-Be 4
+    }
+
+    It 'asks nothing of one in which something runs, which would not answer' {
+        $rs = New-FakeRunspace -Availability 'Busy' -Slow 0
+        Close-PSMutationIdleRunspace -Runspace $rs
+        $rs.Asked | Should-Be 0
+        $rs.Looks | Should-Be 0
+    }
+
+    It 'gives up on one that does not answer' {
+        $rs = New-FakeRunspace -Availability 'Available' -Slow ([int]::MaxValue)
+        $keep = $script:PSMutationWorkerEndWaitMs
+        try {
+            $script:PSMutationWorkerEndWaitMs = 30
+            Close-PSMutationIdleRunspace -Runspace $rs
+        }
+        finally { $script:PSMutationWorkerEndWaitMs = $keep }
+        $rs.Asked | Should-Be 1
+    }
+}
+
+Describe 'Start-PSMutationWorkerProcess' {
+    It 'starts the pwsh of this PowerShell, and leaves no folder behind when there is none' {
+        Mock Get-PSMutationShellPath { throw "no pwsh in $Folder" }
+        { Start-PSMutationWorkerProcess -WorkerId 77 } | Should-Throw -ExceptionMessage "no pwsh in $PSHOME"
+        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-77-*").Count | Should-Be 0
     }
 }
 
@@ -1001,11 +1058,14 @@ Describe 'a worker in a process of its own (#256)' {
     # point: this file covers Pester.ps1, and every mutant of it pays for them.
     AfterEach { Close-PSMutationWarmRunspacePool }
 
-    It 'runs in another process, with Pester, from this process''s directory; is reused, renewed on its own interval, and ended when replaced' {
+    It 'runs in another process, with Pester, from the folder of the session; is reused, renewed on its own interval, and ended when replaced' {
         # One test rather than four, because each process costs every mutant of Pester.ps1.
         $com = [System.Environment]::GetEnvironmentVariable('COMPlus_MultiCoreJitMinNumCpus')
         $dotnet = [System.Environment]::GetEnvironmentVariable('DOTNET_MultiCoreJitMinNumCpus')
-        $shell = Get-PSMutationWarmShell -WorkerId 20
+        # A folder that the process is not in, as after a `cd`.
+        Push-Location $TestDrive
+        try { $shell = Get-PSMutationWarmShell -WorkerId 20 }
+        finally { Pop-Location }
         $first = $script:PSMutationWarmProcess[20].Process
         $shell.Commands.Clear()
         [void]$shell.AddScript('$PID; (Get-Module Pester | Select-Object -First 1).Name; $PWD.ProviderPath; $env:COMPlus_MultiCoreJitMinNumCpus; $env:DOTNET_MultiCoreJitMinNumCpus; ' +
@@ -1014,8 +1074,8 @@ Describe 'a worker in a process of its own (#256)' {
         $out[0] | Should-NotBe $PID
         $out[0] | Should-Be $first.Id
         $out[1] | Should-Be 'Pester'
-        # A process left alone starts in the user's home.
-        $out[2] | Should-Be ([System.Environment]::CurrentDirectory)
+        # A runspace left alone starts in the user's home.
+        $out[2] | Should-Be (Get-Item -LiteralPath $TestDrive).FullName
         # Without PowerShell's startup profile, which can abort every new process once it is damaged;
         # and the settings that say so stay out of the caller's environment.
         $out[3] | Should-Be 'FFFF'
@@ -1045,6 +1105,8 @@ Describe 'a worker in a process of its own (#256)' {
             # Its shell is not disposed yet, because that waits for the process to answer: on 7.0 and 7.1
             # that answer can stay away, and the run then hangs. A disposed shell throws here.
             [object]::ReferenceEquals($shell, $shell.AddScript('1')) | Should-BeTrue
+            # Closed before its process was ended, and so for certain: left open, it can delay the end of PowerShell.
+            "$($shell.Runspace.RunspaceStateInfo.State)" | Should-Be 'Closed'
         }
         finally { $script:PSMutationWarmProcessLifetime = $keep }
         Should-BeTrue -Actual $first.WaitForExit(5000)

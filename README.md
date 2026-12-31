@@ -616,7 +616,8 @@ there is only one (since 0.12.0), and so is the run that measures which lines yo
 its process, or changes an environment variable, does not touch your session. The other way round, what you
 set up by hand in your session is not there for the tests: a type made with `Add-Type`, a login that a module
 keeps in memory, a global variable. Do that in the tests. Environment variables, the current folder and the
-culture are passed on.
+culture are passed on. The culture goes by its name, so a change made to it in code, such as another decimal
+sign, is not.
 
 Workers used to be runspaces in one process, sharing one GC heap, and they stopped scaling at about four.
 Measured on one 24-core machine over seven of PSMutant's own covering suites, the same 112 runs

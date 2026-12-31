@@ -44,6 +44,8 @@
 
 - Your tests no longer run in your own PowerShell session, also with one worker.
 - What you set up by hand in your session is not there for the tests any more.
+- One worker now also needs pwsh beside the PowerShell that runs PSMutant.
+- After a cd, a test that reads a file by a relative path passes for the mutants too.
 - A second run in the same session finds the mutants in a class or enum again.
 - With several workers, tests run under the culture of your session.
 - PSMutant also works on Windows when PowerShell itself is in a folder with [ ] in its name.

@@ -19,6 +19,13 @@ What it takes to keep it right:
 - **The measurement of `-Incremental` runs there too**, or a class of an earlier run hides which helpers a test uses.
 - **The culture is passed on for every run**, and not once at the start: in a worker it is empty, and PowerShell
   puts it back after each run. Without it a test that reads `2,5` passes in the session and is red here.
+  It is passed by name. A culture object that code changed arrives as the plain one, and the README says so.
+- **The current folder is that of the session, not of the process**: `cd` does not change the second, so tests
+  passed the baseline and failed for the mutants.
+- **An idle worker is asked to close before its process is ended**, with a limit of two seconds. Ended without that,
+  its runspace does not always notice: on Unix the pipe ends in an error when the process had not read all of it.
+  From the day this was left out, every PowerShell on GitHub's Linux machines that had run workers took 60 seconds
+  more to end. That wait was not seen elsewhere.
 - **A worker whose call threw is closed.** Its shell gives no answer to the next call, without an error.
 - **The worker reads the handle of its parent once and keeps that object.** Looked up by id again and again, on
   Windows an ended process is still found while anything holds a handle to it, and an id can be used again.

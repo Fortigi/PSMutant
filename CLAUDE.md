@@ -121,8 +121,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 - Results are recorded in candidate order into a list the caller owns. The partial report is written
   from a `finally` (`catch` misses Ctrl-C) and never has a score.
 - Close a worker by **removing** its key, over a snapshot of the keys. A timeout discards only that
-  worker, without waiting. A worker, dead or alive, is ended through its process; its
-  runspace is disposed only once it knows that the process is gone.
+  worker, without waiting. A worker, dead or alive, is ended through its process, an
+  idle one after its runspace is closed; a runspace is disposed only once it is closed or knows that the process is gone.
 - The renewal count (500 mutants per process) is a decision; don't raise it.
 - The baseline gives each test file its own Pester run, never in this module's scope: in a clean runspace
   of a worker process, **side by side only in separate processes**, each with its own sandbox copy. Side by side

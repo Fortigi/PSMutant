@@ -4,12 +4,18 @@
 
 **Your tests no longer run in your own PowerShell session, also with one worker.** Up to now that was so only with
 several workers. A test, or mutated code, that ends its process now ends only a worker: before, your session was
-gone, without a report. Your environment variables stay as they were. Each run starts at least one PowerShell process, which
-takes a second or two.
+gone, without a report. Your environment variables stay as they were. Each run starts at least one PowerShell process, so with one worker it
+takes two to three seconds longer, and up to seven for a second run in the same session.
 
 **What you set up by hand in your session is not there for the tests any more.** Examples are a type made with
 `Add-Type`, a login that a module keeps in memory, and a global variable. With several workers this was already so. Set it up in the
 tests. Environment variables, the current folder and the culture are passed on.
+
+**One worker now also needs `pwsh` beside the PowerShell that runs PSMutant.** A program that hosts PowerShell
+without it is told so at the start.
+
+**After a `cd`, a test that reads a file by a relative path passes for the mutants too.** They ran in the folder PowerShell
+was started in, and the run was refused because a test failed there.
 
 **A second run in the same session finds the mutants in a class or enum again.** PowerShell remembered the class of the
 first run, so its lines looked as if no test ran them. The second run then checked fewer mutants, or none.

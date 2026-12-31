@@ -2604,19 +2604,23 @@ Describe 'stuck' { It 'waits for the right answer' { while ((Get-Stuck) -ne 2) {
 }
 
 Describe 'the session a run is started from' {
-    It 'lives on, with a report, when the code under test ends its process, and gives its culture to the tests' {
+    It 'lives on, with a report, when the code under test ends its process, and gives its culture and its folder to the tests' {
         $proj = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-exit-$([System.Guid]::NewGuid().ToString('N'))"
         $was = [cultureinfo]::CurrentCulture
         try {
             foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
             'function Get-A($x) { if ($x -gt 5) { [Environment]::Exit(3) }; return "$(($x / 2).ToString())" }' | Set-Content -LiteralPath "$proj/src/a.ps1"
-            "BeforeAll { . `"`$PSScriptRoot/../src/a.ps1`" }`nDescribe 'a' { It 'halves' { Get-A 5 | Should -Be '2,5' } }" |
+            "BeforeAll { . `"`$PSScriptRoot/../src/a.ps1`" }`nDescribe 'a' { It 'halves' { Get-A 5 | Should -Be (Get-Content ./want.txt) } }" |
                 Set-Content -LiteralPath "$proj/tests/a.Tests.ps1"
+            '2,5' | Set-Content -LiteralPath "$proj/want.txt"
             # One worker, the default.
             @{ mutate = @('src/a.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'; tests = @{ 'src/a.ps1' = @('tests/a.Tests.ps1') }
             } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
             [cultureinfo]::CurrentCulture = 'nl-NL'
-            $r = Invoke-PSMutation -ConfigFile "$proj/c.json" -SourceRoot $proj -Quiet
+            # As after a `cd`, which does not change the folder of the process.
+            Push-Location -LiteralPath $proj
+            try { $r = Invoke-PSMutation -ConfigFile c.json -Quiet }
+            finally { Pop-Location }
             $rows = (Get-Content -LiteralPath "$proj/r.json" -Raw | ConvertFrom-Json).mutants
         }
         finally {
