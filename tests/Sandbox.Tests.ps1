@@ -604,6 +604,9 @@ Describe 'Copy-PSMutationSpareSandbox' {
             New-Item -ItemType Directory -Path (Join-Path $from $d) -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $from "$d/a.ps1") -Value $d
         }
+        # A hidden one too: the tests of another worker may read it.
+        $hidden = New-Item -ItemType File -Path (Join-Path $from '.settings')
+        $hidden.Attributes = $hidden.Attributes -bor [System.IO.FileAttributes]::Hidden
         $spare = New-PSMutationSpareSandbox
         $spare.Root | Should-Be ''
         $spare.Made.Count | Should-Be 0
@@ -615,6 +618,7 @@ Describe 'Copy-PSMutationSpareSandbox' {
             Get-Content -LiteralPath (Join-Path $two 'src/a.ps1') | Should-Be 'src'
             # Beside the configured folders, where a test file may have made what another one needs.
             Test-Path -LiteralPath (Join-Path $two 'other/a.ps1') | Should-BeTrue
+            Test-Path -LiteralPath (Join-Path $two '.settings') | Should-BeTrue
         }
         finally { foreach ($d in $spare.Made) { Remove-PSMutationSandbox -SandboxRoot $d } }
     }
@@ -764,6 +768,9 @@ Describe 'a link that a test left in place of a folder or file of the sandbox' {
         Test-PSMutationBehindLink -Path "$real/psmut-worker-1-0-ab/linked/own.txt" | Should-BeFalse
         New-Item -ItemType $script:folderLink -Path "$real/psmut-sandbox-1-ab/linked" -Target $script:outside | Out-Null
         Test-PSMutationBehindLink -Path "$real/psmut-sandbox-1-ab/linked/sub/own.txt" | Should-BeTrue
+        # Hidden, on Linux and macOS by its name.
+        New-Item -ItemType $script:folderLink -Path "$real/psmut-sandbox-1-ab/.linked" -Target $script:outside | Out-Null
+        Test-PSMutationBehindLink -Path "$real/psmut-sandbox-1-ab/.linked/own.txt" | Should-BeTrue
         # A file that is gone is not behind a link: writing it has to fail, and stop the run.
         Test-PSMutationBehindLink -Path "$real/psmut-sandbox-1-ab/gone/a.ps1" | Should-BeFalse
     }
@@ -852,6 +859,15 @@ Describe 'removing a sandbox that holds a link to a file of the user' {
         Test-Path -LiteralPath $script:mName | Should-BeFalse
         Get-Content -LiteralPath $script:mFile | Should-Be 'mine'
         MarksOf $script:mFile | Should-Be $before
+    }
+
+    It 'removes a link that is hidden too' {
+        # On Linux and macOS by its name.
+        $name = Join-Path (Split-Path -Parent $script:mName) '.hidden'
+        New-Item -ItemType HardLink -Path $name -Target $script:mFile | Out-Null
+        Remove-PSMutationLink -Path $name
+        [System.IO.File]::Exists($name) | Should-BeFalse
+        Get-Content -LiteralPath $script:mFile | Should-Be 'mine'
     }
 
     It 'takes that way for a read-only hard link only, and only where a plain delete is refused' {

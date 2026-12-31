@@ -849,7 +849,8 @@ Describe 'fixture' {
         New-Item -ItemType Directory -Path "$dir/box" | Out-Null
         '' | Set-Content -LiteralPath "$dir/box/$($tag)Own.psm1"
         $again = "Import-Module '$dir/box/$($tag)Own.psm1' -Global; '' > '$dir/$($tag)Gone.psm1'; Import-Module '$dir/$($tag)Gone.psm1' -Global; Remove-Item '$dir/$($tag)Gone.psm1'"
-        $body = "$again; `$global:$($tag)New = 1; `$global:$($tag)Old = 'changed'; Remove-Variable $($tag)Gone -Scope Global; " +
+        # Read-only, as a test can make one.
+        $body = "$again; Set-Variable $($tag)New 1 -Scope Global -Option ReadOnly; Set-Variable $($tag)Old 'changed' -Scope Global -Option ReadOnly -Force; Remove-Variable $($tag)Gone -Scope Global; " +
             "[Environment]::SetEnvironmentVariable('$($tag)New', '1'); [Environment]::SetEnvironmentVariable('$($tag)Old', 'BEFORE'); " +
             "[Environment]::CurrentDirectory = '$dir'"
         "Describe 'd' { It 'leaves' { $body; 1 | Should-Be 2 } }" | Set-Content -LiteralPath "$dir/leaves.Tests.ps1"
@@ -880,10 +881,10 @@ Describe 'fixture' {
                 foreach ($f in 'leaves', 'leaves', 'shipped', 'loads') {
                     $null = & $run -tests "$Dir/$f.Tests.ps1" -recordAllKillers $true -sandboxRoot "$Dir/box"
                     (& $show) -join ' '
-                    Set-Variable "$($Tag)Old", "$($Tag)Gone" 'before' -Scope Global
+                    Set-Variable "$($Tag)Old", "$($Tag)Gone" 'before' -Scope Global -Option None -Force
                     [Environment]::SetEnvironmentVariable("$($Tag)Old", 'before')
                     # Left by the first run where that one loaded a module, as it does on Windows.
-                    Remove-Variable "$($Tag)New" -Scope Global -ErrorAction Ignore
+                    Remove-Variable "$($Tag)New" -Scope Global -Force -ErrorAction Ignore
                     [Environment]::SetEnvironmentVariable("$($Tag)New", [NullString]::Value)
                 }
                 [Environment]::SetEnvironmentVariable("$($Tag)Old", [NullString]::Value)

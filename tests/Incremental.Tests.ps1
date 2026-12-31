@@ -132,7 +132,7 @@ Describe 'Get-PSMutationIncrementalSource' {
 
     It 'lists every script and module but the mapped tests, keeping a test helper, sorted' {
         $root = NewTree @{
-            'src/b.ps1' = ''; 'src/a.psm1' = ''; 'src/m.psd1' = ''; 'src/data.json' = ''
+            'src/b.ps1' = ''; 'src/a.psm1' = ''; 'src/m.psd1' = ''; 'src/data.json' = ''; 'src/folder.ps1/data.json' = ''
             'tests/a.Tests.ps1' = ''; 'tests/helper.ps1' = ''
         }
         Get-PSMutationIncrementalSource -SandboxRoot $root -AllTests @((Join-Path $root 'tests/a.Tests.ps1')) |
@@ -228,6 +228,13 @@ Describe 'Select-PSMutationReusedRow' {
         $script:rows['src/a.ps1|1'].PSObject.Properties['Reused'] | Should-BeNull
     }
 
+    It 'takes over a row that the previous run had reused itself, without an error' {
+        $row = Row 'src/a.ps1' 1
+        $row | Add-Member -NotePropertyName Reused -NotePropertyValue $true
+        $out = Select-PSMutationReusedRow -Candidates @(Cand 'x' 1) -File 'src/a.ps1' -Rows @{ 'src/a.ps1|1' = $row } -ErrorAction Stop
+        $out[0].Reused | Should-BeTrue
+    }
+
     It 'gives nothing when any candidate has no previous row, or one describing another mutant' -ForEach @(
         @{ Why = 'no row'; C = @{ Id = 3 } }
         @{ Why = 'another description'; C = @{ Id = 1; Description = 'other' } }
@@ -287,6 +294,18 @@ Describe 'Get-PSMutationIncrementalEntry' {
         $e = Get-PSMutationIncrementalEntry -File $a -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Unseen @() -Measured @{}
         @($script:measured) | Should-BeCollection @($t1, $t2)
         $e.key | Should-Be (Get-PSMutationIncrementalKey -Path 'src/a.ps1', 'tests/a.Tests.ps1', 'tests/a2.Tests.ps1' -SandboxRoot $root)
+    }
+
+    It 'names a dependency once, and two files whose names differ only in case both' {
+        # On Linux those are two files, and a change in the one left out would go unseen.
+        $root = NewTree @{ 'src/a.ps1' = 'a'; 'src/h.ps1' = 'h'; 'tests/a.Tests.ps1' = 't' }
+        [System.IO.File]::WriteAllText((Join-Path $root 'src/H.ps1'), 'h')
+        $a = Join-Path $root 'src/a.ps1'; $t = Join-Path $root 'tests/a.Tests.ps1'
+        Mock Get-PSMutationSuiteDependency { [string[]]@('src/h.ps1', 'src/H.ps1') }
+        $e = Get-PSMutationIncrementalEntry -File $a -Plan @{ Mutate = @($a); TestsByFile = @{ $a = @($t) }; AllTests = @($t) } `
+            -SandboxRoot $root -Source @('src/a.ps1') -Unseen @('src/h.ps1') -Measured @{}
+        $e.dependsOn.Count | Should-Be 2
+        @($e.dependsOn | Where-Object { $_ -ceq 'src/H.ps1' }).Count | Should-Be 1
     }
 
     It 'records no key for a file whose suite could not be measured, and measures that suite once (#305)' {

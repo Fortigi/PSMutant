@@ -87,7 +87,7 @@ mutants under it and therefore scores a **vacuous 100%** — a phase guard
 (`if ($SyncUsers) { ... }`) or a reference-fallback chain
 (`if ($Ref.Value) { return ... }`) contains no comparison, no literal and no negation.
 
-Twelve operators are **opt-in**, and this repo turns eleven of them on for itself:
+Twelve operators are **opt-in**, and this repo turns ten of them on for itself:
 
 | Operator | Reaches |
 |---|---|
