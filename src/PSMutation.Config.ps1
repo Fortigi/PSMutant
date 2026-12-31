@@ -1840,9 +1840,18 @@ function Get-PSMutationLinkAboveFault {
         (Get-PSMutationStamp -Path $folder) -eq (Get-PSMutationStamp -Path $real)
     }
     # The other way round, the project is on such a drive, and the folders above the drive's own are not in its path.
-    if (-not $wide) {
-        $behind = Get-SharedRealPath -Path (Get-PSMutationSubstPath -Path $root) -Known $known
-        $wide = -not (Test-PSMutationPathOutsideRoot -Path $behind -Root $real)
+    # The folder behind it can be on such a drive again, so ask until the path stays the same.
+    $behind = $root
+    do {
+        $before = $behind
+        $behind = Get-SharedRealPath -Path (Get-PSMutationSubstPath -Path $before) -Known $known
+        $wide = $wide -or -not (Test-PSMutationPathOutsideRoot -Path $behind -Root $real)
+    } until ($behind -eq $before)
+    # subst writes `?` or a look-alike for a letter its code page does not have, and the path then leads nowhere.
+    if (-not $wide -and $behind -ne $root -and -not (Test-SharedEntryExist -Path $behind)) {
+        return ("Config key 'sandboxSubtrees' names '$Subtree', a link to '$real', and the project is on a drive made " +
+            "with subst. Windows gives the folder behind that drive as '$behind', which is not there, so nothing tells " +
+            'whether the link holds the project itself. Name the source root by its own path instead of through that drive.')
     }
     if (-not $wide) { return '' }
     return ("Config key 'sandboxSubtrees' names '$Subtree', a link to '$real'. That is the top of a drive, or holds the " +

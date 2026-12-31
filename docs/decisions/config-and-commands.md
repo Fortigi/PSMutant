@@ -147,7 +147,10 @@
   because a package manager may put a link to the project there. The top of a network share is allowed: it
   is often an ordinary folder. Through a `subst` drive, the project and the folders above it are known by
   their two times (#445). When the project itself is on such a drive, the folders above the drive's own are
-  not in its path. `subst` is then asked where the drive leads (#450), only for a subtree that is a link.
+  not in its path. `subst` is then asked where the drive leads (#450), only for a subtree that is a link. It is
+  asked again until the path stays the same, because that folder can be on such a drive too (#452).
+  `subst` writes `?` for letters its code page lacks, and then nothing tells what the link holds, so it is
+  refused. Windows' `QueryDosDevice` gives every name right, but needs C# through `Add-Type`, about 275 ms.
 
 - **`-ChangedFile`, never `-ChangedSince <ref>`.** A diff is not a fact this module can compute:
   it needs a base, and every failure -- shallow clone, detached HEAD, wrong merge base -- happens

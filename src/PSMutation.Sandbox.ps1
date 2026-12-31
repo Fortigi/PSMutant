@@ -56,6 +56,22 @@ function Assert-PSMutationTempFolder {
         '(Linux and macOS) at another folder and start PowerShell again.')
 }
 
+function Assert-PSMutationExecutionPolicy {
+    # Refuse a session in which PowerShell runs only signed scripts.
+    #
+    # A mutant is a changed file, so its signature no longer fits and PowerShell does not load it. The
+    # tests then fail whatever they check, and every mutant would count as killed. The check with the
+    # unmutated tests cannot see it: the file it loads still has its right signature.
+    [OutputType([void])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Policy)
+    if ($Policy -ne 'AllSigned') { return }
+    throw ("PSMutant cannot run under the execution policy 'AllSigned': a mutant is a changed script, so its " +
+        'signature is no longer right and PowerShell refuses to load it. Every mutant would then look caught. ' +
+        'Start PowerShell for this run with another policy: pwsh -ExecutionPolicy RemoteSigned. When a group ' +
+        'policy sets it, run on a machine without that policy.')
+}
+
 function Assert-PSMutationSandboxPath {
     # Refuse a sandbox path that already exists, rather than clearing it.
     #

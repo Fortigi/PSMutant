@@ -202,6 +202,17 @@ Describe 'New/Remove-PSMutationSandbox' {
         Assert-PSMutationTempFolder -Path ([System.IO.Path]::GetTempPath()) | Should-BeNull
     }
 
+    It 'refuses the execution policy AllSigned, and says how to start instead' {
+        { Assert-PSMutationExecutionPolicy -Policy 'AllSigned' } | Should-Throw -ExceptionMessage (
+            "PSMutant cannot run under the execution policy 'AllSigned': a mutant is a changed script, so its signature is no " +
+            'longer right and PowerShell refuses to load it. Every mutant would then look caught. Start PowerShell for this run ' +
+            'with another policy: pwsh -ExecutionPolicy RemoteSigned. When a group policy sets it, run on a machine without that policy.')
+    }
+
+    It 'accepts the execution policy <_>' -ForEach 'Unrestricted', 'RemoteSigned', 'Bypass', 'Undefined' {
+        Assert-PSMutationExecutionPolicy -Policy $_ | Should-BeNull
+    }
+
     It 'refuses a sandbox path that is a SYMLINK to somewhere else' {
         # The attack itself, as a test. Another local user cannot be simulated here, but the shape
         # they create can: a link where the sandbox is about to be, pointing at a directory they

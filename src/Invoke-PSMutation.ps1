@@ -320,6 +320,7 @@ function Invoke-PSMutationRun {
     # once, so every later reader -- the score, the stale check, a recheck -- sees one set.
     $cfg | Add-Member -NotePropertyName equivalents -NotePropertyValue (Get-PSMutationAllEquivalent -Cfg $cfg -SourceRoot $root) -Force
     Assert-PSMutationPester
+    Assert-PSMutationExecutionPolicy -Policy (Get-ExecutionPolicy)
     Assert-PSMutationTempFolder -Path ([System.IO.Path]::GetTempPath())
     Clear-PSMutationStaleSandbox
 

@@ -978,7 +978,40 @@ Describe 'a config path answers for itself before anything uses it' {
         Mock Get-SharedRealPath { $Path }
         Mock Get-SharedRealPath { $script:leadsTo } -ParameterFilter { $Path -like '*lnk' }
         Mock Get-PSMutationSubstPath { $script:behind }
+        Mock Test-SharedEntryExist { $true }
         [bool](Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $base 'x/proj')) | Should-Be $Refused
+    }
+
+    It 'judges a link to <Case> when the project is on a subst drive for a folder on another one' -ForEach @(
+        @{ Case = 'a folder above the one the last drive stands for'; Link = 'top'; Refused = $true }
+        @{ Case = 'a folder above the one the first drive stands for'; Link = 'second/w'; Refused = $true }
+        @{ Case = 'a folder beside both'; Link = 'top/lib'; Refused = $false }
+    ) {
+        # Mocked, because subst exists on Windows only. first/ stands for second/w/, and second/ for top/x/.
+        $script:base = [System.IO.Path]::GetFullPath($TestDrive)
+        $script:leadsTo = [System.IO.Path]::GetFullPath($Link, $script:base)
+        $script:step = @{}
+        foreach ($s in @('first/proj', 'second/w/proj'), @('second/w/proj', 'top/x/w/proj')) {
+            $script:step[[System.IO.Path]::GetFullPath($s[0], $script:base)] = [System.IO.Path]::GetFullPath($s[1], $script:base)
+        }
+        Mock Get-SharedRealPath { $Path }
+        Mock Get-SharedRealPath { $script:leadsTo } -ParameterFilter { $Path -like '*lnk' }
+        Mock Get-PSMutationSubstPath { $script:step[$Path] ?? $Path }
+        Mock Test-SharedEntryExist { $true }
+        [bool](Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $script:base 'first/proj')) | Should-Be $Refused
+    }
+
+    It 'refuses a link when the folder behind the subst drive of the project cannot be found, and says why' {
+        # What subst prints for a folder whose name has a letter that its code page does not have.
+        $script:base = [System.IO.Path]::GetFullPath($TestDrive)
+        $script:behind, $script:leadsTo = [System.IO.Path]::GetFullPath('t??p/proj', $script:base), [System.IO.Path]::GetFullPath('lib', $script:base)
+        Mock Get-SharedRealPath { $Path }
+        Mock Get-SharedRealPath { $script:leadsTo } -ParameterFilter { $Path -like '*lnk' }
+        Mock Get-PSMutationSubstPath { $script:behind }
+        Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $script:base 'x/proj') | Should-Be (
+            "Config key 'sandboxSubtrees' names 'lnk', a link to '$($script:leadsTo)', and the project is on a drive made " +
+            "with subst. Windows gives the folder behind that drive as '$($script:behind)', which is not there, so nothing tells " +
+            'whether the link holds the project itself. Name the source root by its own path instead of through that drive.')
     }
 
     It 'gives <Path> as <Expected>' -ForEach @(

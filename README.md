@@ -465,6 +465,9 @@ says how many verdicts it reused, under `-Quiet` too, and the report marks each 
   called counts no command, so a later edit that adds top-level code to it, or redefines a function
   the suite does call, is not seen.
 
+A hidden script and one that defines a class or enum count for every mutate file, because Pester does not show
+which suites use them. When one changes, every other file is evaluated again too.
+
 After changing one of those, run without `-Incremental`. It cannot be combined with `-RecheckFrom`,
 `-ResumeFrom`, `-MergeIntoBaseline`, `-ChangedFile` or `-ListOnly`.
 

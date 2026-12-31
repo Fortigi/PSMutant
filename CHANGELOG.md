@@ -1,3 +1,20 @@
+## [0.12.0] - 2026-12-31
+
+### For consumers
+
+**`-Incremental` no longer reuses an old verdict after a change in a hidden script, a class or an enum.** Pester does
+not show which tests use these, so a change to one went unseen: a test helper with a dot in front of its name, on
+Windows a file marked as hidden, a value of an enum. Now such a file counts for every file in `mutate`, and a
+change to it evaluates all of them again.
+
+**A run under the execution policy `AllSigned` is refused at the start.** A mutant is a changed script, so its signature
+no longer fits and PowerShell does not load it. Every mutant would then look caught. The message says how to
+start PowerShell for the run.
+
+**On a drive made with `subst`, a link in `sandboxSubtrees` to a folder above the project is refused in two more cases.**
+The drive can stand for a folder on another such drive. And Windows can give a folder name with special letters
+in a form that leads nowhere; the run then stops and asks for the project's own path.
+
 ## [0.11.3] - 2026-12-31
 
 ### For consumers
