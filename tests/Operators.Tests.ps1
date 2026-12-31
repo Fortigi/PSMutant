@@ -1060,7 +1060,7 @@ Describe 'PipelineStageRemoval (#259)' {
     }
 
     It 'knows <Name>, whatever its case' -ForEach @(
-        @{ Name = 'where' }, @{ Name = '?' }, @{ Name = 'SORT' }, @{ Name = 'select' }
+        @{ Name = 'where' }, @{ Name = '?' }, @{ Name = 'SORT' }, @{ Name = 'select' }, @{ Name = 'Microsoft.PowerShell.Core\Where-Object' }
     ) {
         (Get-StageMutation "`$a | $Name X").Mutated | Should-Be '$a'
     }
@@ -1114,7 +1114,7 @@ Describe 'SwitchParameter (#259)' {
     }
 
     It 'leaves -Parent of Split-Path alone, which does the same without it, and not its other switches' {
-        $got = Get-SwitchMutation 'Split-Path $p -Parent; Split-Path $p -Leaf; Get-A $p -Parent'
+        $got = Get-SwitchMutation 'Split-Path $p -Parent; Split-Path $p -Leaf; Get-A $p -Parent; Microsoft.PowerShell.Management\Split-Path $q -Parent'
         @($got | ForEach-Object Original) | Should-BeCollection @('$p -Leaf', '$p -Parent')
     }
 

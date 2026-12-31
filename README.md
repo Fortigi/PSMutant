@@ -786,10 +786,15 @@ skip gives a wrong survivor, which makes the score too low and never too high.
 | `StringOperatorRemoval` | `$a -replace 'x','y'` → `$a`, and the same for `-split` and `-join`: the transformation skipped. Not a `-join` that is the whole of a `$(...)` in a double-quoted string, where removing it changes only the separator (opt-in) |
 | `NumberBoundary` | an integer `N` → `N-1` and → `0`, and a fractional number such as `1.5` → `N+1`, `N-1` and `0`, which `NumberLiteral` never reaches. A value equal to the original or already listed is dropped, so `1` gives only `0` and `0` only `-1` (opt-in) |
 | `ArithmeticOperator` | `%` → `*`, `+=`↔`-=`, `*=`↔`/=`, `%=` → `*=`, and `++`↔`--` on either side of the operand. Not inside a `for` loop's iterator, where `$i++` → `$i--` never ends (opt-in) |
-| `PipelineStageRemoval` | `$a \| Where-Object { ... }` → `$a`, and the same for `Sort-Object` and `Select-Object`, also by their aliases: the step skipped. Finds a filter or a sort order that no test looks at (opt-in) |
+| `PipelineStageRemoval` | `$a \| Where-Object { ... }` → `$a`, and the same for `Sort-Object` and `Select-Object`, also by their aliases: the step skipped. Finds a filter, a sort order or a selection that no test looks at (opt-in) |
 | `SwitchParameter` | a switch taken away: `$path -Force` → `$path`. Only a switch with no value behind it, in a call of a command named `Verb-Noun`. Never `-WhatIf` or `-Confirm`, as a test would then really do what the code only shows, and not `Split-Path -Parent`, which does the same without it (opt-in) |
 
-The last three reach decisions that live in **structure** rather than in an expression.
+**With `PipelineStageRemoval` and `SwitchParameter` the code really runs without that step or switch.** In
+`Get-ChildItem $dir -File | Where-Object { $_.Name -like '*.old' } | Remove-Item`, a mutant deletes every file in
+`$dir`, not only the old ones. Let the tests of code that deletes, overwrites or stops things use a folder of their
+own, or a mock.
+
+`ConditionForcing` and `ReturnValue` reach decisions that live in **structure** rather than in an expression.
 A phase guard like `if ($SyncUsers) { ... }`, or a fallback chain of
 `if ($Ref.Value) { return ... }`, holds no comparison, no literal and no negation — so
 every default operator emits nothing and the file scores a **vacuous 100%** over code

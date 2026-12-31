@@ -880,7 +880,7 @@ function Get-PSMutationReloadFault {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
         foreach ($f in (Get-PSMutationUsingModuleFault -Ast $ast -File $file -SandboxRoot $SandboxRoot)) { $found.Add($f) }
         $addType[$file] = @($ast.FindAll({ param($n)
-                    $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Add-Type' }, $true))
+                    $n -is [System.Management.Automation.Language.CommandAst] -and (Get-PSMutationCallName -Call $n) -eq 'Add-Type' }, $true))
     }
     foreach ($c in $Candidates) {
         foreach ($f in (Get-PSMutationAddTypeFault -Candidate $c -AddType $addType[$c.File] -SandboxRoot $SandboxRoot)) { $found.Add($f) }

@@ -60,6 +60,7 @@
 - On a drive made with subst, a link in sandboxSubtrees to a folder above the project is refused in two more cases.
 - New operator PipelineStageRemoval, off by default.
 - New operator SwitchParameter, off by default.
+- Add-Type is recognised also when it is written with its module.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.12.0'
         }

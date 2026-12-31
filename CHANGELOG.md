@@ -66,12 +66,19 @@ start PowerShell for the run.
 The drive can stand for a folder on another such drive. And Windows can give a folder name with special letters
 in a form that leads nowhere; the run then stops and asks for the project's own path.
 
-**New operator `PipelineStageRemoval`, off by default.** It takes a filter or sort step out of a pipeline:
-`$a | Where-Object { ... }` becomes `$a`, and the same for `Sort-Object` and `Select-Object`. A survivor is a filter
-or an order that no test looks at. On PSComplexity, which scored 100% without it, 8 of 59 survived.
+**New operator `PipelineStageRemoval`, off by default.** It takes a step that filters, sorts or selects out of a
+pipeline: `$a | Where-Object { ... }` becomes `$a`, and the same for `Sort-Object` and `Select-Object`. A survivor is
+a step that no test looks at. On PSComplexity, which scored 100% without it, 8 of 59 survived. To turn it on, add it to
+`operators` in the config. The code then really runs without that step, so let tests of code that deletes or stops
+things use a folder of their own, or a mock.
 
 **New operator `SwitchParameter`, off by default.** It takes a switch away: `Get-ChildItem $a -Force` becomes
 `Get-ChildItem $a`. Never `-WhatIf` or `-Confirm`, because a test would then really do what the code only shows.
+To turn it on, add it to `operators` in the config. The advice about tests that delete or stop things holds here too:
+without `-File`, `Get-ChildItem $a -File | Remove-Item` also deletes folders.
+
+**`Add-Type` is recognised also when it is written with its module.** PSMutant already refused a mutant inside an
+`Add-Type` call, because the process keeps the old type. It missed `Microsoft.PowerShell.Utility\Add-Type`.
 
 ## [0.11.3] - 2026-12-31
 

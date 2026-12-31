@@ -160,7 +160,7 @@ Two consequences worth knowing before you touch the operator set:
   it, and the case no test can fix was the one nothing said. Prose about a field is a claim to
   check against what the field holds.
 
-- **Only two of the kinds in #259 are built** (Taeke, 2026-12-31): removing a filter or sort step, and switching a
+- **Only two of the kinds in #259 are built** (Taeke, 2026-12-31): removing a step that filters, sorts or selects, and switching a
   switch parameter off. Both are opt-in, so no score changes. The others were left:
   - Deleting whole statements: about 1,150 more mutants in this module's `src/` alone, and `ReturnValue`,
     `ConditionForcing` and the two above already reach many of the same lines.

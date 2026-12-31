@@ -268,6 +268,16 @@ function Get-PSMutationEnclosingFunction {
     return $best
 }
 
+function Get-PSMutationCallName {
+    # The command a call names, without the module in front of it: `Microsoft.PowerShell.Core\Where-Object` is
+    # Where-Object. '' for a call that names none (`& $command`). The one place that reads such a name, so a
+    # command on a list is found however the call writes it. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Management.Automation.Language.CommandAst]$Call)
+    return ([string]$Call.GetCommandName()).Split('\')[-1]
+}
+
 function Get-PSMutationIgnoredCallRange {
     # Offset ranges of the arguments of every call to an ignored command (#263): from the end of
     # the command name to the end of the call. A mutant starting inside one is skipped.
@@ -286,8 +296,7 @@ function Get-PSMutationIgnoredCallRange {
     $calls = @(Get-PSMutationNodeByKind -Ast $ast -Type ([System.Management.Automation.Language.CommandAst]))
     # Comma operator so an empty result stays an array, as Get-PSMutationLoopRange does.
     return , @(foreach ($call in $calls) {
-            $name = [string]$call.GetCommandName()
-            if ($names.Contains($name.Substring($name.LastIndexOf('\') + 1))) {
+            if ($names.Contains((Get-PSMutationCallName -Call $call))) {
                 [pscustomobject]@{ Start = $call.CommandElements[0].Extent.EndOffset; End = $call.Extent.EndOffset }
             }
         })
@@ -683,7 +692,7 @@ function Get-PSMutationPipelineStageCandidate {
             $from, $before = $before, $stage
             # The first step has nothing in front of it, and `$a | & $step` names no command.
             if (-not $from -or $stage -isnot [System.Management.Automation.Language.CommandAst]) { continue }
-            if ($stage.GetCommandName() -notin $script:PSMutationPipelineStage) { continue }
+            if ((Get-PSMutationCallName -Call $stage) -notin $script:PSMutationPipelineStage) { continue }
             if (Test-PSMutationInLoop -Extent $stage.Extent -Ranges $Ranges) { continue }
             New-PSMutationShorterCandidate -Whole $n.Extent -Kept $from.Extent -Removed $stage.Extent -File $File -Operator 'PipelineStageRemoval'
         }
@@ -712,12 +721,13 @@ function Get-PSMutationSwitchParameterCandidate {
     param($Ast, [string]$File, [object[]]$Ranges = @())
     $type = [System.Management.Automation.Language.CommandParameterAst]
     foreach ($n in @(Get-PSMutationNodeByKind -Ast $Ast -Type ([System.Management.Automation.Language.CommandAst]))) {
-        if ($n.GetCommandName() -notmatch '^(?:.+\\)?\w+-\w+$') { continue }
+        $name = Get-PSMutationCallName -Call $n
+        if ($name -notmatch '^\w+-\w+$') { continue }
         $before, $e = $null, $null
         # One more round than there are elements, for the last one: nothing is behind it.
         foreach ($behind in @($n.CommandElements) + $null) {
             if ($e -is $type -and -not $e.Argument -and (-not $behind -or $behind -is $type) -and
-                -not (Test-PSMutationKeptSwitch -Command $n.GetCommandName() -Name $e.ParameterName) -and
+                -not (Test-PSMutationKeptSwitch -Command $name -Name $e.ParameterName) -and
                 -not (Test-PSMutationInLoop -Extent $e.Extent -Ranges $Ranges)) {
                 New-PSMutationShorterCandidate -Whole $n.Extent -Kept $before.Extent -Removed $e.Extent -File $File -Operator 'SwitchParameter'
             }
