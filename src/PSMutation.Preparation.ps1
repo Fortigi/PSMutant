@@ -904,10 +904,6 @@ function New-PSMutationGreenJob {
         })
     # Every failing test is wanted here, not the first: this is a refusal the reader has to act
     # on, and it is paid once per run rather than once per mutant.
-    #
-    # A mutant of this suite may find the process started ahead not yet ready, or gone. So the time that its
-    # limit comes from is measured in one that had no preparation: a limit that is too short counts as a kill.
-    if ($OwnProcess) { Close-PSMutationNextProcess -WorkerId $WorkerId }
     $ps = Get-PSMutationSuiteShell -WorkerId $WorkerId -Tests $tests -SandboxRoot $WorkerRoot -RecordAllKillers -OwnProcess:$OwnProcess
     return [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $ps; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
 }

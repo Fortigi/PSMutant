@@ -1589,19 +1589,6 @@ Describe 'Wait-PSMutationGreenJob' {
     }
 }
 
-Describe 'New-PSMutationGreenJob' {
-    It 'measures a suite of a class in a process without preparation, and leaves the one ahead for any other suite' {
-        # The mutants' time limit comes from this run, and a mutant can meet a process that is not ready.
-        $script:order = [System.Collections.Generic.List[string]]::new()
-        Mock Close-PSMutationNextProcess { $script:order.Add("close $WorkerId") }
-        Mock Get-PSMutationSuiteShell { $script:order.Add("shell $WorkerId $([bool]$OwnProcess)"); [pscustomobject]@{} }
-        $job = @{ Suite = @('/s/tests/a.Tests.ps1'); WorkerRoot = '/w'; SandboxRoot = '/s' }
-        $null = New-PSMutationGreenJob @job -WorkerId 1
-        $null = New-PSMutationGreenJob @job -WorkerId 2 -OwnProcess
-        $script:order | Should-BeCollection @('shell 1 False', 'close 2', 'shell 2 True')
-    }
-}
-
 Describe 'the schedule of the unmutated check' {
     # No process and no Pester: each job is a stub, so these say which worker runs which suite, in
     # which order, and nothing about running one.

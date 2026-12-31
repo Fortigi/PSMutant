@@ -203,19 +203,20 @@ Linux and 1.7 s on Windows, and 3.5 s on Windows when the test loads 100 files, 
   other mutants see the same class every time, which gave the right verdicts too.
 - **It is never used again, also not by a run that asks to stay.** The check of these mutants gets a new process as well.
   It can only see what is left outside a process, and nothing else can be left.
-- **The next process starts while this one runs** (`Start-PSMutationNextProcess`), and loads Pester and runs one
-  test by itself. With one worker on four cores 8 mutants of a small class took 17.5 s instead of 25.
-  With three workers it was 18 s instead of 22. With as many workers as cores it saves little, because there is no
-  core left to do it on. One process ahead per worker, not two: in a trial the second saved a quarter more with one
-  worker and nothing with three. It is handed out once, to any run that needs a new process, so the promise above
-  holds: nothing but Pester has run in it.
+- **The next process starts while this one runs** (`Start-PSMutationNextProcess`), and loads Pester by itself. On
+  Linux with four cores 8 mutants of a small class took 20 s instead of 25 with one worker, and 16 s instead of 22
+  with three. With as many workers as cores it saves little, because there is no core left to do it on. One
+  process ahead per worker, not two: in a trial the second saved a quarter more with one worker and nothing with
+  three. It is handed out once, to any run that needs a new process, so the promise above holds: it has loaded
+  Pester and nothing else.
+- **The worker waits until that process has loaded Pester.** The first version opened its runspace and went on
+  while the process was still busy. On a GitHub Windows machine two tests then failed with "An error occurred while
+  creating the pipeline". The cause inside PowerShell was not found, and hundreds of tries on Linux did not show it.
+- **It loads Pester and runs no test to compile more.** That made one worker faster (17.5 s) and three slower (18 s). It
+  also made a time limit measured in a prepared process too short for one that was not ready. As it is, the first
+  test run is as cold in every new process, so the limit and the mutant are alike.
 - **The baseline does the same for the mutants' processes,** once its last test file has started. Its own processes
   are still closed, and none of them gets a mutant.
-- **The time limit is still measured in a process that was not started ahead** (`New-PSMutationGreenJob`). The one
-  ahead may not be ready when a mutant needs it. A first run in Pester takes up to a second longer than a later
-  one, and with a low `timeoutFloorSeconds` that second would make a mutant run out of time, which counts as killed.
-  Tried first: let every worker run one test before its clock starts, so that all are alike. That waits for the
-  preparation each time, and 8 mutants took 24 s instead of 18.
 - **The schedule counts the same tests as other tests** for the two kinds of mutant. Else a mutant with its own
   process ends the shared one before the mutants in it were checked.
 - **The time limit comes from a run in a new process.** From one that already ran the tests it is too short, and a

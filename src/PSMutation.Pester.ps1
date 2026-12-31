@@ -604,8 +604,12 @@ function New-PSMutationWarmShell {
     # Started where the user's session is, as the baseline is. A runspace starts in the user's home instead,
     # measured, and a suite reading a relative path would read it from there. Not the current directory of
     # the process: `cd` does not change that.
-    [void]$shell.AddScript('param($pester, $cwd) Set-Location -LiteralPath $cwd; Import-Module $pester -Force -ErrorAction Stop').
-        AddParameter('pester', (Get-PSMutationPesterPath)).AddParameter('cwd', (Get-Location -PSProvider FileSystem).ProviderPath)
+    #
+    # In a process started ahead it first waits until that one is ready, and a minute at most. Two runspaces
+    # at work in a new process at the same time can fail with "An error occurred while creating the pipeline".
+    [void]$shell.AddScript('param($pester, $cwd, $ahead) if ($ahead) { foreach ($i in 1..6000) { if ([System.AppDomain]::CurrentDomain.GetData(''PSMutantAhead'')) { break }; Start-Sleep -Milliseconds 10 } }; Set-Location -LiteralPath $cwd; Import-Module $pester -Force -ErrorAction Stop').
+        AddParameter('pester', (Get-PSMutationPesterPath)).AddParameter('cwd', (Get-Location -PSProvider FileSystem).ProviderPath).
+        AddParameter('ahead', $script:PSMutationWarmProcess[$WorkerId].Ahead)
     # Caught and re-thrown with context, not swallowed. The child's -ErrorAction Stop makes a
     # failed import TERMINATING, so this arrives as an exception from Invoke() rather than on the
     # error stream -- which is why there is no HadErrors check beside it: with the import
@@ -731,6 +735,20 @@ function Get-PSMutationShellPath {
     throw "PSMutant runs your tests in a new PowerShell process, and found no pwsh to start in $Folder."
 }
 
+function Get-PSMutationWorkerCommand {
+    # What a worker process does beside its runspace: watch the process that started it, and end with it. One
+    # started ahead loads Pester first.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([switch]$Ahead)
+    # One look-up, and then the same process asked again. Windows gives an id to another process at once,
+    # and a worker that looks the id up each time would wait for that one. Reading Handle keeps this
+    # process's id from being given away while the worker lives.
+    $watch = "`$p = Get-Process -Id $PID -ErrorAction Ignore; `$null = `$p.Handle; {0}while (`$p -and -not `$p.HasExited) {{ Start-Sleep -Seconds 1 }}"
+    if (-not $Ahead) { return $watch -f '' }
+    return $watch -f "& { $(Get-PSMutationAheadScript) } '$((Get-PSMutationPesterPath).Replace("'", "''"))'; "
+}
+
 function Start-PSMutationWorkerProcess {
     <#
     .SYNOPSIS
@@ -751,7 +769,7 @@ function Start-PSMutationWorkerProcess {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [int]$WorkerId,
-        # Nobody waits for it yet, so it prepares itself. One that is needed at once would do that work
+        # Nobody waits for it yet, so it loads Pester by itself. One that is needed at once would do that
         # beside the same work in its runspace.
         [switch]$Ahead
     )
@@ -766,12 +784,7 @@ function Start-PSMutationWorkerProcess {
     $temp = Join-Path $dir 't'
     $null = New-Item -ItemType Directory -Path $dir, $temp -ErrorAction Stop
     $start = [System.Diagnostics.ProcessStartInfo]::new($pwsh)
-    # One look-up, and then the same process asked again. Windows gives an id to another process at once,
-    # and a worker that looks the id up each time would wait for that one. Reading Handle keeps this
-    # process's id from being given away while the worker lives.
-    $prepare = $Ahead ? "& { $(Get-PSMutationPrepareScript) } '$((Get-PSMutationPesterPath).Replace("'", "''"))' | Out-Null; " : ''
-    $watch = "`$p = Get-Process -Id $PID -ErrorAction Ignore; `$null = `$p.Handle; ${prepare}while (`$p -and -not `$p.HasExited) { Start-Sleep -Seconds 1 }"
-    foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', $watch) {
+    foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', (Get-PSMutationWorkerCommand -Ahead:$Ahead)) {
         $start.ArgumentList.Add($argument)
     }
     $start.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
@@ -793,7 +806,7 @@ function Start-PSMutationWorkerProcess {
     $errorCopy = Start-PSMutationStreamCopy -From $proc.StandardError.BaseStream -To $errorFile
     return [pscustomobject]@{
         Process = $proc; PipeName = (Get-PSMutationPipeAddress -Name $pipe -Temp $temp); Directory = $dir; Temp = $temp
-        ErrorFile = $errorFile; ErrorCopy = $errorCopy
+        ErrorFile = $errorFile; ErrorCopy = $errorCopy; Ahead = [bool]$Ahead
     }
 }
 
@@ -802,10 +815,10 @@ function Start-PSMutationNextProcess {
     .SYNOPSIS
         Start the process one worker will need next, while the worker is still busy, unless it is there.
     .DESCRIPTION
-        PowerShell takes a second or more to start and to compile Pester. Started ahead, that happens
+        PowerShell takes about a second to start and to compile Pester. Started ahead, that happens
         beside the run that is going on instead of after it.
 
-        A process like any other new one: only Pester's own code has run in it, and it is used for no
+        A process like any other new one: it has loaded Pester and nothing else, and it is used for no
         more than a process that starts when it is needed.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
@@ -846,25 +859,20 @@ function Close-PSMutationNextProcess {
     $script:PSMutationNextProcess.Remove($WorkerId)
 }
 
-function Get-PSMutationPrepareScript {
-    # What a process started ahead does before it is needed: load Pester and run one test, so that the code
-    # of both is compiled. The compiled code is the process's, so the runspace opened later has it too.
+function Get-PSMutationAheadScript {
+    # What a process started ahead does before it is needed: load Pester, so that its code is compiled. The
+    # compiled code is the process's, so the runspace opened later has it too.
     #
-    # After an error the process lives on, and is no worse than one that did not prepare itself. The worker
-    # loads Pester again in its own runspace, and reports what is wrong with it.
+    # It says when it is done, also after an error: the worker's runspace waits for that. It then loads
+    # Pester again itself, and reports what is wrong with it.
+    #
+    # Pester alone, and no test run to compile more. That takes longer than many a mutant, which then waits.
     [OutputType([scriptblock])]
     param()
     return {
-        param([Parameter(Mandatory)] [string]$pester)
-        Import-Module $pester -ErrorAction Stop
-        $c = New-PesterConfiguration
-        $c.Run.Container = New-PesterContainer -ScriptBlock { Describe 'a' { It 'b' { 1 | Should -Be 1 } } }
-        $c.Run.PassThru = $true
-        $c.Output.Verbosity = 'None'
-        # The drive and the registry key for a test, where this Pester has them. The process can be ended at
-        # any moment, and the key would stay behind in the user's registry.
-        foreach ($part in $c.PSObject.Properties.Match('Test*')) { $part.Value.Enabled = $false }
-        Invoke-Pester -Configuration $c
+        param([string]$pester)
+        try { Import-Module $pester -ErrorAction Stop }
+        finally { [System.AppDomain]::CurrentDomain.SetData('PSMutantAhead', 'done') }
     }
 }
 

@@ -140,9 +140,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   Don't change the text of scripts instead: that missed `using namespace`. The time
   limit of such a file is measured in a new process too.
 - A run in a process of its own starts that worker's next process ahead (`Start-PSMutationNextProcess`), and so
-  does the baseline once its last test file has started. Only Pester has run in it, and it is handed out once.
-  Not for the green check of such a suite: a time limit measured in a prepared process is too short for one that
-  is not ready.
+  does the baseline once its last test file has started. It only loads Pester, and it is handed out once.
+  Its runspace waits until the process has loaded Pester: two runspaces at work in a new process failed on Windows.
 - The child body is a script block with parameters, never a string or lines added to it.
 - A mutant that runs out of time counts as killed, so a limit that is too short makes the score too good.
   One timeout never decides: the mutant runs again under the same limit, with nothing beside it.

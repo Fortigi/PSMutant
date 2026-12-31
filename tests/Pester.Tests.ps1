@@ -589,13 +589,31 @@ Describe 'the process started ahead of time for a worker' {
         @($script:PSMutationNextProcess.Keys) | Should-BeCollection @(4)
     }
 
-    It 'loads Pester and runs one test, with nothing on disk or in the registry' {
-        $r = & (Get-PSMutationPrepareScript) (Get-PSMutationPesterPath)
-        $r.PassedCount | Should-Be 1
-        $r.TotalCount | Should-Be 1
-        $r.Configuration.TestDrive.Enabled.Value | Should-BeFalse
-        $r.Configuration.TestRegistry.Enabled.Value | Should-BeFalse
-        $r.Configuration.Output.Verbosity.Value | Should-Be 'None'
+    It 'gets a command that says when it is ready, which a process that is needed at once does not' {
+        # Quick, and before the tests with real processes: there a worker waits a minute for one that says nothing.
+        Mock Get-PSMutationPesterPath { "/it's/Pester.psd1" }
+        $watch = "`$null = `$p.Handle; while (`$p -and -not `$p.HasExited) { Start-Sleep -Seconds 1 }"
+        $plain = Get-PSMutationWorkerCommand
+        $plain | Should-BeLikeString "`$p = Get-Process -Id $PID *"
+        $plain.EndsWith($watch) | Should-BeTrue
+        $plain.Contains('PSMutantAhead') | Should-BeFalse
+        $ahead = Get-PSMutationWorkerCommand -Ahead
+        $ahead.Contains("SetData('PSMutantAhead', 'done')") | Should-BeTrue
+        $ahead.Contains("} '/it''s/Pester.psd1'; while (") | Should-BeTrue
+        $errors = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseInput($ahead, [ref]$null, [ref]$errors)
+        @($errors).Count | Should-Be 0
+    }
+
+    It 'says that it is ready, also when Pester does not load' {
+        # Its worker waits for that, so without it a run would never go on. Asked in this process, where
+        # nothing else says so.
+        foreach ($path in (Get-PSMutationPesterPath), (Join-Path $TestDrive 'no-such-pester.psd1')) {
+            [System.AppDomain]::CurrentDomain.SetData('PSMutantAhead', $null)
+            try { & (Get-PSMutationAheadScript) $path 2>$null } catch { $script:why = "$_" }
+            [System.AppDomain]::CurrentDomain.GetData('PSMutantAhead') | Should-Be 'done'
+        }
+        $script:why | Should-BeLikeString '*no-such-pester*'
     }
 }
 
@@ -1188,20 +1206,19 @@ Describe 'a worker in a process of its own (#256)' {
         { $shell.AddScript('1') } | Should-Throw
     }
 
-    It 'gets the process started ahead, which has prepared itself' {
+    It 'gets the process started ahead, which has loaded Pester, and only once that is done' {
         # A quote in the path, as in the folder of a user named O'Neil.
         $odd = Join-Path $TestDrive "it's.psm1"
         $seen = Join-Path $TestDrive "it's seen"
-        Set-Content -LiteralPath $odd -Value "Set-Content -LiteralPath '$($seen.Replace("'", "''"))' -Value `$PID; throw 'no Pester'"
+        # Slow, and it writes its file at the end: a worker that does not wait is there before that.
+        Set-Content -LiteralPath $odd -Value "Start-Sleep -Seconds 3; Set-Content -LiteralPath '$($seen.Replace("'", "''"))' -Value `$PID; throw 'no Pester'"
         $script:asked = [System.Collections.Generic.Queue[string]]::new([string[]]@($odd, (Get-PSMutationPesterPath)))
         Mock Get-PSMutationPesterPath { $script:asked.Dequeue() }
         Start-PSMutationNextProcess -WorkerId 28
         $ahead = $script:PSMutationNextProcess[28].Process.Id
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        while (-not (Get-Content -LiteralPath $seen -ErrorAction Ignore) -and $sw.Elapsed.TotalSeconds -lt 30) { Start-Sleep -Milliseconds 50 }
-        Get-Content -LiteralPath $seen | Should-Be "$ahead"
-        # The error stopped the preparation and not the process, and the worker runs in it like in any other.
         $shell = Get-PSMutationWarmShell -WorkerId 28
+        Get-Content -LiteralPath $seen | Should-Be "$ahead"
+        # The error stopped the loading and not the process, and the worker runs in it like in any other.
         $shell.Commands.Clear()
         [void]$shell.AddScript('$PID; (Get-Module Pester).Name')
         $shell.Invoke() | Should-BeCollection @($ahead, 'Pester')

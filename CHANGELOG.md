@@ -8,7 +8,7 @@ gone, without a report. Your environment variables stay as they were. Each run s
 takes two to three seconds longer, and up to seven for a second run in the same session.
 
 **Mutants in a class or enum take less time with one worker.** Each runs in a PowerShell process of its own. The next
-one now starts while a mutant runs, instead of after it. In a small project that saved about a third of the whole run on Linux.
+one now starts while a mutant runs, instead of after it. In a small project that saved about a fifth of the whole run on Linux.
 The gain is smaller with as many workers as the processor has cores.
 
 **What you set up by hand in your session is not there for the tests any more.** Examples are a type made with
