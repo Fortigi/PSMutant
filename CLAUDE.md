@@ -112,6 +112,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 
 - One execution path: a serial run is a pool of one. One sandbox per worker, with **both** source and
   tests taken from that copy, and a copied candidate.
+- **Tests run only in a worker process, never in the user's own**, also with one worker, in the baseline and when
+  `-Incremental` measures. The location and culture are passed on for every run.
 - A worker process has its own temp folder, given to it at its start, and removed as a sandbox is.
 - `workers` is opt-in and defaults to 1. More than one is only right when the tests touch nothing
   outside their sandbox and their temp folder: no fixed port, no path written out in full. Otherwise verdicts are wrong without
@@ -119,11 +121,11 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
 - Results are recorded in candidate order into a list the caller owns. The partial report is written
   from a `finally` (`catch` misses Ctrl-C) and never has a score.
 - Close a worker by **removing** its key, over a snapshot of the keys. A timeout discards only that
-  worker, without waiting. A process worker, dead or alive, is ended through its process; its
-  runspace is disposed only once it knows that the process is gone.
-- The renewal counts (50 per runspace, 500 per process) are decisions; don't raise them.
-- The baseline gives each test file its own Pester run, never in this module's scope: one after another in a
-  clean runspace, or **side by side only in separate processes**, each with its own sandbox copy. Side by side
+  worker, without waiting. A worker, dead or alive, is ended through its process, an
+  idle one after its runspace is closed; a runspace is disposed only once it is closed or knows that the process is gone.
+- The renewal count (500 mutants per process) is a decision; don't raise it.
+- The baseline gives each test file its own Pester run, never in this module's scope: in a clean runspace
+  of a worker process, **side by side only in separate processes**, each with its own sandbox copy. Side by side
   in one process they fill its script cache, and covered lines go missing. A file that only passes after
   another is refused, with a clear message. Close those processes before the first mutant; map their covered
   lines to the primary sandbox. A folder with a hidden test file runs whole.
@@ -134,8 +136,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   is needed too: only in the baseline's own Pester, and only when a path needs it.
 - Code under test is read afresh: remove the sandbox's modules before each run, and refuse what cannot be
   reloaded.
-- **A mutant in a file with a class or enum, and its check, each run in a new process that nothing else uses**,
-  also with one worker. Don't change the text of scripts instead: that missed `using namespace`. The time
+- **A mutant in a file with a class or enum, and its check, each run in a new process that nothing else uses**.
+  Don't change the text of scripts instead: that missed `using namespace`. The time
   limit of such a file is measured in a new process too.
 - The child body is a script block with parameters, never a string or lines added to it.
 - A mutant that runs out of time counts as killed, so a limit that is too short makes the score too good.
@@ -299,7 +301,7 @@ More: [gates and CI](docs/decisions/gates-and-ci.md).
 - A test must fail against the broken code. Name the failure it prevents, and call what its title says.
 - A covering suite needs only `src/`, `tests/` and `schemas/`, and is cheap: mock the
   child, and let an existing test carry a new check before starting another worker process.
-  `EndToEnd.Tests.ps1` and `Mutant.Tests.ps1` are not covering suites.
+  `EndToEnd.Tests.ps1`, `EndToEndProjects.Tests.ps1` and `Mutant.Tests.ps1` are not covering suites.
 - "This is filtered" needs one filtered and one kept item in the same call, through the real entry point.
 - Suites run beside themselves: never write `$env:` or name a fixture after `$PID`; use a GUID. Fixture
   paths are absolute and under temp.
@@ -314,6 +316,7 @@ More: [gates and CI](docs/decisions/gates-and-ci.md).
 - A mock with a filter needs a default mock too. A throwing property getter gives `$null`, not an error.
 - A broken fixture starts from a valid one; assert that it differs. Match line content, not `\r\n`.
   Shape fixtures like real output.
+- A loop that waits gets a quick test that fails when it never ends, before any test that runs it for real.
 - Move clock arithmetic and unreadable streams into a pure function. Test each arm of a `max()` at its
   limit.
 

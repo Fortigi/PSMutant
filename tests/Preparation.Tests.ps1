@@ -22,6 +22,18 @@ BeforeAll {
     . (Join-Path $src 'PSMutation.Runner.ps1')
     . (Join-Path $src 'PSMutation.Preparation.ps1')
 
+    # A set of files with a class or enum in them, as Get-PSMutationTypeFile gives it.
+    function TypeFileOf([string[]]$Path = @()) { return , [System.Collections.Generic.HashSet[string]]$Path }
+
+    # What Start-PSMutationWorkerCall gives, with the call already made here, where Pester can be mocked.
+    function CallHere([int]$WorkerId, [string]$Function, [hashtable]$Arguments) {
+        $answer = & $Function @Arguments
+        $ps = [powershell]::Create().AddScript('param($a) $a').AddArgument($answer)
+        $async = $ps.BeginInvoke()
+        [void]$async.AsyncWaitHandle.WaitOne()
+        [pscustomobject]@{ WorkerId = $WorkerId; Shell = $ps; Async = $async }
+    }
+
     $script:fixture = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-preparation-$PID-$($script:tag).ps1"
     @'
 function Test-Fixture {
@@ -42,296 +54,8 @@ AfterAll {
     Remove-Item $script:coverageDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-Describe 'Invoke-PSMutationBaseline' {
-    # The baseline run is what decides (a) whether mutation may proceed at all and
-    # (b) which lines are covered, i.e. which mutants are even worth evaluating. It
-    # was only ever exercised end-to-end, so its result-shaping was unpinned. Pester
-    # itself is mocked here: the point is what this function does with the result.
-    It 'reports a passing suite and collapses covered lines per file' {
-        Mock Invoke-PSMutationIsolatedPester {
-            [pscustomobject]@{
-                Result       = 'Passed'
-                CodeCoverage = [pscustomobject]@{
-                    # The shape Pester reports: Line is StartLine, and the extent travels with it.
-                    CommandsExecuted = @(
-                        [pscustomobject]@{ File = $script:fixture; Line = 3; StartLine = 3; StartColumn = 5; EndLine = 3 }
-                        [pscustomobject]@{ File = $script:fixture; Line = 7; StartLine = 7; StartColumn = 5; EndLine = 7 }
-                        # Same line reported twice -- one command per statement means
-                        # this is normal, and the line must not be counted twice.
-                        [pscustomobject]@{ File = $script:fixture; Line = 3; StartLine = 3; StartColumn = 20; EndLine = 3 }
-                    )
-                    CommandsMissed   = @(
-                        [pscustomobject]@{ File = $script:fixture; Line = 5; StartLine = 5; StartColumn = 5; EndLine = 5 }
-                    )
-                }
-            }
-        }
-
-        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
-
-        $r.Passed | Should-BeTrue
-        $key = [System.IO.Path]::GetFullPath($script:fixture)
-        $r.CoveredLines[$key].Count     | Should-Be 2
-        $r.CoveredLines[$key].Contains(3) | Should-BeTrue
-        $r.CoveredLines[$key].Contains(7) | Should-BeTrue
-        # The missed command reaches the collector too, and leaves its line uncovered.
-        $r.CoveredLines[$key].Contains(5) | Should-BeFalse
-        $r.DurationSeconds | Should-BeGreaterThanOrEqual 0
-    }
-
-    It 'runs the suite in a runspace of its own, never through Invoke-Pester in this module (#322)' {
-        # Called from here, Pester runs the suite in this module's session state: a consumer's
-        # `Mock -ModuleName $null` captures nothing and a parameter filter can read our variables.
-        Mock Invoke-Pester { throw 'the baseline called Invoke-Pester from inside the module' }
-        Mock Invoke-PSMutationIsolatedPester { [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
-        (Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir).Passed |
-            Should-BeTrue
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1
-        Should-Invoke Invoke-Pester -Exactly 0
-    }
-
-    It 'measures coverage with breakpoints, which survive a class where the tracer does not (#270)' {
-        Mock Invoke-PSMutationIsolatedPester {
-            [pscustomobject]@{ Result = 'Passed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
-        }
-        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) `
-            -SandboxRoot $script:coverageDir -Coverage | Out-Null
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.CodeCoverage.UseBreakpoints.Value -eq $true }
-    }
-
-    It 'asks Pester for no CI output of its own' {
-        Mock Invoke-PSMutationIsolatedPester { [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
-        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.Output.CIFormat.Value -eq 'None' }
-    }
-
-    It 'turns CI output off where the Pester has the setting, and adds nothing where it does not' {
-        # Both arms against stand-ins: every Pester CI installs for the suite has CIFormat, so the
-        # false arm would otherwise never run. Pester 5.2.2 does not have it (measured).
-        $new = [pscustomobject]@{ Verbosity = 'None'; CIFormat = 'Auto' }
-        Set-PSMutationCiFormatOff -Output $new
-        $new.CIFormat | Should-Be 'None'
-        $old = [pscustomobject]@{ Verbosity = 'None' }
-        Set-PSMutationCiFormatOff -Output $old
-        $old.PSObject.Properties['CIFormat'] | Should-BeNull
-    }
-
-    It 'leaves the setting alone on a Pester that does not have it' {
-        # Pester 5.2.2 has no UseBreakpoints (measured): it only ever had breakpoints, and
-        # assigning a property that is not there would fail the run for nothing.
-        $old = [pscustomobject]@{ Enabled = $true }
-        Set-PSMutationCoverageBreakpoint -CodeCoverage $old
-        $old.PSObject.Properties['UseBreakpoints'] | Should-BeNull
-        $new = [pscustomobject]@{ Enabled = $true; UseBreakpoints = $false }
-        Set-PSMutationCoverageBreakpoint -CodeCoverage $new
-        $new.UseBreakpoints | Should-BeTrue
-    }
-
-    It 'asks Pester for the result object and for coverage' {
-        # Both flags are invisible to a mocked test unless the configuration itself is
-        # asserted, and both are load-bearing: without PassThru there is no result
-        # object to read at all, and without CodeCoverage enabled every candidate looks
-        # uncovered -- so coveredLinesOnly would quietly reduce the run to nothing and
-        # report a perfect score over zero mutants.
-        Mock Invoke-PSMutationIsolatedPester {
-            [pscustomobject]@{ Result = 'Passed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
-        }
-
-        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) `
-            -SandboxRoot $script:coverageDir -Coverage | Out-Null
-
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
-            $Configuration.Run.PassThru.Value -eq $true -and $Configuration.CodeCoverage.Enabled.Value -eq $true
-        }
-    }
-
-    It 'leaves the tracer OFF unless asked, and still returns a usable baseline' {
-        # The tracer is a +24% surcharge on this repo's own suite, and two run shapes never read
-        # a covered line -- a config with coveredLinesOnly off, and any recheck. Off by default
-        # so paying for it is a decision rather than the absence of one.
-        Mock Invoke-PSMutationIsolatedPester { [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
-        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.CodeCoverage.Enabled.Value -eq $false }
-        # An EMPTY map, which is the true answer -- nothing was measured. Reaching this line at
-        # all is half the test: Pester reports no CommandsExecuted with the tracer off, and
-        # `$null | ForEach-Object` runs its body ONCE with $_ = $null, so the collector used to
-        # hand GetFullPath an empty string and the whole run died inside the baseline.
-        $r.CoveredLines.Count | Should-Be 0
-        $r.Passed | Should-BeTrue
-    }
-
-    It 'keys covered lines by FULL path, whatever Pester reported' {
-        # Candidates carry absolute paths, so a relative key here would match nothing
-        # and every mutant would look uncovered -- an empty run reported as success.
-        Push-Location ([System.IO.Path]::GetTempPath())
-        try {
-            $leaf = Split-Path $script:fixture -Leaf
-            Mock Invoke-PSMutationIsolatedPester {
-                [pscustomobject]@{
-                    Result       = 'Passed'
-                    CodeCoverage = [pscustomobject]@{ CommandsExecuted = @([pscustomobject]@{ File = $leaf; Line = 1; StartLine = 1; StartColumn = 1; EndLine = 1 }) }
-                }
-            }
-            $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
-            @($r.CoveredLines.Keys)[0] | Should-Be ([System.IO.Path]::GetFullPath($leaf))
-        }
-        finally { Pop-Location }
-    }
-
-    It 'reports a failing suite so the run can refuse to start' {
-        # Mutating against a red suite is meaningless: every mutant "dies" for the
-        # reason the suite was already failing.
-        Mock Invoke-PSMutationIsolatedPester {
-            [pscustomobject]@{ Result = 'Failed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
-        }
-
-        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
-
-        $r.Passed | Should-BeFalse
-        $r.CoveredLines.Count | Should-Be 0
-    }
-}
-
-Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
-    # PowerShell clears its cache of compiled script files at about 1024 entries, and a breakpoint
-    # does not bind to a compile made after the clear. A Pester run of its own for each test file
-    # sets the breakpoints again. The real cache clear is in EndToEnd.Tests.ps1; here Pester is
-    # mocked, and the point is how the runs are split and joined.
-    BeforeAll {
-        function script:Run([string]$Result, [int[]]$Hit, [int[]]$Miss, [object[]]$Failed) {
-            $cmd = { param($l) [pscustomobject]@{ File = $script:fixture; Line = $l; StartLine = $l; StartColumn = 5; EndLine = $l } }
-            [pscustomobject]@{
-                Result       = $Result
-                CodeCoverage = [pscustomobject]@{
-                    CommandsExecuted = @(foreach ($l in $Hit) { & $cmd $l })
-                    CommandsMissed   = @(foreach ($l in $Miss) { & $cmd $l })
-                }
-                Failed       = $Failed
-            }
-        }
-        function script:Failure([string]$Name, [string]$Message) {
-            [pscustomobject]@{ ExpandedPath = $Name; ErrorRecord = @([pscustomobject]@{ Exception = [pscustomobject]@{ Message = $Message } }) }
-        }
-        $script:key = [System.IO.Path]::GetFullPath($script:fixture)
-    }
-
-    It 'runs each test file in a Pester run of its own, and each test file once' {
-        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
-        Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1', 'a.Tests.ps1' -MutateFiles @($script:fixture) `
-            -SandboxRoot $script:coverageDir | Out-Null
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 2
-        foreach ($name in 'a.Tests.ps1', 'b.Tests.ps1') {
-            Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
-                (@($Configuration.Run.Path.Value) -join ',') -eq $name
-            }
-        }
-    }
-
-    It 'covers a line that any of the runs covered' {
-        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' -Hit 3 -Miss 5, 7 } -ParameterFilter { $Configuration.Run.Path.Value -eq 'a.Tests.ps1' }
-        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' -Hit 7 -Miss 3, 5 } -ParameterFilter { $Configuration.Run.Path.Value -eq 'b.Tests.ps1' }
-        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1' -MutateFiles @($script:fixture) `
-            -SandboxRoot $script:coverageDir -Coverage
-        @($r.CoveredLines[$script:key] | Sort-Object) -join ',' | Should-Be '3,7'
-    }
-
-    It 'is green only when every run is green, and runs no file a second time' {
-        Mock Invoke-PSMutationIsolatedPester { Run 'Failed' -Failed (Failure 'A.one' 'bad a') } -ParameterFilter { $Configuration.Run.Path.Value -eq 'a.Tests.ps1' }
-        Mock Invoke-PSMutationIsolatedPester { Run 'Failed' -Failed (Failure 'B.two' '') } -ParameterFilter { $Configuration.Run.Path.Value -eq 'b.Tests.ps1' }
-        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' } -ParameterFilter { $Configuration.Run.Path.Value -eq 'c.Tests.ps1' }
-        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1', 'c.Tests.ps1' -MutateFiles @($script:fixture) `
-            -SandboxRoot $script:coverageDir
-        $r.Passed | Should-BeFalse
-        $r.FailedTest -join ' | ' | Should-Be 'A.one -- bad a | B.two'
-        $r.Unexplained | Should-Be 1
-        $r.TestFiles | Should-Be 3
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 3
-    }
-
-    It 'splits a folder into its test files, and runs a file that is named beside it once' {
-        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path (Join-Path $dir 'sub'), (Join-Path $dir 'none') | Out-Null
-        foreach ($n in 'one.Tests.ps1', 'helper.ps1', 'sub/two.Tests.ps1') { Set-Content -LiteralPath (Join-Path $dir $n) -Value '#' }
-        $one = Join-Path $dir 'one.Tests.ps1'
-        $none = Join-Path $dir 'none'
-        # The error stream too: a path that is not there is Pester's to report, and is not looked into here.
-        $got = @(Get-PSMutationBaselineTestFile -Path $dir, $one, $none, 'gone.Tests.ps1', 'gone.Tests.ps1' 2>&1)
-        $got -join '|' | Should-Be (@($one, (Join-Path (Join-Path $dir 'sub') 'two.Tests.ps1'), 'gone.Tests.ps1') -join '|')
-        # Nothing to run at all: the folder stays, and Pester says that it holds no test file.
-        @(Get-PSMutationBaselineTestFile -Path $none) -join '|' | Should-Be $none
-        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
-        Invoke-PSMutationBaseline -TestPath $dir -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 2
-    }
-
-    It 'keeps a folder with a hidden test file whole' {
-        # Pester runs a hidden file as part of its folder and refuses to open it by its own path.
-        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $dir | Out-Null
-        foreach ($n in 'one.Tests.ps1', '.two.Tests.ps1') { Set-Content -LiteralPath (Join-Path $dir $n) -Value '#' }
-        # On Windows a leading dot hides nothing.
-        if ($IsWindows) { (Get-Item -LiteralPath (Join-Path $dir '.two.Tests.ps1')).Attributes = 'Hidden' }
-        @(Get-PSMutationBaselineTestFile -Path $dir) -join '|' | Should-Be $dir
-    }
-
-    It 'hands Pester a path with [ ] in it as that path, not as a wildcard' {
-        # Real, because Pester is what reads the path: unescaped it finds no test file here.
-        $dir = Join-Path $TestDrive 'odd[x]'
-        [void][System.IO.Directory]::CreateDirectory($dir)
-        [System.IO.File]::WriteAllText((Join-Path $dir 'a[1].Tests.ps1'), "Describe 'd' { It 'i' { 1 | Should -Be 1 } }")
-        $r = Invoke-PSMutationBaseline -TestPath $dir -MutateFiles @() -SandboxRoot $script:coverageDir
-        $r.Passed | Should-BeTrue
-    }
-
-    It 'covers a source file with [ ] in its name, and not the one its wildcard would match' {
-        $dir = Join-Path $TestDrive 'oddsource'
-        [void][System.IO.Directory]::CreateDirectory($dir)
-        $odd = Join-Path $dir 'a[1].ps1'
-        $decoy = Join-Path $dir 'a1.ps1'
-        foreach ($f in $odd, $decoy) { [System.IO.File]::WriteAllText($f, "function Get-It {`n    'it'`n}") }
-        $test = Join-Path $dir 'a.Tests.ps1'
-        [System.IO.File]::WriteAllText($test, "Describe 'd' { It 'i' { . '$odd'; Get-It | Should -Be 'it' } }")
-        $r = Invoke-PSMutationBaseline -TestPath $test -MutateFiles @($odd, $decoy) -SandboxRoot $script:coverageDir -Coverage
-        $r.Passed | Should-BeTrue
-        @($r.CoveredLines[$odd]) -join ',' | Should-Be '2'
-        @($r.CoveredLines[$decoy] | Where-Object { $_ }).Count | Should-Be 0
-    }
-
-    It 'runs them here, one after another, when it has no worker sandbox' {
-        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
-        Mock Invoke-PSMutationParallelBaseline { throw 'a serial baseline started worker processes' }
-        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1' -MutateFiles @($script:fixture) `
-            -SandboxRoot $script:coverageDir
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 2
-        $r.Processes | Should-Be 1
-    }
-
-    It 'runs them in worker processes, each test file once, when it has worker sandboxes' {
-        # A worker process clears only its own script cache, so each run keeps its breakpoints. The
-        # runs come back as plain data, and the same join makes the baseline of both paths.
-        Mock Invoke-PSMutationIsolatedPester { throw 'a parallel baseline ran a test file in this process' }
-        Mock Invoke-PSMutationParallelBaseline {
-            , @(
-                [pscustomobject]@{ Result = 'Passed'; Seconds = 1.0; Covered = @{ $script:key = @(3) }; Failed = @() }
-                [pscustomobject]@{ Result = 'Passed'; Seconds = 2.0; Covered = @{ $script:key = @(7) }; Failed = @() }
-            )
-        }
-        # One copy is enough: worker 0 runs over the primary sandbox.
-        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1', 'a.Tests.ps1' -MutateFiles @($script:fixture) `
-            -SandboxRoot $script:coverageDir -Coverage -WorkerRoot 'w1'
-        Should-Invoke Invoke-PSMutationParallelBaseline -Exactly 1 -ParameterFilter {
-            ($TestPath -join ',') -eq 'a.Tests.ps1,b.Tests.ps1' -and ($WorkerRoot -join ',') -eq 'w1' -and
-            $SandboxRoot -eq $script:coverageDir -and ($MutateFiles -join ',') -eq $script:fixture -and $Coverage
-        }
-        @($r.CoveredLines[$script:key] | Sort-Object) -join ',' | Should-Be '3,7'
-        $r.Passed | Should-BeTrue
-        $r.Processes | Should-Be 2
-    }
-}
-
 Describe 'Invoke-PSMutationBaselineFile' {
-    # The one run of one test file that a serial baseline runs here and a worker process runs there.
-    # What it returns crosses a process boundary, so it is plain data: Pester's result object does
+    # The run of one test file, in a worker process. What it returns crosses a process boundary, so it is plain data: Pester's result object does
     # not survive serialization whole.
     BeforeAll {
         $script:key = [System.IO.Path]::GetFullPath($script:fixture)
@@ -394,7 +118,7 @@ Describe 'Join-PSMutationBaselineRun' {
     }
 
     It 'covers a line that any run covered, from a set or from the list a worker process sends back' {
-        # A run made here holds a HashSet; one that came from a worker holds what PowerShell made
+        # The run itself makes a HashSet; one that came from a worker holds what PowerShell made
         # of it on the way, a list.
         $here = RunOf -Covered @{ 'f1' = [System.Collections.Generic.HashSet[int]]@(3, 5) }
         $there = RunOf -Covered @{ 'f1' = [System.Collections.ArrayList]@(5, 9); 'f2' = [System.Collections.ArrayList]@() }
@@ -468,155 +192,11 @@ Describe 'Get-PSMutationBaselineText' {
     }
 }
 
-Describe 'Invoke-PSMutationParallelBaseline' {
-    # The scheduler alone: Start and Receive are mocked, so no process starts here. Each worker runs
-    # one test file at a time, the runs come back in the order of the test files whichever finishes
-    # first, and every worker it used is ended when it returns or throws.
-    BeforeAll {
-        # The two members of an invocation's async result that the scheduler reads: the handle it
-        # waits on, and whether the run is over. The second is read off the first, as a real one
-        # sets both together.
-        function script:AsyncOf([System.Threading.WaitHandle]$Handle) {
-            $async = [pscustomobject]@{ AsyncWaitHandle = $Handle }
-            $async | Add-Member -MemberType ScriptProperty -Name IsCompleted -Value { $this.AsyncWaitHandle.WaitOne(0) }
-            $async
-        }
-        function script:BaselineJob([int]$WorkerId, [int]$Index, [System.Threading.ManualResetEvent]$Done) {
-            [pscustomobject]@{
-                WorkerId = $WorkerId; Index = $Index; Root = "root$WorkerId"; TestPath = "t$Index"
-                Async = (AsyncOf -Handle $Done)
-            }
-        }
-    }
-
-    BeforeEach {
-        $script:busy = [System.Collections.Generic.HashSet[int]]::new()
-        $script:started = [System.Collections.Generic.List[string]]::new()
-        $script:events = @{}
-        $script:states = [System.Collections.Generic.List[string]]::new()
-        Mock Start-PSMutationBaselineJob {
-            # A worker that already has a job in flight is never handed another.
-            if (-not $script:busy.Add($WorkerId)) { throw "worker $WorkerId was given a second test file" }
-            $script:started.Add("$($WorkerId):$TestPath")
-            $index = [array]::IndexOf($script:paths, $TestPath)
-            # The first test file finishes only once the second has been collected: out of order.
-            $script:events[$index] = [System.Threading.ManualResetEvent]::new($index -ne 0)
-            BaselineJob -WorkerId $WorkerId -Index $index -Done $script:events[$index]
-        }
-        Mock Receive-PSMutationBaselineJob {
-            [void]$script:busy.Remove($Job.WorkerId)
-            $script:states.Add("$($Job.Index):$State")
-            if ($Job.Index -eq 1) { [void]$script:events[0].Set() }
-            [pscustomobject]@{ Result = 'Passed'; Seconds = 1; Covered = @{}; Failed = @(); Index = $Job.Index }
-        }
-        Mock Close-PSMutationWarmRunspace { }
-        Mock Stop-PSMutationWarmRunspace { }
-        Mock Resume-PSMutationWorkerBreakpoint { }
-        Mock Test-PSMutationWorkerExited { $false }
-    }
-
-    It 'runs every test file once, one at a time in each worker, and returns the runs in the order of the test files' {
-        # A schedule that stops receiving waits forever. Bounded here, it fails this test at once,
-        # where it would otherwise hold the suite until the run cut it off.
-        $script:waits = 0
-        Mock Wait-PSMutationBaselineJob {
-            if (++$script:waits -gt 20) { throw 'the baseline kept waiting and received no run' }
-            $handles = [System.Threading.WaitHandle[]]@(foreach ($j in $Schedule.InFlight) { if ($null -ne $j) { $j.Async.AsyncWaitHandle } })
-            [void][System.Threading.WaitHandle]::WaitAny($handles, 100)
-        }
-        $script:paths = [string[]]@('t0', 't1', 't2')
-        $runs = Invoke-PSMutationParallelBaseline -TestPath $script:paths -MutateFiles @('m') -SandboxRoot 'root0' -WorkerRoot 'root1'
-        @($runs | ForEach-Object { $_.Index }) -join ',' | Should-Be '0,1,2'
-        $script:started.Count | Should-Be 3
-        @($script:started | ForEach-Object { $_.Split(':')[1] } | Sort-Object) -join ',' | Should-Be 't0,t1,t2'
-        # Both workers took a file at the start, before either had finished one.
-        $script:started[0] | Should-Be '0:t0'
-        $script:started[1] | Should-Be '1:t1'
-        # Each was read once it had finished, and not before: the first only after the second.
-        $script:states -join ',' | Should-Be '1:Complete,0:Complete,2:Complete'
-    }
-
-    It 'keeps waiting, a second at a time, for a test file still running, and resumes its worker at each look' {
-        # Finishes 1.3s in: after the first one-second slice. A worker process that ends completes
-        # no handle, so the scheduler must look again at least that often.
-        Mock Start-PSMutationBaselineJob {
-            $late = [System.Threading.Tasks.Task]::Delay(1300)
-            [pscustomobject]@{
-                WorkerId = $WorkerId; Index = 0; Root = 'root0'; TestPath = $TestPath
-                Async = (AsyncOf -Handle ([System.IAsyncResult]$late).AsyncWaitHandle)
-            }
-        }
-        $script:paths = [string[]]@('t0')
-        $runs = Invoke-PSMutationParallelBaseline -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1'
-        @($runs).Count | Should-Be 1
-        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 2 -ParameterFilter { $WorkerId -eq 0 }
-        $script:states -join ',' | Should-Be '0:Complete'
-    }
-
-    It 'gives each worker its own sandbox and the primary sandbox to worker 0' {
-        $script:paths = [string[]]@('t0', 't1')
-        Invoke-PSMutationParallelBaseline -TestPath $script:paths -MutateFiles @('m') -SandboxRoot 'root0' -WorkerRoot 'root1' -Coverage | Out-Null
-        Should-Invoke Start-PSMutationBaselineJob -Exactly 1 -ParameterFilter {
-            $WorkerId -eq 0 -and $WorkerRoot -eq 'root0' -and $SandboxRoot -eq 'root0' -and $TestPath -eq 't0' -and $Coverage -and ($MutateFiles -join ',') -eq 'm'
-        }
-        Should-Invoke Start-PSMutationBaselineJob -Exactly 1 -ParameterFilter {
-            $WorkerId -eq 1 -and $WorkerRoot -eq 'root1' -and $SandboxRoot -eq 'root0' -and $TestPath -eq 't1'
-        }
-    }
-
-    It 'starts no more workers than there are test files, and ends every worker it started' {
-        $script:paths = [string[]]@('t0', 't1')
-        Invoke-PSMutationParallelBaseline -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1', 'root2' | Out-Null
-        Should-Invoke Start-PSMutationBaselineJob -Exactly 0 -ParameterFilter { $WorkerId -eq 2 }
-        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 0 }
-        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
-        Should-Invoke Close-PSMutationWarmRunspace -Exactly 2
-        Should-Invoke Stop-PSMutationWarmRunspace -Exactly 0
-    }
-
-    It 'resumes a worker stopped at a breakpoint while its test file runs' {
-        $script:paths = [string[]]@('t0', 't1')
-        Invoke-PSMutationParallelBaseline -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1' | Out-Null
-        Should-Invoke Resume-PSMutationWorkerBreakpoint -ParameterFilter { $WorkerId -eq 0 }
-    }
-
-    It 'hands a worker whose process ended to Receive as Crashed' {
-        Mock Test-PSMutationWorkerExited { $WorkerId -eq 1 }
-        Mock Receive-PSMutationBaselineJob {
-            [void]$script:busy.Remove($Job.WorkerId)
-            if ($State -eq 'Crashed') { throw "crashed: $($Job.TestPath)" }
-            [pscustomobject]@{ Result = 'Passed'; Seconds = 1; Covered = @{}; Failed = @() }
-        }
-        # Never finishes on its own: only the ended process can let the scheduler go on.
-        Mock Start-PSMutationBaselineJob {
-            BaselineJob -WorkerId $WorkerId -Index ([array]::IndexOf($script:paths, $TestPath)) -Done ([System.Threading.ManualResetEvent]::new($WorkerId -eq 0))
-        }
-        $script:paths = [string[]]@('t0', 't1')
-        { Invoke-PSMutationParallelBaseline -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1' } |
-            Should-Throw -ExceptionMessage 'crashed: t1'
-    }
-
-    It 'ends a worker still running at once, and closes an idle one, when a run fails' {
-        # A worker still busy is stopped, not closed: closing it would wait for its test file.
-        $script:paths = [string[]]@('t0', 't1')
-        Mock Start-PSMutationBaselineJob {
-            $index = [array]::IndexOf($script:paths, $TestPath)
-            BaselineJob -WorkerId $WorkerId -Index $index -Done ([System.Threading.ManualResetEvent]::new($index -eq 1))
-        }
-        Mock Receive-PSMutationBaselineJob { throw 'the run of t1 failed' }
-        { Invoke-PSMutationParallelBaseline -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1' } |
-            Should-Throw -ExceptionMessage 'the run of t1 failed'
-        Should-Invoke Stop-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 0 }
-        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
-        Should-Invoke Close-PSMutationWarmRunspace -Exactly 0 -ParameterFilter { $WorkerId -eq 0 }
-    }
-}
-
 Describe 'Receive-PSMutationBaselineJob' {
     BeforeAll {
         $script:primary = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-primary-$($script:tag)"
         $script:copy = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-copy-$($script:tag)"
-        Mock Stop-PSMutationWarmRunspace { }
+        Mock Close-PSMutationWarmRunspace { }
         function script:FinishedJob([string]$Root, $Run, [string]$State = 'Complete') {
             $ps = [PowerShell]::Create().AddScript('param($run) $run').AddParameter('run', $Run)
             $async = $ps.BeginInvoke()
@@ -664,7 +244,7 @@ Describe 'Receive-PSMutationBaselineJob' {
         { Receive-PSMutationBaselineJob -Job (FinishedJob -Root $script:copy -Run $null) -SandboxRoot $script:primary -State 'Crashed' } |
             Should-Throw -ExceptionMessage 'The baseline run of tests/a.Tests.ps1 ended the worker process running it*'
         # Ended at once: a runspace whose process is gone can wait for it forever.
-        Should-Invoke Stop-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
     }
 
     It 'refuses the baseline when the pipe to a worker broke under a test file' {
@@ -674,7 +254,7 @@ Describe 'Receive-PSMutationBaselineJob' {
         }
         { Receive-PSMutationBaselineJob -Job $job -SandboxRoot $script:primary -State 'Complete' } |
             Should-Throw -ExceptionMessage 'The baseline run of tests/a.Tests.ps1 ended the worker process running it*'
-        Should-Invoke Stop-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
     }
 
     It 'names the test file when its run threw in the worker' {
@@ -686,7 +266,8 @@ Describe 'Receive-PSMutationBaselineJob' {
         }
         { Receive-PSMutationBaselineJob -Job $job -SandboxRoot $script:primary -State 'Complete' } |
             Should-Throw -ExceptionMessage 'The baseline run of tests/a.Tests.ps1 failed in its worker: Pester returned no result'
-        Should-Invoke Stop-PSMutationWarmRunspace -Exactly 0
+        # Its shell gives nothing for the next call, although that one runs.
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
     }
 
     It 'refuses a worker that gave no result rather than reading it as a red suite' {
@@ -695,30 +276,85 @@ Describe 'Receive-PSMutationBaselineJob' {
     }
 }
 
-Describe 'Invoke-PSMutationBaselineWorker' {
-    It 'loads its sources, goes to the location, and runs one baseline file with the arguments' {
+Describe 'Invoke-PSMutationWorkerFunction' {
+    It 'loads its sources, takes over the location and the culture, and calls the function with the arguments' {
         # Its TEXT is what a worker process runs, where this module is not loaded.
         $source = Join-Path $TestDrive 'stand-in.ps1'
         Set-Content -LiteralPath $source -Value @'
-function Invoke-PSMutationBaselineFile {
+function Invoke-StandIn {
     param($TestPath, [switch]$Coverage)
-    [pscustomobject]@{ TestPath = $TestPath; Coverage = [bool]$Coverage; Location = (Get-Location).ProviderPath }
+    [pscustomobject]@{ TestPath = $TestPath; Coverage = [bool]$Coverage; Location = (Get-Location).ProviderPath
+        Culture = "$([cultureinfo]::CurrentCulture.Name) $([cultureinfo]::CurrentUICulture.Name)" }
 }
 '@
+        $was = [cultureinfo]::CurrentCulture, [cultureinfo]::CurrentUICulture
         Push-Location ([System.IO.Path]::GetTempPath())
-        try { $r = Invoke-PSMutationBaselineWorker -Source $source -Location $TestDrive -Arguments @{ TestPath = 't'; Coverage = $true } }
-        finally { Pop-Location }
+        try {
+            $r = Invoke-PSMutationWorkerFunction -Source $source -Location $TestDrive -Culture 'nl-NL' -UICulture 'fr-FR' `
+                -Function 'Invoke-StandIn' -Arguments @{ TestPath = 't'; Coverage = $true }
+        }
+        finally { Pop-Location; [cultureinfo]::CurrentCulture, [cultureinfo]::CurrentUICulture = $was }
         $r.TestPath | Should-Be 't'
         $r.Coverage | Should-BeTrue
         $r.Location | Should-Be (Get-Item $TestDrive).FullName
+        $r.Culture | Should-Be 'nl-NL fr-FR'
+    }
+}
+
+Describe 'Get-PSMutationExecutedFile' {
+    BeforeAll {
+        function script:Ran([string]$Result) {
+            [pscustomobject]@{ Result = $Result; CodeCoverage = [pscustomobject]@{
+                    CommandsExecuted = @(foreach ($f in 'x.ps1', 'y.ps1', 'x.ps1') { [pscustomobject]@{ File = $f } })
+                    CommandsMissed = @([pscustomobject]@{ File = 'z.ps1' }) } }
+        }
+        Mock Resume-PSMutationWorkerBreakpoint { }
+        Mock Close-PSMutationWarmRunspace { }
+    }
+
+    It 'gives each file that ran once, from one run with coverage over all the test files' {
+        Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments }
+        Mock Invoke-PSMutationIsolatedPester { Ran 'Passed' }
+        Get-PSMutationExecutedFile -TestPath 'a[1].Tests.ps1', 'b.Tests.ps1' -Source 'x.ps1', 'y.ps1', 'z.ps1' -SandboxRoot $script:coverageDir |
+            Should-BeCollection @('x.ps1', 'y.ps1')
+        # The worker that is watched, and that the caller closes.
+        Should-Invoke Start-PSMutationWorkerCall -Exactly 1 -ParameterFilter { $WorkerId -eq 0 }
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
+            ($Configuration.Run.Path.Value -join ',') -eq 'a`[1`].Tests.ps1,b.Tests.ps1' -and $Configuration.CodeCoverage.Enabled.Value -and
+            ($Configuration.CodeCoverage.Path.Value -join ',') -eq 'x.ps1,y.ps1,z.ps1'
+        }
+    }
+
+    It 'throws when the suite did not pass, because it can have run less then' {
+        Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments }
+        Mock Invoke-PSMutationIsolatedPester { Ran 'Failed' }
+        { Get-PSMutationExecutedFile -TestPath 'a.Tests.ps1' -Source 'x.ps1' -SandboxRoot $script:coverageDir } |
+            Should-Throw -ExceptionMessage "the suite's run ended 'Failed'"
+    }
+
+    It 'waits for the run, and resumes it at a breakpoint' {
+        Mock Start-PSMutationWorkerCall {
+            $ps = [powershell]::Create().AddScript('Start-Sleep -Milliseconds 300; [pscustomobject]@{ Result = "Passed"; File = @("x.ps1") }')
+            [pscustomobject]@{ WorkerId = $WorkerId; Shell = $ps; Async = $ps.BeginInvoke() }
+        }
+        Get-PSMutationExecutedFile -TestPath 'a.Tests.ps1' -Source 'x.ps1' -SandboxRoot $script:coverageDir | Should-Be 'x.ps1'
+        Should-Invoke Resume-PSMutationWorkerBreakpoint -ParameterFilter { $WorkerId -eq 0 }
+    }
+
+    It 'does not wait for a worker whose process ended' {
+        Mock Start-PSMutationWorkerCall { [pscustomobject]@{ WorkerId = 0; Shell = $null; Async = [pscustomobject]@{ IsCompleted = $false } } }
+        Mock Wait-PSMutationBaselineJob { throw 'waited' }
+        Mock Test-PSMutationWorkerExited { $WorkerId -eq 0 }
+        { Get-PSMutationExecutedFile -TestPath 'a.Tests.ps1' -Source 'x.ps1' -SandboxRoot $script:coverageDir } |
+            Should-Throw -ExceptionMessage 'the run ended the worker process running it*'
     }
 }
 
 Describe 'Start-PSMutationBaselineJob' {
-    # The text of Invoke-PSMutationBaselineWorker, run as a worker runs it, over a stand-in for the
+    # The text of Invoke-PSMutationWorkerFunction, run as a worker runs it, over a stand-in for the
     # sources that hands back what it was given -- in a runspace of this process, with no Pester run,
     # because every mutant of this file runs this suite. A real run in a worker process, with
-    # coverage, is proven in EndToEnd.Tests.ps1.
+    # coverage, is proven in EndToEndProjects.Tests.ps1.
     BeforeAll {
         $script:sproot = Join-Path $TestDrive 'primary'
         $script:wroot = Join-Path $TestDrive 'worker'
@@ -756,7 +392,7 @@ function Invoke-PSMutationBaselineFile {
             $run.SandboxRoot | Should-Be $script:wroot
             $run.Coverage | Should-BeTrue
             $run.Location | Should-Be ((Get-Item -LiteralPath $TestDrive).FullName)
-            Should-Invoke Get-PSMutationWarmShell -Exactly 1 -ParameterFilter { $WorkerId -eq 1 -and $Process }
+            Should-Invoke Get-PSMutationWarmShell -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
         }
         finally { $job.Shell.Dispose() }
     }
@@ -768,7 +404,26 @@ function Invoke-PSMutationBaselineFile {
     }
 }
 
+Describe 'Complete-PSMutationBaselineSweep' {
+    It 'receives a run that finished and one whose process ended, and leaves one that still runs' {
+        # Before every test that runs a baseline for real: one that is never received holds such a test
+        # until the run cuts it off.
+        Mock Resume-PSMutationWorkerBreakpoint { }
+        Mock Test-PSMutationWorkerExited { $WorkerId -eq 2 }
+        Mock Receive-PSMutationBaselineJob { "$($Job.WorkerId):$State" }
+        $inFlight = foreach ($id in 0, 1, 2) {
+            [pscustomobject]@{ WorkerId = $id; Index = $id; Async = [pscustomobject]@{ IsCompleted = $id -eq 0 } }
+        }
+        $schedule = [pscustomobject]@{ InFlight = @($inFlight); Runs = @($null, $null, $null); Received = 0; SandboxRoot = 'root' }
+        Complete-PSMutationBaselineSweep -Schedule $schedule
+        $schedule.Runs -join ',' | Should-Be '0:Complete,,2:Crashed'
+        $schedule.Received | Should-Be 2
+        @($schedule.InFlight | Where-Object { $null -ne $_ }).WorkerId | Should-Be 1
+    }
+}
+
 Describe 'the baseline coverage XML' {
+    BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
     It 'points Pester at the sandbox, not at shared temp' {
         # It used to be "psmut-coverage-$PID.xml" in temp, and nothing ever deleted it: the startup
         # sweep matched DIRECTORIES named psmut-sandbox-*, so it could not match this file by
@@ -806,6 +461,7 @@ Describe 'the baseline coverage XML' {
 }
 
 Describe 'Invoke-PSMutationBaseline, on a red suite' {
+    BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
     It 'carries the first line of each failure, without a stray carriage return' {
         # Two claims on one fixture, because the line does two things. A Pester message is an
         # expectation, then the actual, then a stack -- index 1 would report "at <ScriptBlock>"
@@ -1318,233 +974,6 @@ Describe 'Get-PSMutationWorkerGreenFault' {
     }
 }
 
-Describe 'the schedule of the unmutated check' {
-    # No process and no Pester: each job is a stub, so these say which worker runs which suite, in
-    # which order, and nothing about running one.
-    BeforeAll {
-        $script:schedRoot = Join-Path $TestDrive 'sched'
-        $script:schedMap = @{}
-        $script:schedCand = @(foreach ($n in 'a', 'b', 'c') {
-                $f = Join-Path $script:schedRoot "src/$n.ps1"
-                $script:schedMap[$f] = @(Join-Path $script:schedRoot "tests/$n.Tests.ps1")
-                [pscustomobject]@{ File = $f }
-            })
-        # Suite b has two test files: its time is found by both names together, not by each alone.
-        $script:schedMap[(Join-Path $script:schedRoot 'src/b.ps1')] += Join-Path $script:schedRoot 'tests/b2.Tests.ps1'
-        function Invoke-ScheduleForTest {
-            param([string[]]$WorkerSandbox, [object[]]$Candidates = $script:schedCand)
-            Assert-PSMutationWorkerGreen -Candidates $Candidates -TestsByFile $script:schedMap -AllTests @() `
-                -TimeoutSeconds 30 -SandboxRoot $script:schedRoot -WorkerSandbox $WorkerSandbox
-        }
-    }
-    BeforeEach {
-        $script:log = [System.Collections.Generic.List[string]]::new()
-        Mock New-PSMutationGreenJob {
-            $name = (Split-Path $Suite[0] -Leaf)[0]
-            $script:log.Add("ready $name$WorkerId $(Split-Path $WorkerRoot -Leaf)")
-            $shell = [pscustomobject]@{ Name = "$name$WorkerId" }
-            $shell | Add-Member -MemberType ScriptMethod -Name BeginInvoke -Value { $script:log.Add("start $($this.Name)"); 'started' }
-            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $shell; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
-        }
-        # Suite b is the slowest, so the second pass starts with it.
-        Mock Wait-PSMutationGreenJob {
-            foreach ($j in $Job) {
-                $script:log.Add("read $($j.Shell.Name) $($j.Async) $($j.Clock.IsRunning)")
-                if ($j.Suite[0] -like '*b.Tests.ps1') { Start-Sleep -Milliseconds 60 }
-                $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
-            }
-        }
-    }
-
-    It 'makes every worker ready before it starts the first one' {
-        # A process takes about a second to come up. Started one by one, two copies of a short suite
-        # that need the same port run one after the other, and the check passes.
-        $null = Invoke-ScheduleForTest -WorkerSandbox @('w1') -Candidates @($script:schedCand[0])
-        (@($script:log | Select-Object -First 6) -join ',') |
-            Should-Be 'ready a0 sched,ready a1 w1,start a0,start a1,read a0 started True,read a1 started True'
-    }
-
-    It 'runs each suite in every worker, and then each suite once more, the slowest first' {
-        # The second pass is what meets the state that a LATER suite left behind. Divided over the
-        # workers, because by then each of them has run every suite.
-        $null = Invoke-ScheduleForTest -WorkerSandbox @('w1')
-        $started = @($script:log | Where-Object { $_ -like 'start *' } | ForEach-Object { $_ -replace 'start ' })
-        (@($started | Select-Object -First 7) -join ',') | Should-Be 'a0,a1,b0,b1,c0,c1,b0'
-        $started.Count | Should-Be 9
-        (@($started | Select-Object -Skip 6 | ForEach-Object { $_[0] } | Sort-Object) -join ',') | Should-Be 'a,b,c'
-        (@($started | Select-Object -Skip 6 | ForEach-Object { $_[1] }) -join ',') | Should-Be '0,1,0'
-    }
-
-    It 'takes the time of a suite from the first pass only' {
-        # In the second pass a suite runs in one worker, beside other suites: not the load that a
-        # deadline is meant for.
-        $script:reads = 0
-        Mock Wait-PSMutationGreenJob {
-            if (++$script:reads -eq 2) { Start-Sleep -Milliseconds 1500 }
-            $Job[0].Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
-        }
-        $seconds = Invoke-ScheduleForTest -WorkerSandbox @() -Candidates @($script:schedCand[0])
-        $script:reads | Should-Be 2
-        @($seconds.Values)[0] | Should-BeLessThan 1
-    }
-
-    It 'refuses a suite that fails only in the second pass, and says that something was left behind' {
-        $script:reads = 0
-        Mock Wait-PSMutationGreenJob {
-            $script:reads++
-            $red = $script:reads -gt 3 -and $Job[0].Suite[0] -like '*a.Tests.ps1'
-            $Job[0].Run = [pscustomobject]@{ Result = $red ? 'Failed' : 'Passed'; Ran = 1; KillerReason = @('A.empty') }
-        }
-        { Invoke-ScheduleForTest -WorkerSandbox @() } |
-            Should-Throw -ExceptionMessage 'The covering suite passed in a worker but fails when it runs again*tests/a.Tests.ps1 in worker 0. Failed: A.empty. Either a test file leaves*'
-    }
-
-    It 'reads every job of a round before it refuses, and starts no other round' {
-        Mock Wait-PSMutationGreenJob {
-            foreach ($j in $Job) {
-                $script:log.Add("read $($j.Shell.Name)")
-                $j.Run = [pscustomobject]@{ Result = 'Failed'; Ran = 1; KillerReason = @("red.$($j.WorkerId)") }
-            }
-        }
-        { Invoke-ScheduleForTest -WorkerSandbox @('w1') } | Should-Throw -ExceptionMessage '*tests/a.Tests.ps1 in worker 0. Failed: red.0.*'
-        ($script:log -join ',') | Should-Be 'ready a0 sched,ready a1 w1,start a0,start a1,read a0,read a1'
-    }
-}
-
-Describe 'the unmutated suite, in every worker, before any mutant' {
-    # Real worker runspaces with Pester really imported, running stub child scripts -- the same
-    # shape as "a worker's child runspace" above. The stub decides its verdict from the paths it
-    # was handed, which is what shows each worker got ITS OWN re-rooted copy of the suite.
-    BeforeAll {
-        $script:primary = Join-Path $TestDrive 'primary'
-        $script:second = Join-Path $TestDrive 'second'
-        New-Item -ItemType Directory -Path (Join-Path $script:primary 'tests'), (Join-Path $script:second 'tests') -Force | Out-Null
-        $script:greenCand = @(
-            [pscustomobject]@{ File = (Join-Path $script:primary 'src/a.ps1') },
-            [pscustomobject]@{ File = (Join-Path $script:primary 'src/b.ps1') }
-        )
-        $script:greenMap = @{
-            (Join-Path $script:primary 'src/a.ps1') = @(Join-Path $script:primary 'tests/a.Tests.ps1')
-            (Join-Path $script:primary 'src/b.ps1') = @(Join-Path $script:primary 'tests/b.Tests.ps1')
-        }
-        function Invoke-GreenForTest {
-            param([int]$TimeoutSeconds = 30, [switch]$OneWorker)
-            $extra = $OneWorker ? @() : @($script:second)
-            Assert-PSMutationWorkerGreen -Candidates $script:greenCand -TestsByFile $script:greenMap -AllTests @() `
-                -TimeoutSeconds $TimeoutSeconds -SandboxRoot $script:primary -WorkerSandbox $extra
-        }
-    }
-    # Closed once, after the block, not after every test: with two workers each is a process (#256),
-    # and starting two per test cost every mutant of Preparation.ps1 about twenty seconds.
-    AfterAll { Close-PSMutationWarmRunspacePool }
-
-    It 'passes when every suite is green in every worker' {
-        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Passed"; Ran = 1; Killers = @() }' }
-        $seconds = Invoke-GreenForTest
-        # And it says how long each mutate file's suite took, which sizes its deadline (#253).
-        (@($seconds.Keys | Sort-Object | ForEach-Object { Split-Path $_ -Leaf }) -join ',') | Should-Be 'a.ps1,b.ps1'
-        foreach ($k in $seconds.Keys) { $seconds[$k] | Should-BeGreaterThan 0 }
-    }
-
-    It 'refuses a suite red in the PRIMARY worker, naming it and the failed tests' {
-        Mock Get-PSMutationWarmPesterScript {
-            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*primary*b.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.needs the session"; Message = "`nExpected 1, but got 2.`nat <ScriptBlock>" }) }'
-        }
-        # Relative to the source root, as the report names files -- not the temp sandbox path.
-        # With the first line of its error, which the worker hands back whole (#329).
-        { Invoke-GreenForTest } | Should-Throw -ExceptionMessage '*runs: tests/b.Tests.ps1 in worker 0. Failed: B.needs the session -- Expected 1, but got 2. Both*'
-    }
-
-    It 'adds the error of the block only when no failed test carries one' {
-        # A failed BeforeAll leaves its tests without an error. A test with its own error is the
-        # cause, and the error of the block beside it is not.
-        Mock Get-PSMutationWarmPesterScript {
-            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.x"; Message = "" }); Errors = @([pscustomobject]@{ Where = "B"; Message = "setup failed" }) }'
-        }
-        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: B.x. None of them carried an error, but Pester reported: B: setup failed. Both*'
-        Mock Get-PSMutationWarmPesterScript {
-            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.x"; Message = "locked" }); Errors = @([pscustomobject]@{ Where = "B"; Message = "teardown failed" }) }'
-        }
-        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: B.x -- locked. Both*'
-    }
-
-    It 'refuses a suite red only in ANOTHER worker''s sandbox, after a worker where it passed' {
-        # Every worker, not one: a suite red in one copy kills that worker's mutants only. And the
-        # fault comes from the SECOND job, after a passing first -- so the first fault is found
-        # past the empty answer a green worker gives.
-        Mock Get-PSMutationWarmPesterScript {
-            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*second*a.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "A.copy"; Message = "" }) }'
-        }
-        # Named as the PRIMARY copy is: which sandbox a worker ran is scheduling, and the worker
-        # number says it.
-        { Invoke-GreenForTest } | Should-Throw -ExceptionMessage '*runs: tests/a.Tests.ps1 in worker 1. Failed: A.copy.*'
-    }
-
-    It 'refuses a suite that ends its worker PROCESS, without waiting out the timeout (#256)' {
-        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [System.Environment]::Exit(3)' }
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        { Invoke-GreenForTest -TimeoutSeconds 60 } | Should-Throw -ExceptionMessage '*ended the worker process running it: tests/a.Tests.ps1 in worker 0.*'
-        $sw.Elapsed.TotalSeconds | Should-BeLessThan 20
-    }
-
-    It 'asks for EVERY failing test, not the first' {
-        # Paid once per run, and read by a person who has to act on it.
-        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; KillerError = @([pscustomobject]@{ Name = "all=$recordAllKillers"; Message = "" }) }' }
-        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: all=True.*'
-    }
-
-    It 'refuses a suite that overruns the per-mutant timeout, and discards the runspace it stopped' {
-        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) Start-Sleep -Seconds 30' }
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        { Invoke-GreenForTest -TimeoutSeconds 1 -OneWorker } | Should-Throw -ExceptionMessage '*did not finish within the per-mutant timeout of 1 s*'
-        $sw.Elapsed.TotalSeconds | Should-BeLessThan 20
-        $script:PSMutationWarmShell.ContainsKey(0) | Should-BeFalse
-    }
-
-    It 'runs the suites in worker processes when there is more than one worker, and in this one otherwise (#256)' {
-        $script:greenProcess = @()
-        Mock New-PSMutationGreenJob {
-            $script:greenProcess += [bool]$Process
-            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = [powershell]::Create().AddScript('1'); Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
-        }
-        Mock Wait-PSMutationGreenJob { foreach ($j in $Job) { $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } } }
-        $null = Invoke-GreenForTest
-        @($script:greenProcess | Sort-Object -Unique) | Should-BeCollection @($true)
-        $script:greenProcess = @()
-        $null = Invoke-GreenForTest -OneWorker
-        @($script:greenProcess | Sort-Object -Unique) | Should-BeCollection @($false)
-    }
-
-    It 'times the tests of a file with a class in a process of their own, and only those' {
-        # In a process that ran them before, everything is compiled already. The limit is then too short
-        # for the mutants, and one that runs out of time counts as killed.
-        $src = New-Item -ItemType Directory -Path (Join-Path $script:primary 'src')
-        Set-Content -LiteralPath (Join-Path $src 'a.ps1') -Value 'function F { 1 }'
-        Set-Content -LiteralPath (Join-Path $src 'b.ps1') -Value 'class GreenK { }'
-        $script:rounds = [System.Collections.Generic.List[string]]::new()
-        Mock New-PSMutationGreenJob {
-            $script:rounds.Add("$((Split-Path $Suite[0] -Leaf)[0]) $([bool]$OwnProcess)")
-            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = [powershell]::Create().AddScript('1'); Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
-        }
-        Mock Wait-PSMutationGreenJob { foreach ($j in $Job) { $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } } }
-        # Two test files cover the class, so the whole list has to match and not one name.
-        $map = @{} + $script:greenMap
-        $ofClass = $script:greenCand.File | Where-Object { $_ -like '*b.ps1' } | Select-Object -First 1
-        $map[$ofClass] = @($map[$ofClass]) + @($map[$ofClass] -replace 'b\.Tests', 'c.Tests')
-        try { $null = Assert-PSMutationWorkerGreen -Candidates $script:greenCand -TestsByFile $map -AllTests @() -TimeoutSeconds 30 -SandboxRoot $script:primary }
-        finally { Remove-Item -LiteralPath $src -Recurse }
-        @($script:rounds | Select-Object -First 2) | Should-BeCollection @('a False', 'b True')
-        # The second pass looks at what one suite leaves behind for another, so they share a process.
-        @($script:rounds | Select-Object -Skip 2 | Sort-Object) | Should-BeCollection @('a False', 'b False')
-    }
-
-    It 'runs nothing for no candidates' {
-        Mock Get-PSMutationSuiteShell { throw 'must not run' }
-        (Assert-PSMutationWorkerGreen -Candidates @() -TestsByFile @{} -AllTests @('t.ps1') `
-                -TimeoutSeconds 5 -SandboxRoot $script:primary).Count | Should-Be 0
-    }
-}
-
 Describe 'Get-PSMutationWorkerGreenFault, for a suite that runs again' {
     It 'says that something was left behind, not that the sandbox differs' {
         # The suite passed in a worker before, so the sandbox is not what broke it.
@@ -1559,48 +988,6 @@ Describe 'Get-PSMutationWorkerGreenFault, for a suite that runs again' {
     It 'refuses nothing when the suite passes again' {
         Should-BeNull -Actual (Get-PSMutationWorkerGreenFault -Run ([pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }) `
                 -Suite @('a.Tests.ps1') -WorkerId 1 -TimeoutSeconds 5 -Again)
-    }
-}
-
-Describe 'Wait-PSMutationGreenJob' {
-    BeforeAll {
-        # A job that finishes after this many milliseconds, or never.
-        function script:GreenStub([int]$WorkerId, [int]$Milliseconds = -1) {
-            [pscustomobject]@{ WorkerId = $WorkerId; Async = [System.IAsyncResult][System.Threading.Tasks.Task]::Delay($Milliseconds)
-                Clock = [System.Diagnostics.Stopwatch]::StartNew(); Run = $null }
-        }
-        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = "Passed $($Job.WorkerId)" } }
-        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = "$Outcome $($Job.WorkerId)" } }
-        Mock Resume-PSMutationWorkerBreakpoint { }
-        Mock Test-PSMutationWorkerExited { $false }
-    }
-
-    It 'keeps waiting, slice after slice, for a job that is still running inside its timeout' {
-        # The second finishes after the first one-second slice, before the timeout.
-        $jobs = (GreenStub 4 0), (GreenStub 5 1300)
-        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 10
-        $jobs.Run.Result | Should-BeCollection @('Passed 4', 'Passed 5')
-        Should-Invoke Receive-PSMutationJob -Exactly 1 -ParameterFilter { $Job.WorkerId -eq 4 }
-        # Resumed at every slice, so a worker stopped at a breakpoint does not wait out the timeout.
-        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 3 -ParameterFilter { $WorkerId -eq 5 }
-    }
-
-    It 'lets the time limits of all workers run at the same moment, and none sooner' {
-        $jobs = (GreenStub 4), (GreenStub 5), (GreenStub 6)
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 1
-        $jobs.Run.Result | Should-BeCollection @('TimedOut 4', 'TimedOut 5', 'TimedOut 6')
-        $sw.Elapsed.TotalSeconds | Should-BeGreaterThan 0.9
-        # One after another they take 3 seconds.
-        $sw.Elapsed.TotalSeconds | Should-BeLessThan 2.7
-    }
-
-    It 'notices a worker that died while one before it still runs' {
-        Mock Test-PSMutationWorkerExited { $WorkerId -eq 5 }
-        $script:order = @()
-        Mock Stop-PSMutationJob { $script:order += "$Outcome $($Job.WorkerId)"; [pscustomobject]@{ Result = $Outcome } }
-        Wait-PSMutationGreenJob -Job (GreenStub 4), (GreenStub 5) -TimeoutSeconds 2
-        $script:order | Should-BeCollection @('Crashed 5', 'TimedOut 4')
     }
 }
 
@@ -1709,5 +1096,687 @@ Describe 'Get-PSMutationFileSecond (#253)' {
         $by = Get-PSMutationFileSecond -Candidates $c -TestsByFile $map -AllTests @('all.Tests.ps1', 'x.Tests.ps1') `
             -SuiteSeconds @{ 'x.Tests.ps1' = 2.5; "all.Tests.ps1`nx.Tests.ps1" = 9.0 }
         "$($by['a.ps1'])/$($by['b.ps1'])/$($by['c.ps1'])" | Should-Be '2.5/2.5/9'
+    }
+}
+
+Describe 'Invoke-PSMutationBaseline' {
+    BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
+    # The baseline run is what decides (a) whether mutation may proceed at all and
+    # (b) which lines are covered, i.e. which mutants are even worth evaluating. It
+    # was only ever exercised end-to-end, so its result-shaping was unpinned. Pester
+    # itself is mocked here: the point is what this function does with the result.
+    It 'reports a passing suite and collapses covered lines per file' {
+        Mock Invoke-PSMutationIsolatedPester {
+            [pscustomobject]@{
+                Result       = 'Passed'
+                CodeCoverage = [pscustomobject]@{
+                    # The shape Pester reports: Line is StartLine, and the extent travels with it.
+                    CommandsExecuted = @(
+                        [pscustomobject]@{ File = $script:fixture; Line = 3; StartLine = 3; StartColumn = 5; EndLine = 3 }
+                        [pscustomobject]@{ File = $script:fixture; Line = 7; StartLine = 7; StartColumn = 5; EndLine = 7 }
+                        # Same line reported twice -- one command per statement means
+                        # this is normal, and the line must not be counted twice.
+                        [pscustomobject]@{ File = $script:fixture; Line = 3; StartLine = 3; StartColumn = 20; EndLine = 3 }
+                    )
+                    CommandsMissed   = @(
+                        [pscustomobject]@{ File = $script:fixture; Line = 5; StartLine = 5; StartColumn = 5; EndLine = 5 }
+                    )
+                }
+            }
+        }
+
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+
+        $r.Passed | Should-BeTrue
+        $key = [System.IO.Path]::GetFullPath($script:fixture)
+        $r.CoveredLines[$key].Count     | Should-Be 2
+        $r.CoveredLines[$key].Contains(3) | Should-BeTrue
+        $r.CoveredLines[$key].Contains(7) | Should-BeTrue
+        # The missed command reaches the collector too, and leaves its line uncovered.
+        $r.CoveredLines[$key].Contains(5) | Should-BeFalse
+        $r.DurationSeconds | Should-BeGreaterThanOrEqual 0
+    }
+
+    It 'runs the suite in a runspace of its own, never through Invoke-Pester in this module (#322)' {
+        # Called from here, Pester runs the suite in this module's session state: a consumer's
+        # `Mock -ModuleName $null` captures nothing and a parameter filter can read our variables.
+        Mock Invoke-Pester { throw 'the baseline called Invoke-Pester from inside the module' }
+        Mock Invoke-PSMutationIsolatedPester { [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
+        (Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir).Passed |
+            Should-BeTrue
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1
+        Should-Invoke Invoke-Pester -Exactly 0
+    }
+
+    It 'measures coverage with breakpoints, which survive a class where the tracer does not (#270)' {
+        Mock Invoke-PSMutationIsolatedPester {
+            [pscustomobject]@{ Result = 'Passed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
+        }
+        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir -Coverage | Out-Null
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.CodeCoverage.UseBreakpoints.Value -eq $true }
+    }
+
+    It 'asks Pester for no CI output of its own' {
+        Mock Invoke-PSMutationIsolatedPester { [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
+        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.Output.CIFormat.Value -eq 'None' }
+    }
+
+    It 'turns CI output off where the Pester has the setting, and adds nothing where it does not' {
+        # Both arms against stand-ins: every Pester CI installs for the suite has CIFormat, so the
+        # false arm would otherwise never run. Pester 5.2.2 does not have it (measured).
+        $new = [pscustomobject]@{ Verbosity = 'None'; CIFormat = 'Auto' }
+        Set-PSMutationCiFormatOff -Output $new
+        $new.CIFormat | Should-Be 'None'
+        $old = [pscustomobject]@{ Verbosity = 'None' }
+        Set-PSMutationCiFormatOff -Output $old
+        $old.PSObject.Properties['CIFormat'] | Should-BeNull
+    }
+
+    It 'leaves the setting alone on a Pester that does not have it' {
+        # Pester 5.2.2 has no UseBreakpoints (measured): it only ever had breakpoints, and
+        # assigning a property that is not there would fail the run for nothing.
+        $old = [pscustomobject]@{ Enabled = $true }
+        Set-PSMutationCoverageBreakpoint -CodeCoverage $old
+        $old.PSObject.Properties['UseBreakpoints'] | Should-BeNull
+        $new = [pscustomobject]@{ Enabled = $true; UseBreakpoints = $false }
+        Set-PSMutationCoverageBreakpoint -CodeCoverage $new
+        $new.UseBreakpoints | Should-BeTrue
+    }
+
+    It 'asks Pester for the result object and for coverage' {
+        # Both flags are invisible to a mocked test unless the configuration itself is
+        # asserted, and both are load-bearing: without PassThru there is no result
+        # object to read at all, and without CodeCoverage enabled every candidate looks
+        # uncovered -- so coveredLinesOnly would quietly reduce the run to nothing and
+        # report a perfect score over zero mutants.
+        Mock Invoke-PSMutationIsolatedPester {
+            [pscustomobject]@{ Result = 'Passed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
+        }
+
+        Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir -Coverage | Out-Null
+
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
+            $Configuration.Run.PassThru.Value -eq $true -and $Configuration.CodeCoverage.Enabled.Value -eq $true
+        }
+    }
+
+    It 'leaves the tracer OFF unless asked, and still returns a usable baseline' {
+        # The tracer is a +24% surcharge on this repo's own suite, and two run shapes never read
+        # a covered line -- a config with coveredLinesOnly off, and any recheck. Off by default
+        # so paying for it is a decision rather than the absence of one.
+        Mock Invoke-PSMutationIsolatedPester { [pscustomobject]@{ Result = 'Passed'; CodeCoverage = $null } }
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.CodeCoverage.Enabled.Value -eq $false }
+        # An EMPTY map, which is the true answer -- nothing was measured. Reaching this line at
+        # all is half the test: Pester reports no CommandsExecuted with the tracer off, and
+        # `$null | ForEach-Object` runs its body ONCE with $_ = $null, so the collector used to
+        # hand GetFullPath an empty string and the whole run died inside the baseline.
+        $r.CoveredLines.Count | Should-Be 0
+        $r.Passed | Should-BeTrue
+    }
+
+    It 'keys covered lines by FULL path, whatever Pester reported' {
+        # Candidates carry absolute paths, so a relative key here would match nothing
+        # and every mutant would look uncovered -- an empty run reported as success.
+        Push-Location ([System.IO.Path]::GetTempPath())
+        try {
+            $leaf = Split-Path $script:fixture -Leaf
+            Mock Invoke-PSMutationIsolatedPester {
+                [pscustomobject]@{
+                    Result       = 'Passed'
+                    CodeCoverage = [pscustomobject]@{ CommandsExecuted = @([pscustomobject]@{ File = $leaf; Line = 1; StartLine = 1; StartColumn = 1; EndLine = 1 }) }
+                }
+            }
+            $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+            @($r.CoveredLines.Keys)[0] | Should-Be ([System.IO.Path]::GetFullPath($leaf))
+        }
+        finally { Pop-Location }
+    }
+
+    It 'reports a failing suite so the run can refuse to start' {
+        # Mutating against a red suite is meaningless: every mutant "dies" for the
+        # reason the suite was already failing.
+        Mock Invoke-PSMutationIsolatedPester {
+            [pscustomobject]@{ Result = 'Failed'; CodeCoverage = [pscustomobject]@{ CommandsExecuted = @() } }
+        }
+
+        $r = Invoke-PSMutationBaseline -TestPath @('t.Tests.ps1') -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir
+
+        $r.Passed | Should-BeFalse
+        $r.CoveredLines.Count | Should-Be 0
+    }
+}
+
+Describe 'Invoke-PSMutationBaselineSet' {
+    # The scheduler alone: Start and Receive are mocked, so no process starts here. Each worker runs
+    # one test file at a time, the runs come back in the order of the test files whichever finishes
+    # first, and every worker it used is ended when it returns or throws.
+    BeforeAll {
+        # The two members of an invocation's async result that the scheduler reads: the handle it
+        # waits on, and whether the run is over. The second is read off the first, as a real one
+        # sets both together.
+        function script:AsyncOf([System.Threading.WaitHandle]$Handle) {
+            $async = [pscustomobject]@{ AsyncWaitHandle = $Handle }
+            $async | Add-Member -MemberType ScriptProperty -Name IsCompleted -Value { $this.AsyncWaitHandle.WaitOne(0) }
+            $async
+        }
+        function script:BaselineJob([int]$WorkerId, [int]$Index, [System.Threading.ManualResetEvent]$Done) {
+            [pscustomobject]@{
+                WorkerId = $WorkerId; Index = $Index; Root = "root$WorkerId"; TestPath = "t$Index"
+                Async = (AsyncOf -Handle $Done)
+            }
+        }
+    }
+
+    BeforeEach {
+        $script:busy = [System.Collections.Generic.HashSet[int]]::new()
+        $script:started = [System.Collections.Generic.List[string]]::new()
+        $script:events = @{}
+        $script:states = [System.Collections.Generic.List[string]]::new()
+        Mock Start-PSMutationBaselineJob {
+            # A worker that already has a job in flight is never handed another.
+            if (-not $script:busy.Add($WorkerId)) { throw "worker $WorkerId was given a second test file" }
+            $script:started.Add("$($WorkerId):$TestPath")
+            $index = [array]::IndexOf($script:paths, $TestPath)
+            # The first test file finishes only once the second has been collected: out of order.
+            $script:events[$index] = [System.Threading.ManualResetEvent]::new($index -ne 0)
+            BaselineJob -WorkerId $WorkerId -Index $index -Done $script:events[$index]
+        }
+        Mock Receive-PSMutationBaselineJob {
+            [void]$script:busy.Remove($Job.WorkerId)
+            $script:states.Add("$($Job.Index):$State")
+            if ($Job.Index -eq 1) { [void]$script:events[0].Set() }
+            [pscustomobject]@{ Result = 'Passed'; Seconds = 1; Covered = @{}; Failed = @(); Index = $Job.Index }
+        }
+        Mock Close-PSMutationWarmRunspace { }
+        Mock Resume-PSMutationWorkerBreakpoint { }
+        Mock Test-PSMutationWorkerExited { $false }
+    }
+
+    It 'runs every test file once, one at a time in each worker, and returns the runs in the order of the test files' {
+        # A schedule that stops receiving waits forever. Bounded here, it fails this test at once,
+        # where it would otherwise hold the suite until the run cut it off.
+        $script:waits = 0
+        Mock Wait-PSMutationBaselineJob {
+            if (++$script:waits -gt 20) { throw 'the baseline kept waiting and received no run' }
+            $handles = [System.Threading.WaitHandle[]]@(foreach ($j in $Schedule.InFlight) { if ($null -ne $j) { $j.Async.AsyncWaitHandle } })
+            [void][System.Threading.WaitHandle]::WaitAny($handles, 100)
+        }
+        $script:paths = [string[]]@('t0', 't1', 't2')
+        $runs = Invoke-PSMutationBaselineSet -TestPath $script:paths -MutateFiles @('m') -SandboxRoot 'root0' -WorkerRoot 'root1'
+        @($runs | ForEach-Object { $_.Index }) -join ',' | Should-Be '0,1,2'
+        $script:started.Count | Should-Be 3
+        @($script:started | ForEach-Object { $_.Split(':')[1] } | Sort-Object) -join ',' | Should-Be 't0,t1,t2'
+        # Both workers took a file at the start, before either had finished one.
+        $script:started[0] | Should-Be '0:t0'
+        $script:started[1] | Should-Be '1:t1'
+        # Each was read once it had finished, and not before: the first only after the second.
+        $script:states -join ',' | Should-Be '1:Complete,0:Complete,2:Complete'
+    }
+
+    It 'keeps waiting, a second at a time, for a test file still running, and resumes its worker at each look' {
+        # Finishes 1.3s in: after the first one-second slice. A worker process that ends completes
+        # no handle, so the scheduler must look again at least that often.
+        Mock Start-PSMutationBaselineJob {
+            $late = [System.Threading.Tasks.Task]::Delay(1300)
+            [pscustomobject]@{
+                WorkerId = $WorkerId; Index = 0; Root = 'root0'; TestPath = $TestPath
+                Async = (AsyncOf -Handle ([System.IAsyncResult]$late).AsyncWaitHandle)
+            }
+        }
+        $script:paths = [string[]]@('t0')
+        $runs = Invoke-PSMutationBaselineSet -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1'
+        @($runs).Count | Should-Be 1
+        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 2 -ParameterFilter { $WorkerId -eq 0 }
+        $script:states -join ',' | Should-Be '0:Complete'
+    }
+
+    It 'gives each worker its own sandbox and the primary sandbox to worker 0' {
+        $script:paths = [string[]]@('t0', 't1')
+        Invoke-PSMutationBaselineSet -TestPath $script:paths -MutateFiles @('m') -SandboxRoot 'root0' -WorkerRoot 'root1' -Coverage | Out-Null
+        Should-Invoke Start-PSMutationBaselineJob -Exactly 1 -ParameterFilter {
+            $WorkerId -eq 0 -and $WorkerRoot -eq 'root0' -and $SandboxRoot -eq 'root0' -and $TestPath -eq 't0' -and $Coverage -and ($MutateFiles -join ',') -eq 'm'
+        }
+        Should-Invoke Start-PSMutationBaselineJob -Exactly 1 -ParameterFilter {
+            $WorkerId -eq 1 -and $WorkerRoot -eq 'root1' -and $SandboxRoot -eq 'root0' -and $TestPath -eq 't1'
+        }
+    }
+
+    It 'starts no more workers than there are test files, and ends every worker it started' {
+        $script:paths = [string[]]@('t0', 't1')
+        Invoke-PSMutationBaselineSet -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1', 'root2' | Out-Null
+        Should-Invoke Start-PSMutationBaselineJob -Exactly 0 -ParameterFilter { $WorkerId -eq 2 }
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 0 }
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 2
+    }
+
+    It 'resumes a worker stopped at a breakpoint while its test file runs' {
+        $script:paths = [string[]]@('t0', 't1')
+        Invoke-PSMutationBaselineSet -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1' | Out-Null
+        Should-Invoke Resume-PSMutationWorkerBreakpoint -ParameterFilter { $WorkerId -eq 0 }
+    }
+
+    It 'hands a worker whose process ended to Receive as Crashed' {
+        Mock Test-PSMutationWorkerExited { $WorkerId -eq 1 }
+        Mock Receive-PSMutationBaselineJob {
+            [void]$script:busy.Remove($Job.WorkerId)
+            if ($State -eq 'Crashed') { throw "crashed: $($Job.TestPath)" }
+            [pscustomobject]@{ Result = 'Passed'; Seconds = 1; Covered = @{}; Failed = @() }
+        }
+        # Never finishes on its own: only the ended process can let the scheduler go on.
+        Mock Start-PSMutationBaselineJob {
+            BaselineJob -WorkerId $WorkerId -Index ([array]::IndexOf($script:paths, $TestPath)) -Done ([System.Threading.ManualResetEvent]::new($WorkerId -eq 0))
+        }
+        $script:paths = [string[]]@('t0', 't1')
+        { Invoke-PSMutationBaselineSet -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1' } |
+            Should-Throw -ExceptionMessage 'crashed: t1'
+    }
+
+    It 'ends every worker when a run fails, the one still running too' {
+        $script:paths = [string[]]@('t0', 't1')
+        Mock Start-PSMutationBaselineJob {
+            $index = [array]::IndexOf($script:paths, $TestPath)
+            BaselineJob -WorkerId $WorkerId -Index $index -Done ([System.Threading.ManualResetEvent]::new($index -eq 1))
+        }
+        Mock Receive-PSMutationBaselineJob { throw 'the run of t1 failed' }
+        { Invoke-PSMutationBaselineSet -TestPath $script:paths -MutateFiles @() -SandboxRoot 'root0' -WorkerRoot 'root1' } |
+            Should-Throw -ExceptionMessage 'the run of t1 failed'
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 0 }
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 1 }
+    }
+}
+
+Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
+    BeforeEach { Mock Start-PSMutationWorkerCall { CallHere -WorkerId $WorkerId -Function $Function -Arguments $Arguments } }
+    # PowerShell clears its cache of compiled script files at about 1024 entries, and a breakpoint
+    # does not bind to a compile made after the clear. A Pester run of its own for each test file
+    # sets the breakpoints again. The real cache clear is in EndToEndProjects.Tests.ps1; here Pester is
+    # mocked, and the point is how the runs are split and joined.
+    BeforeAll {
+        function script:Run([string]$Result, [int[]]$Hit, [int[]]$Miss, [object[]]$Failed) {
+            $cmd = { param($l) [pscustomobject]@{ File = $script:fixture; Line = $l; StartLine = $l; StartColumn = 5; EndLine = $l } }
+            [pscustomobject]@{
+                Result       = $Result
+                CodeCoverage = [pscustomobject]@{
+                    CommandsExecuted = @(foreach ($l in $Hit) { & $cmd $l })
+                    CommandsMissed   = @(foreach ($l in $Miss) { & $cmd $l })
+                }
+                Failed       = $Failed
+            }
+        }
+        function script:Failure([string]$Name, [string]$Message) {
+            [pscustomobject]@{ ExpandedPath = $Name; ErrorRecord = @([pscustomobject]@{ Exception = [pscustomobject]@{ Message = $Message } }) }
+        }
+        $script:key = [System.IO.Path]::GetFullPath($script:fixture)
+    }
+
+    It 'runs each test file in a Pester run of its own, and each test file once' {
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
+        Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1', 'a.Tests.ps1' -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir | Out-Null
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 2
+        foreach ($name in 'a.Tests.ps1', 'b.Tests.ps1') {
+            Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter {
+                (@($Configuration.Run.Path.Value) | Split-Path -Leaf) -join ',' -eq $name
+            }
+        }
+    }
+
+    It 'covers a line that any of the runs covered' {
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' -Hit 3 -Miss 5, 7 } -ParameterFilter { $Configuration.Run.Path.Value -like '*a.Tests.ps1' }
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' -Hit 7 -Miss 3, 5 } -ParameterFilter { $Configuration.Run.Path.Value -like '*b.Tests.ps1' }
+        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1' -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir -Coverage
+        @($r.CoveredLines[$script:key] | Sort-Object) -join ',' | Should-Be '3,7'
+    }
+
+    It 'is green only when every run is green, and runs no file a second time' {
+        Mock Invoke-PSMutationIsolatedPester { Run 'Failed' -Failed (Failure 'A.one' 'bad a') } -ParameterFilter { $Configuration.Run.Path.Value -like '*a.Tests.ps1' }
+        Mock Invoke-PSMutationIsolatedPester { Run 'Failed' -Failed (Failure 'B.two' '') } -ParameterFilter { $Configuration.Run.Path.Value -like '*b.Tests.ps1' }
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' } -ParameterFilter { $Configuration.Run.Path.Value -like '*c.Tests.ps1' }
+        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1', 'c.Tests.ps1' -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir
+        $r.Passed | Should-BeFalse
+        $r.FailedTest -join ' | ' | Should-Be 'A.one -- bad a | B.two'
+        $r.Unexplained | Should-Be 1
+        $r.TestFiles | Should-Be 3
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 3
+    }
+
+    It 'splits a folder into its test files, and runs a file that is named beside it once' {
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $dir 'sub'), (Join-Path $dir 'none') | Out-Null
+        foreach ($n in 'one.Tests.ps1', 'helper.ps1', 'sub/two.Tests.ps1') { Set-Content -LiteralPath (Join-Path $dir $n) -Value '#' }
+        $one = Join-Path $dir 'one.Tests.ps1'
+        $none = Join-Path $dir 'none'
+        # The error stream too: a path that is not there is Pester's to report, and is not looked into here.
+        $got = @(Get-PSMutationBaselineTestFile -Path $dir, $one, $none, 'gone.Tests.ps1', 'gone.Tests.ps1' 2>&1)
+        $got -join '|' | Should-Be (@($one, (Join-Path (Join-Path $dir 'sub') 'two.Tests.ps1'), 'gone.Tests.ps1') -join '|')
+        # Nothing to run at all: the folder stays, and Pester says that it holds no test file.
+        @(Get-PSMutationBaselineTestFile -Path $none) -join '|' | Should-Be $none
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
+        Invoke-PSMutationBaseline -TestPath $dir -MutateFiles @($script:fixture) -SandboxRoot $script:coverageDir | Out-Null
+        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 2
+    }
+
+    It 'keeps a folder with a hidden test file whole' {
+        # Pester runs a hidden file as part of its folder and refuses to open it by its own path.
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        foreach ($n in 'one.Tests.ps1', '.two.Tests.ps1') { Set-Content -LiteralPath (Join-Path $dir $n) -Value '#' }
+        # On Windows a leading dot hides nothing.
+        if ($IsWindows) { (Get-Item -LiteralPath (Join-Path $dir '.two.Tests.ps1')).Attributes = 'Hidden' }
+        @(Get-PSMutationBaselineTestFile -Path $dir) -join '|' | Should-Be $dir
+    }
+
+    It 'hands Pester a path with [ ] in it as that path, not as a wildcard' {
+        # Real, because Pester is what reads the path: unescaped it finds no test file here.
+        $dir = Join-Path $TestDrive 'odd[x]'
+        [void][System.IO.Directory]::CreateDirectory($dir)
+        [System.IO.File]::WriteAllText((Join-Path $dir 'a[1].Tests.ps1'), "Describe 'd' { It 'i' { 1 | Should -Be 1 } }")
+        $r = Invoke-PSMutationBaseline -TestPath $dir -MutateFiles @() -SandboxRoot $script:coverageDir
+        $r.Passed | Should-BeTrue
+    }
+
+    It 'covers a source file with [ ] in its name, and not the one its wildcard would match' {
+        $dir = Join-Path $TestDrive 'oddsource'
+        [void][System.IO.Directory]::CreateDirectory($dir)
+        $odd = Join-Path $dir 'a[1].ps1'
+        $decoy = Join-Path $dir 'a1.ps1'
+        foreach ($f in $odd, $decoy) { [System.IO.File]::WriteAllText($f, "function Get-It {`n    'it'`n}") }
+        $test = Join-Path $dir 'a.Tests.ps1'
+        [System.IO.File]::WriteAllText($test, "Describe 'd' { It 'i' { . '$odd'; Get-It | Should -Be 'it' } }")
+        $r = Invoke-PSMutationBaseline -TestPath $test -MutateFiles @($odd, $decoy) -SandboxRoot $script:coverageDir -Coverage
+        $r.Passed | Should-BeTrue
+        @($r.CoveredLines[$odd]) -join ',' | Should-Be '2'
+        @($r.CoveredLines[$decoy] | Where-Object { $_ }).Count | Should-Be 0
+    }
+
+    It 'runs them one after another in one worker process, over the sandbox itself, when it has no worker sandbox' {
+        Mock Invoke-PSMutationIsolatedPester { Run 'Passed' }
+        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1' -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir
+        Should-Invoke Start-PSMutationWorkerCall -Exactly 2 -ParameterFilter {
+            $WorkerId -eq 0 -and $Function -eq 'Invoke-PSMutationBaselineFile' -and $Arguments.SandboxRoot -eq $script:coverageDir
+        }
+        $r.Processes | Should-Be 1
+    }
+
+    It 'runs them in worker processes, each test file once, when it has worker sandboxes' {
+        # A worker process clears only its own script cache, so each run keeps its breakpoints. The
+        # runs come back as plain data.
+        Mock Invoke-PSMutationBaselineSet {
+            , @(
+                [pscustomobject]@{ Result = 'Passed'; Seconds = 1.0; Covered = @{ $script:key = @(3) }; Failed = @() }
+                [pscustomobject]@{ Result = 'Passed'; Seconds = 2.0; Covered = @{ $script:key = @(7) }; Failed = @() }
+            )
+        }
+        # One copy is enough: worker 0 runs over the primary sandbox.
+        $r = Invoke-PSMutationBaseline -TestPath 'a.Tests.ps1', 'b.Tests.ps1', 'a.Tests.ps1' -MutateFiles @($script:fixture) `
+            -SandboxRoot $script:coverageDir -Coverage -WorkerRoot 'w1'
+        Should-Invoke Invoke-PSMutationBaselineSet -Exactly 1 -ParameterFilter {
+            ($TestPath -join ',') -eq 'a.Tests.ps1,b.Tests.ps1' -and ($WorkerRoot -join ',') -eq 'w1' -and
+            $SandboxRoot -eq $script:coverageDir -and ($MutateFiles -join ',') -eq $script:fixture -and $Coverage
+        }
+        @($r.CoveredLines[$script:key] | Sort-Object) -join ',' | Should-Be '3,7'
+        $r.Passed | Should-BeTrue
+        $r.Processes | Should-Be 2
+    }
+}
+
+Describe 'Wait-PSMutationGreenJob' {
+    BeforeAll {
+        # A job that finishes after this many milliseconds, or never.
+        function script:GreenStub([int]$WorkerId, [int]$Milliseconds = -1) {
+            [pscustomobject]@{ WorkerId = $WorkerId; Async = [System.IAsyncResult][System.Threading.Tasks.Task]::Delay($Milliseconds)
+                Clock = [System.Diagnostics.Stopwatch]::StartNew(); Run = $null }
+        }
+        Mock Receive-PSMutationJob { [pscustomobject]@{ Result = "Passed $($Job.WorkerId)" } }
+        Mock Stop-PSMutationJob { [pscustomobject]@{ Result = "$Outcome $($Job.WorkerId)" } }
+        # Fails a wait that never ends. Without it such a mutant runs to the time limit, twice.
+        Mock Resume-PSMutationWorkerBreakpoint { if (++$script:looks -gt 60) { throw 'The wait does not end.' } }
+        Mock Test-PSMutationWorkerExited { $false }
+    }
+    BeforeEach { $script:looks = 0 }
+
+    It 'keeps waiting, slice after slice, for a job that is still running inside its timeout' {
+        # The second finishes after the first one-second slice, before the timeout.
+        $jobs = (GreenStub 4 0), (GreenStub 5 1300)
+        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 10
+        $jobs.Run.Result | Should-BeCollection @('Passed 4', 'Passed 5')
+        Should-Invoke Receive-PSMutationJob -Exactly 1 -ParameterFilter { $Job.WorkerId -eq 4 }
+        # Resumed at every slice, so a worker stopped at a breakpoint does not wait out the timeout.
+        Should-Invoke Resume-PSMutationWorkerBreakpoint -Exactly 3 -ParameterFilter { $WorkerId -eq 5 }
+    }
+
+    It 'lets the time limits of all workers run at the same moment, and none sooner' {
+        $jobs = (GreenStub 4), (GreenStub 5), (GreenStub 6)
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 1
+        $jobs.Run.Result | Should-BeCollection @('TimedOut 4', 'TimedOut 5', 'TimedOut 6')
+        $sw.Elapsed.TotalSeconds | Should-BeGreaterThan 0.9
+        # One after another they take 3 seconds.
+        $sw.Elapsed.TotalSeconds | Should-BeLessThan 2.7
+    }
+
+    It 'notices a worker that died while one before it still runs' {
+        Mock Test-PSMutationWorkerExited { $WorkerId -eq 5 }
+        $script:order = @()
+        Mock Stop-PSMutationJob { $script:order += "$Outcome $($Job.WorkerId)"; [pscustomobject]@{ Result = $Outcome } }
+        Wait-PSMutationGreenJob -Job (GreenStub 4), (GreenStub 5) -TimeoutSeconds 2
+        $script:order | Should-BeCollection @('Crashed 5', 'TimedOut 4')
+    }
+}
+
+Describe 'the schedule of the unmutated check' {
+    # No process and no Pester: each job is a stub, so these say which worker runs which suite, in
+    # which order, and nothing about running one.
+    BeforeAll {
+        $script:schedRoot = Join-Path $TestDrive 'sched'
+        $script:schedMap = @{}
+        $script:schedCand = @(foreach ($n in 'a', 'b', 'c') {
+                $f = Join-Path $script:schedRoot "src/$n.ps1"
+                $script:schedMap[$f] = @(Join-Path $script:schedRoot "tests/$n.Tests.ps1")
+                [pscustomobject]@{ File = $f }
+            })
+        # Suite b has two test files: its time is found by both names together, not by each alone.
+        $script:schedMap[(Join-Path $script:schedRoot 'src/b.ps1')] += Join-Path $script:schedRoot 'tests/b2.Tests.ps1'
+        function Invoke-ScheduleForTest {
+            param([string[]]$WorkerSandbox, [object[]]$Candidates = $script:schedCand)
+            Assert-PSMutationWorkerGreen -TypeFile (TypeFileOf) -Candidates $Candidates -TestsByFile $script:schedMap -AllTests @() `
+                -TimeoutSeconds 30 -SandboxRoot $script:schedRoot -WorkerSandbox $WorkerSandbox
+        }
+    }
+    BeforeEach {
+        $script:log = [System.Collections.Generic.List[string]]::new()
+        Mock New-PSMutationGreenJob {
+            $name = (Split-Path $Suite[0] -Leaf)[0]
+            $script:log.Add("ready $name$WorkerId $(Split-Path $WorkerRoot -Leaf)")
+            $shell = [pscustomobject]@{ Name = "$name$WorkerId" }
+            $shell | Add-Member -MemberType ScriptMethod -Name BeginInvoke -Value { $script:log.Add("start $($this.Name)"); 'started' }
+            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $shell; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
+        }
+        # Suite b is the slowest, so the second pass starts with it.
+        Mock Wait-PSMutationGreenJob {
+            foreach ($j in $Job) {
+                $script:log.Add("read $($j.Shell.Name) $($j.Async) $($j.Clock.IsRunning)")
+                if ($j.Suite[0] -like '*b.Tests.ps1') { Start-Sleep -Milliseconds 60 }
+                $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
+            }
+        }
+    }
+
+    It 'makes every worker ready before it starts the first one' {
+        # A process takes about a second to come up. Started one by one, two copies of a short suite
+        # that need the same port run one after the other, and the check passes.
+        $null = Invoke-ScheduleForTest -WorkerSandbox @('w1') -Candidates @($script:schedCand[0])
+        (@($script:log | Select-Object -First 6) -join ',') |
+            Should-Be 'ready a0 sched,ready a1 w1,start a0,start a1,read a0 started True,read a1 started True'
+    }
+
+    It 'runs each suite in every worker, and then each suite once more, the slowest first' {
+        # The second pass is what meets the state that a LATER suite left behind. Divided over the
+        # workers, because by then each of them has run every suite.
+        $null = Invoke-ScheduleForTest -WorkerSandbox @('w1')
+        $started = @($script:log | Where-Object { $_ -like 'start *' } | ForEach-Object { $_ -replace 'start ' })
+        (@($started | Select-Object -First 7) -join ',') | Should-Be 'a0,a1,b0,b1,c0,c1,b0'
+        $started.Count | Should-Be 9
+        (@($started | Select-Object -Skip 6 | ForEach-Object { $_[0] } | Sort-Object) -join ',') | Should-Be 'a,b,c'
+        (@($started | Select-Object -Skip 6 | ForEach-Object { $_[1] }) -join ',') | Should-Be '0,1,0'
+    }
+
+    It 'takes the time of a suite from the first pass only' {
+        # In the second pass a suite runs in one worker, beside other suites: not the load that a
+        # deadline is meant for.
+        $script:reads = 0
+        Mock Wait-PSMutationGreenJob {
+            if (++$script:reads -eq 2) { Start-Sleep -Milliseconds 1500 }
+            $Job[0].Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
+        }
+        $seconds = Invoke-ScheduleForTest -WorkerSandbox @() -Candidates @($script:schedCand[0])
+        $script:reads | Should-Be 2
+        @($seconds.Values)[0] | Should-BeLessThan 1
+    }
+
+    It 'refuses a suite that fails only in the second pass, and says that something was left behind' {
+        $script:reads = 0
+        Mock Wait-PSMutationGreenJob {
+            $script:reads++
+            $red = $script:reads -gt 3 -and $Job[0].Suite[0] -like '*a.Tests.ps1'
+            $Job[0].Run = [pscustomobject]@{ Result = $red ? 'Failed' : 'Passed'; Ran = 1; KillerReason = @('A.empty') }
+        }
+        { Invoke-ScheduleForTest -WorkerSandbox @() } |
+            Should-Throw -ExceptionMessage 'The covering suite passed in a worker but fails when it runs again*tests/a.Tests.ps1 in worker 0. Failed: A.empty. Either a test file leaves*'
+    }
+
+    It 'reads every job of a round before it refuses, and starts no other round' {
+        Mock Wait-PSMutationGreenJob {
+            foreach ($j in $Job) {
+                $script:log.Add("read $($j.Shell.Name)")
+                $j.Run = [pscustomobject]@{ Result = 'Failed'; Ran = 1; KillerReason = @("red.$($j.WorkerId)") }
+            }
+        }
+        { Invoke-ScheduleForTest -WorkerSandbox @('w1') } | Should-Throw -ExceptionMessage '*tests/a.Tests.ps1 in worker 0. Failed: red.0.*'
+        ($script:log -join ',') | Should-Be 'ready a0 sched,ready a1 w1,start a0,start a1,read a0,read a1'
+    }
+}
+
+Describe 'the unmutated suite, in every worker, before any mutant' {
+    # Real worker runspaces with Pester really imported, running stub child scripts -- the same
+    # shape as "a worker's child runspace" above. The stub decides its verdict from the paths it
+    # was handed, which is what shows each worker got ITS OWN re-rooted copy of the suite.
+    BeforeAll {
+        $script:primary = Join-Path $TestDrive 'primary'
+        $script:second = Join-Path $TestDrive 'second'
+        New-Item -ItemType Directory -Path (Join-Path $script:primary 'tests'), (Join-Path $script:second 'tests') -Force | Out-Null
+        $script:greenCand = @(
+            [pscustomobject]@{ File = (Join-Path $script:primary 'src/a.ps1') },
+            [pscustomobject]@{ File = (Join-Path $script:primary 'src/b.ps1') }
+        )
+        $script:greenMap = @{
+            (Join-Path $script:primary 'src/a.ps1') = @(Join-Path $script:primary 'tests/a.Tests.ps1')
+            (Join-Path $script:primary 'src/b.ps1') = @(Join-Path $script:primary 'tests/b.Tests.ps1')
+        }
+        function Invoke-GreenForTest {
+            param([int]$TimeoutSeconds = 30, [switch]$OneWorker)
+            $extra = $OneWorker ? @() : @($script:second)
+            Assert-PSMutationWorkerGreen -TypeFile (TypeFileOf) -Candidates $script:greenCand -TestsByFile $script:greenMap -AllTests @() `
+                -TimeoutSeconds $TimeoutSeconds -SandboxRoot $script:primary -WorkerSandbox $extra
+        }
+    }
+    # Closed once, after the block, not after every test: with two workers each is a process (#256),
+    # and starting two per test cost every mutant of Preparation.ps1 about twenty seconds.
+    AfterAll { Close-PSMutationWarmRunspacePool }
+
+    It 'passes when every suite is green in every worker' {
+        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Passed"; Ran = 1; Killers = @() }' }
+        $seconds = Invoke-GreenForTest
+        # And it says how long each mutate file's suite took, which sizes its deadline (#253).
+        (@($seconds.Keys | Sort-Object | ForEach-Object { Split-Path $_ -Leaf }) -join ',') | Should-Be 'a.ps1,b.ps1'
+        foreach ($k in $seconds.Keys) { $seconds[$k] | Should-BeGreaterThan 0 }
+    }
+
+    It 'refuses a suite red in the PRIMARY worker, naming it and the failed tests' {
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*primary*b.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.needs the session"; Message = "`nExpected 1, but got 2.`nat <ScriptBlock>" }) }'
+        }
+        # Relative to the source root, as the report names files -- not the temp sandbox path.
+        # With the first line of its error, which the worker hands back whole (#329).
+        { Invoke-GreenForTest } | Should-Throw -ExceptionMessage '*runs: tests/b.Tests.ps1 in worker 0. Failed: B.needs the session -- Expected 1, but got 2. Both*'
+    }
+
+    It 'adds the error of the block only when no failed test carries one' {
+        # A failed BeforeAll leaves its tests without an error. A test with its own error is the
+        # cause, and the error of the block beside it is not.
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.x"; Message = "" }); Errors = @([pscustomobject]@{ Where = "B"; Message = "setup failed" }) }'
+        }
+        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: B.x. None of them carried an error, but Pester reported: B: setup failed. Both*'
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "B.x"; Message = "locked" }); Errors = @([pscustomobject]@{ Where = "B"; Message = "teardown failed" }) }'
+        }
+        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: B.x -- locked. Both*'
+    }
+
+    It 'refuses a suite red only in ANOTHER worker''s sandbox, after a worker where it passed' {
+        # Every worker, not one: a suite red in one copy kills that worker's mutants only. And the
+        # fault comes from the SECOND job, after a passing first -- so the first fault is found
+        # past the empty answer a green worker gives.
+        Mock Get-PSMutationWarmPesterScript {
+            'param($tests, $recordAllKillers) [pscustomobject]@{ Result = ($tests -like "*second*a.Tests.ps1") ? "Failed" : "Passed"; Ran = 1; KillerError = @([pscustomobject]@{ Name = "A.copy"; Message = "" }) }'
+        }
+        # Named as the PRIMARY copy is: which sandbox a worker ran is scheduling, and the worker
+        # number says it.
+        { Invoke-GreenForTest } | Should-Throw -ExceptionMessage '*runs: tests/a.Tests.ps1 in worker 1. Failed: A.copy.*'
+    }
+
+    It 'refuses a suite that ends its worker PROCESS, without waiting out the timeout (#256)' {
+        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [System.Environment]::Exit(3)' }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        { Invoke-GreenForTest -TimeoutSeconds 60 } | Should-Throw -ExceptionMessage '*ended the worker process running it: tests/a.Tests.ps1 in worker 0.*'
+        $sw.Elapsed.TotalSeconds | Should-BeLessThan 20
+    }
+
+    It 'asks for EVERY failing test, not the first' {
+        # Paid once per run, and read by a person who has to act on it.
+        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) [pscustomobject]@{ Result = "Failed"; KillerError = @([pscustomobject]@{ Name = "all=$recordAllKillers"; Message = "" }) }' }
+        { Invoke-GreenForTest -OneWorker } | Should-Throw -ExceptionMessage '*Failed: all=True.*'
+    }
+
+    It 'refuses a suite that overruns the per-mutant timeout, and ends its worker' {
+        Mock Get-PSMutationWarmPesterScript { 'param($tests, $recordAllKillers) Start-Sleep -Seconds 30' }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        { Invoke-GreenForTest -TimeoutSeconds 1 -OneWorker } | Should-Throw -ExceptionMessage '*did not finish within the per-mutant timeout of 1 s*'
+        $sw.Elapsed.TotalSeconds | Should-BeLessThan 20
+        $script:PSMutationWarmShell.ContainsKey(0) | Should-BeFalse
+    }
+
+    It 'times the tests of a file with a class in a process of their own, and only those' {
+        # In a process that ran them before, everything is compiled already. The limit is then too short
+        # for the mutants, and one that runs out of time counts as killed.
+        $script:rounds = [System.Collections.Generic.List[string]]::new()
+        Mock New-PSMutationGreenJob {
+            $script:rounds.Add("$((Split-Path $Suite[0] -Leaf)[0]) $([bool]$OwnProcess)")
+            [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = [powershell]::Create().AddScript('1'); Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
+        }
+        Mock Wait-PSMutationGreenJob { foreach ($j in $Job) { $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() } } }
+        # Two test files cover the class, so the whole list has to match and not one name.
+        $map = @{} + $script:greenMap
+        $ofClass = $script:greenCand.File | Where-Object { $_ -like '*b.ps1' } | Select-Object -First 1
+        $map[$ofClass] = @($map[$ofClass]) + @($map[$ofClass] -replace 'b\.Tests', 'c.Tests')
+        $null = Assert-PSMutationWorkerGreen -TypeFile (TypeFileOf $ofClass) -Candidates $script:greenCand -TestsByFile $map -AllTests @() -TimeoutSeconds 30 -SandboxRoot $script:primary
+        @($script:rounds | Select-Object -First 2) | Should-BeCollection @('a False', 'b True')
+        # The second pass looks at what one suite leaves behind for another, so they share a process.
+        @($script:rounds | Select-Object -Skip 2 | Sort-Object) | Should-BeCollection @('a False', 'b False')
+    }
+
+    It 'runs nothing for no candidates' {
+        Mock Get-PSMutationSuiteShell { throw 'must not run' }
+        (Assert-PSMutationWorkerGreen -TypeFile (TypeFileOf) -Candidates @() -TestsByFile @{} -AllTests @('t.ps1') `
+                -TimeoutSeconds 5 -SandboxRoot $script:primary).Count | Should-Be 0
     }
 }

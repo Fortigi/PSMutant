@@ -97,7 +97,7 @@ through the runner's jobs, so it knows the runner, and the runner never calls ba
 
 One link is not a call and no other test would notice it: a baseline worker process has no module and
 loads the files in `$script:PSMutationBaselineSource`. A function that moves out of them breaks every
-baseline with more than one worker and no serial one, so `tests/Layering.Tests.ps1` compares that list
+baseline while the ordinary tests of those functions pass, so `tests/Layering.Tests.ps1` compares that list
 with the functions a baseline run reaches.
 
 - **Decisions live in pure units; the entry point is wiring.** A new *decision* belongs in

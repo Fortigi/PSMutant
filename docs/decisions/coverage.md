@@ -49,7 +49,7 @@ self-mutating on their own terms. Keep new decisions there rather than in the bo
 
 `PSMutation.Sandbox.ps1` was for a long time the one file that could not be self-mutated, and this
 table said so. Its covering suite calls `Clear-PSMutationStaleSandbox` for real, a self-mutation
-baseline runs in-process and shares `$PID` with the sandbox it runs from, and the sweep used to
+baseline ran in-process and shared `$PID` with the sandbox it runs from, and the sweep used to
 treat a directory holding its own process id as reclaimable -- so naming that suite deleted the live
 run's sandbox mid-baseline. The carve-out is gone, a live sandbox survives its own sweep, and
 `tests/Sandbox.Tests.ps1` and `tests/SandboxSweep.Tests.ps1` are its covering suites like any other.
@@ -70,7 +70,7 @@ run's sandbox mid-baseline. The carve-out is gone, a live sandbox survives its o
   parse nest or are disjoint: after popping what ended above a line, the top is its innermost
   command.
 
-  The rule is proven against a REAL Pester coverage run in `EndToEnd.Tests.ps1`, not only against
+  The rule is proven against a REAL Pester coverage run in `EndToEndProjects.Tests.ps1`, not only against
   hand-built records in the covering suite -- the records are what make the covering suite cheap,
   and also what make it a claim about data Pester never produced. Confirmed it discriminates:
   restore the old collector and two of its four tests fail.

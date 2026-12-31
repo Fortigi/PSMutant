@@ -7,6 +7,8 @@
 # assembly collision while the run reports a silent, entirely fake 100% (#16).
 
 BeforeAll {
+    # What a run of the child in this process has to leave as it was.
+    $script:sessionCulture = @{ culture = [cultureinfo]::CurrentCulture.Name; uiCulture = [cultureinfo]::CurrentUICulture.Name }
     . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'src' -AdditionalChildPath 'PSMutation.Pester.ps1')
     # Removes a worker's folder.
     . (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'src' -AdditionalChildPath 'PSMutation.Sandbox.ps1')
@@ -166,6 +168,22 @@ Describe 'Get-PSMutationPesterPath' {
         # whatever is newest on disk -- exactly the behaviour being prevented.
         Mock Get-Module { }
         { Get-PSMutationPesterPath } | Should-Throw -ExceptionMessage '*not loaded*'
+    }
+}
+
+Describe 'Get-PSMutationShellPath' {
+    It 'finds <Name> in a folder with [ ] in its name' -ForEach @(@{ Name = 'pwsh' }, @{ Name = 'pwsh.exe' }) {
+        $folder = Join-Path $TestDrive "PowerShell[7] $Name"
+        $null = [System.IO.Directory]::CreateDirectory($folder)
+        $file = Join-Path $folder $Name
+        [System.IO.File]::WriteAllText($file, '')
+        Get-PSMutationShellPath -Folder $folder | Should-Be $file
+    }
+
+    It 'says so when there is none, and does not take a folder of that name' {
+        $folder = Join-Path $TestDrive 'none'
+        $null = [System.IO.Directory]::CreateDirectory((Join-Path $folder 'pwsh'))
+        { Get-PSMutationShellPath -Folder $folder } | Should-Throw -ExceptionMessage "PSMutant runs your tests in a new PowerShell process, and found no pwsh to start in $folder."
     }
 }
 
@@ -357,8 +375,19 @@ Describe 'Get-PSMutationRunspaceError' {
 # still COVER the function while being unable to kill any of its mutants, because
 # psmutant.self.config.json maps each source file to one covering suite.
 
-Describe 'the warm mutant runspace pool' {
-    AfterEach { Close-PSMutationWarmRunspacePool }
+Describe 'the pool of warm workers' {
+    # Without a process: which shell a worker gets, and for how long, does not depend on where it lives.
+    BeforeEach {
+        Mock New-PSMutationWarmShell {
+            $shell = [powershell]::Create()
+            $shell.Runspace = [runspacefactory]::CreateRunspace()
+            $shell
+        }
+    }
+    AfterEach {
+        Close-PSMutationWarmRunspacePool
+        $script:PSMutationRetiredRunspace.Clear()
+    }
 
     It 'hands back the same shell until its lifetime is spent' {
         # The whole point of the change: creating a runspace and importing Pester into it cost
@@ -392,7 +421,7 @@ Describe 'the warm mutant runspace pool' {
     }
 
     It 'retires ONE worker without touching the others' {
-        # What a timeout does: Stop() leaves that worker's runspace unusable and it is discarded.
+        # What a timeout does: that worker's process is ended.
         # Discarding the pool instead would make every other worker pay a cold start for one
         # mutant's overrun.
         Close-PSMutationWarmRunspacePool
@@ -404,8 +433,7 @@ Describe 'the warm mutant runspace pool' {
     }
 
     It 'closes every worker when the run ends' {
-        # The run's exit path. A long-lived host would otherwise keep a Pester-loaded runspace
-        # per worker per completed run, which is now a multiple rather than one.
+        # The run's exit path. A long-lived host would otherwise keep a process per worker per completed run.
         Close-PSMutationWarmRunspacePool
         $null = Get-PSMutationWarmShell -WorkerId 0
         $null = Get-PSMutationWarmShell -WorkerId 1
@@ -422,8 +450,13 @@ Describe 'the warm mutant runspace pool' {
         # comparison is -lt or -le, and whether the counter starts at 1 or 2 -- the mutation gate
         # said so, with three survivors on these four lines.
         Close-PSMutationWarmRunspacePool
-        $n = $script:PSMutationWarmRunspaceLifetime
-        $shells = @(1..($n + 1) | ForEach-Object { Get-PSMutationWarmShell -WorkerId 0 })
+        $n = 3
+        $keep = $script:PSMutationWarmProcessLifetime
+        try {
+            $script:PSMutationWarmProcessLifetime = $n
+            $shells = @(1..($n + 1) | ForEach-Object { Get-PSMutationWarmShell -WorkerId 0 })
+        }
+        finally { $script:PSMutationWarmProcessLifetime = $keep }
         # Use 1 and use N are the same runspace: it serves the whole lifetime.
         [object]::ReferenceEquals($shells[0], $shells[$n - 1]) | Should-BeTrue
         # Use N+1 is a different one: the lifetime is a ceiling, not a suggestion.
@@ -434,25 +467,24 @@ Describe 'the warm mutant runspace pool' {
         # With the type names the last run found, PowerShell judges a mutant of a class by another class.
         $script:made = [System.Collections.Generic.List[string]]::new()
         Mock New-PSMutationWarmShell {
-            $script:made.Add("$([bool]$Process)")
-            if ($Process) { $script:PSMutationWarmProcess[$WorkerId] = 'worker' }
+            $script:made.Add("$WorkerId")
+            $script:PSMutationWarmProcess[$WorkerId] = 'worker'
             [pscustomobject]@{ Runspace = 'none' }
         }
         Mock Close-PSMutationWarmRunspace { $script:PSMutationWarmProcess.Remove($WorkerId) }
         Mock Test-PSMutationWorkerExited { $false }
         $id = 41
         try {
-            $shared = Get-PSMutationWarmShell -WorkerId $id -Process
+            $shared = Get-PSMutationWarmShell -WorkerId $id
             $own = Get-PSMutationWarmShell -WorkerId $id -OwnProcess -Keep
             # The one value that no lifetime can be above.
             $script:PSMutationWarmUses[$id] | Should-Be 0
             [object]::ReferenceEquals($shared, $own) | Should-BeFalse
             [object]::ReferenceEquals($own, (Get-PSMutationWarmShell -WorkerId $id -OwnProcess)) | Should-BeFalse
             # Not even for a run that asks to stay where it was.
-            $after = Get-PSMutationWarmShell -WorkerId $id -Process -Keep
-            [object]::ReferenceEquals($after, (Get-PSMutationWarmShell -WorkerId $id -Process)) | Should-BeTrue
-            # In a process though nobody asked for one: a new runspace here shares what this one found.
-            $script:made | Should-BeCollection @('True', 'True', 'True', 'True')
+            $after = Get-PSMutationWarmShell -WorkerId $id -Keep
+            [object]::ReferenceEquals($after, (Get-PSMutationWarmShell -WorkerId $id)) | Should-BeTrue
+            $script:made | Should-BeCollection @('41', '41', '41', '41')
         }
         finally {
             foreach ($table in $script:PSMutationWarmShell, $script:PSMutationWarmRunspace, $script:PSMutationWarmUses, $script:PSMutationWarmProcess) { $table.Remove($id) }
@@ -463,33 +495,18 @@ Describe 'the warm mutant runspace pool' {
         # What they left behind would go with it, and the check would pass without having seen it.
         Close-PSMutationWarmRunspacePool
         $first = Get-PSMutationWarmShell -WorkerId 0
-        $script:PSMutationWarmUses[0] = $script:PSMutationWarmRunspaceLifetime
+        $script:PSMutationWarmUses[0] = $script:PSMutationWarmProcessLifetime
         [object]::ReferenceEquals($first, (Get-PSMutationWarmShell -WorkerId 0 -Keep)) | Should-BeTrue
         [object]::ReferenceEquals($first, (Get-PSMutationWarmShell -WorkerId 0)) | Should-BeFalse
     }
 
-    It 'serves fifty mutants before rebuilding' {
-        # The number is pinned rather than left to whatever the constant says, because it is a
-        # DECISION and the test above is written in terms of the constant -- so changing 50 to
-        # anything else would slide past it. At fifty the saving is already about 93% of the
-        # per-mutant floor, so a larger number buys almost nothing while widening the window in
-        # which state left by a covering suite could travel between mutants.
-        $script:PSMutationWarmRunspaceLifetime | Should-Be 50
-    }
-
-    It 'DISPOSES the runspace it retires rather than dropping the reference' {
-        # Without this the old runspace is merely unreferenced, and a long run retires one every
-        # fifty mutants -- each holding a loaded Pester. Reference-dropping and disposal look
-        # identical from the outside, which is why the disposed shell is used directly here.
-        Close-PSMutationWarmRunspacePool
+    It 'parks the runspace it retires rather than dropping the reference' {
+        # Without this the old runspace is merely unreferenced, and keeps its threads and handles here.
         $shell = Get-PSMutationWarmShell -WorkerId 0
         $runspace = $script:PSMutationWarmRunspace[0]
         Close-PSMutationWarmRunspace -WorkerId 0
-        # The runspace is asserted by STATE and the shell by use, because those are the two
-        # separate resources and a test that only tried to use the shell cannot say which of them
-        # was released -- an object on a closed runspace throws exactly as a disposed one does.
-        $runspace.RunspaceStateInfo.State | Should-Be 'Closed'
-        { $shell.AddScript('1').Invoke() } | Should-Throw
+        [object]::ReferenceEquals($script:PSMutationRetiredRunspace[-1].Shell, $shell) | Should-BeTrue
+        [object]::ReferenceEquals($script:PSMutationRetiredRunspace[-1].Runspace, $runspace) | Should-BeTrue
     }
 
     It 'forgets a worker entirely when it closes, rather than leaving a null behind' {
@@ -512,22 +529,6 @@ Describe 'the warm mutant runspace pool' {
         $true | Should-BeTrue
     }
 
-    It 'gives a shell that already has Pester in it' {
-        Close-PSMutationWarmRunspacePool
-        $shell = Get-PSMutationWarmShell -WorkerId 0
-        $shell.Commands.Clear()
-        [void]$shell.AddScript('(Get-Module Pester | Select-Object -First 1).Name')
-        [string]($shell.Invoke() | Select-Object -Last 1) | Should-Be 'Pester'
-    }
-
-    It 'refuses to hand back a shell whose Pester import failed' {
-        # A shell without Pester would run every covering suite into a command-not-found and
-        # report no verdict -- which the verdict reader treats as a kill. Same shape as the
-        # version collision: a broken child scoring as a caught fault.
-        Close-PSMutationWarmRunspacePool
-        Mock Get-PSMutationPesterPath { Join-Path ([System.IO.Path]::GetTempPath()) 'no-such-pester.psd1' }
-        { Get-PSMutationWarmShell -WorkerId 0 } | Should-Throw -ExceptionMessage '*Could not import Pester into the mutant runspace*'
-    }
 }
 
 Describe 'the child script the warm runspace runs' {
@@ -604,7 +605,7 @@ Describe 'fixture' {
 
         # The ORIGINAL block, not a copy made from its text: a re-created scriptblock has no
         # file association, so nothing it runs is attributed to the lines under test.
-        $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $All -sandboxRoot $TestDrive
+        $out = & (Get-PSMutationWarmPesterScript) @sessionCulture -tests @($fixture) -recordAllKillers $All -sandboxRoot $TestDrive
 
         $out.Result | Should-Be 'Failed' -Because "a failing suite is what kills a mutant, on $Because"
         # The COUNT is the assertion, not merely that some killer came back. The fixture has two
@@ -623,6 +624,18 @@ Describe 'fixture' {
         $out.Ran | Should-Be ($All ? 3 : 2)
     }
 
+    It 'runs the tests under the culture it is given' {
+        # A worker process has the culture of the system, and a test about dates or numbers is then red there
+        # and green in the user's own session.
+        $fixture = Join-Path $TestDrive "culture-$([System.Guid]::NewGuid().ToString('N')).Tests.ps1"
+        'Describe ''c'' { It ''is'' { "$([cultureinfo]::CurrentCulture.Name) $([cultureinfo]::CurrentUICulture.Name)" | Should-Be ''nl-NL fr-FR'' } }' |
+            Set-Content -LiteralPath $fixture -Encoding utf8
+        $was = [cultureinfo]::CurrentCulture, [cultureinfo]::CurrentUICulture
+        try { $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive -culture 'nl-NL' -uiCulture 'fr-FR' }
+        finally { [cultureinfo]::CurrentCulture, [cultureinfo]::CurrentUICulture = $was }
+        $out.Result | Should-Be 'Passed'
+    }
+
     It 'answers Passed with no killers when nothing notices' {
         # The survivor path, which is the one a wrong verdict flatters. Asserted separately
         # because the failing case above would pass just as well if Killers were always
@@ -632,7 +645,7 @@ Describe 'fixture' {
         "Describe 'g' { It 'passes' { [Environment]::SetEnvironmentVariable('$left', '1'); `$global:$left = 1; 1 | Should-Be 1 } }" |
             Set-Content -LiteralPath $fixture -Encoding utf8
 
-        $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
+        $out = & (Get-PSMutationWarmPesterScript) @sessionCulture -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
         $out.Result | Should-Be 'Passed'
         # What the fixture set is gone again.
         [System.Environment]::GetEnvironmentVariables().Contains($left) | Should-BeFalse
@@ -713,9 +726,9 @@ Describe 'fixture' {
             $base, $script:bases = $script:bases
             [pscustomobject]@{ Module = [pscustomobject]@{ ModuleBase = $base } }
         } -ParameterFilter { $Name -eq 'Invoke-Pester' }
-        (& (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive).PesterReplaced | Should-BeFalse
+        (& (Get-PSMutationWarmPesterScript) @sessionCulture -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive).PesterReplaced | Should-BeFalse
         $script:bases = 'one', 'two'
-        (& (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive).PesterReplaced | Should-BeTrue
+        (& (Get-PSMutationWarmPesterScript) @sessionCulture -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive).PesterReplaced | Should-BeTrue
     }
 
     It 'names each test file that failed, by its path in the sandbox, even one with no failed test' {
@@ -735,7 +748,7 @@ Describe 'fixture' {
             $path
         }
 
-        $out = & (Get-PSMutationWarmPesterScript) -tests $tests -recordAllKillers $true -sandboxRoot $root
+        $out = & (Get-PSMutationWarmPesterScript) @sessionCulture -tests $tests -recordAllKillers $true -sandboxRoot $root
 
         ($out.FailedFile | Sort-Object) -join '|' | Should-Be 'tests/fails.Tests.ps1|tests/loads.Tests.ps1|tests/teardown.Tests.ps1'
         @($out.Killers).Count | Should-Be 1
@@ -750,7 +763,7 @@ Describe 'fixture' {
         "AfterAll { throw 'file teardown' }; Describe 'd' { BeforeAll { throw 'block setup' }; It 'x' { 1 | Should-Be 1 }; AfterAll { throw 'block teardown' } }" |
             Set-Content -LiteralPath $fixture -Encoding utf8
 
-        $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
+        $out = & (Get-PSMutationWarmPesterScript) @sessionCulture -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
 
         (@($out.Errors | ForEach-Object { "$($_.Where): $($_.Message)" }) -join '|') |
             Should-Be "d: block teardown|d: block setup|${name}: file teardown"
@@ -764,7 +777,7 @@ Describe 'fixture' {
         "Describe 'd' { It 'one' { throw ""first``nsecond"" }; Context 'c' { AfterEach { throw 'after' }; It 'two' { throw 'only' } } }" |
             Set-Content -LiteralPath $fixture -Encoding utf8
 
-        $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $true -sandboxRoot $TestDrive
+        $out = & (Get-PSMutationWarmPesterScript) @sessionCulture -tests @($fixture) -recordAllKillers $true -sandboxRoot $TestDrive
 
         (@($out.KillerError | ForEach-Object { "$($_.Name)=$($_.Message)" }) -join '|') | Should-Be "d.one=first`nsecond|d.c.two=only"
     }
@@ -775,7 +788,7 @@ Describe 'fixture' {
         $fixture = Join-Path $TestDrive "gone-$([System.Guid]::NewGuid().ToString('N')).Tests.ps1"
         "exit 3; Describe 'g' { It 'passes' { 1 | Should-Be 1 } }" | Set-Content -LiteralPath $fixture -Encoding utf8
 
-        $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
+        $out = & (Get-PSMutationWarmPesterScript) @sessionCulture -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
         $out.Result | Should-Be 'Passed'
         $out.Ran | Should-Be 0
     }
@@ -786,7 +799,7 @@ Describe 'fixture' {
         $ast = [System.Management.Automation.Language.Parser]::ParseInput(
             (Get-PSMutationWarmPesterScript).ToString(), [ref]$null, [ref]$null)
         $params = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
-        $params | Should-BeCollection @('tests', 'recordAllKillers', 'sandboxRoot')
+        $params | Should-BeCollection @('tests', 'recordAllKillers', 'sandboxRoot', 'culture', 'uiCulture')
     }
 
     It 'keeps the early stop unless every killer is wanted' {
@@ -808,7 +821,7 @@ Describe 'fixture' {
         # A run that fails as a whole would otherwise reach the pull request as a Pester error
         # annotation, once per mutant, against a file that is not the consumer's.
         Mock Invoke-Pester { [pscustomobject]@{ Result = 'Passed'; PassedCount = 1; FailedCount = 0 } }
-        $out = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
+        $out = & (Get-PSMutationWarmPesterScript) @sessionCulture -tests @($fixture) -recordAllKillers $false -sandboxRoot $TestDrive
         $out.Result | Should-Be 'Passed'
         Should-Invoke Invoke-Pester -Exactly 1 -ParameterFilter { $Configuration.Output.CIFormat.Value -eq 'None' }
     }
@@ -817,7 +830,7 @@ Describe 'fixture' {
         # Unescaped, b[1] reads as b1: the file is skipped without a word beside another one, and the
         # mutants only it catches survive.
         Mock Invoke-Pester { [pscustomobject]@{ Result = 'Passed'; PassedCount = 1; FailedCount = 0 } }
-        $null = & (Get-PSMutationWarmPesterScript) -tests @('/t/a.Tests.ps1', '/t/b[1].Tests.ps1') -recordAllKillers $false -sandboxRoot $TestDrive
+        $null = & (Get-PSMutationWarmPesterScript) @sessionCulture -tests @('/t/a.Tests.ps1', '/t/b[1].Tests.ps1') -recordAllKillers $false -sandboxRoot $TestDrive
         Should-Invoke Invoke-Pester -Exactly 1 -ParameterFilter {
             ($Configuration.Run.Path.Value -join '|') -eq '/t/a.Tests.ps1|/t/b`[1`].Tests.ps1'
         }
@@ -842,7 +855,7 @@ Describe 'the child unloads the code under test before every run (#249)' {
             param([string]$SandboxRoot)
             $fixture = Join-Path $TestDrive "unload-$([System.Guid]::NewGuid().ToString('N')).Tests.ps1"
             "Describe 'u' { It 'passes' { 1 | Should-Be 1 } }" | Set-Content -LiteralPath $fixture -Encoding utf8
-            $null = & (Get-PSMutationWarmPesterScript) -tests @($fixture) -recordAllKillers $false -sandboxRoot $SandboxRoot
+            $null = & (Get-PSMutationWarmPesterScript) @sessionCulture -tests @($fixture) -recordAllKillers $false -sandboxRoot $SandboxRoot
         }
     }
     AfterEach { Get-Module PSMutProbe* | Remove-Module -Force }
@@ -884,79 +897,45 @@ Describe 'the child unloads the code under test before every run (#249)' {
     }
 }
 
-Describe 'retiring a timed-out runspace without waiting for it (#250)' {
-    # Stop() is synchronous and waits for a blocking .NET call to return -- 7.4s for an 8s
-    # Thread.Sleep, measured -- and the scheduler is single-threaded, so every worker stalled.
+Describe 'the runspaces of ended workers' {
     BeforeAll {
-        function Invoke-StuckWorker {
-            param([int]$WorkerId, [int]$Milliseconds)
-            $ps = Get-PSMutationWarmShell -WorkerId $WorkerId
-            $ps.Commands.Clear()
-            [void]$ps.AddScript("[System.Threading.Thread]::Sleep($Milliseconds)")
-            $null = $ps.BeginInvoke()
-            Start-Sleep -Milliseconds 200
+        function Add-Parked {
+            param([string]$State, $Log)
+            $parked = [pscustomobject]@{ Shell = [pscustomobject]@{ Log = $Log }
+                Runspace = [pscustomobject]@{ Log = $Log; RunspaceStateInfo = [pscustomobject]@{ State = $State } } }
+            $parked.Shell | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Log.Add('shell') }
+            $parked.Runspace | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Log.Add('runspace') }
+            $script:PSMutationRetiredRunspace.Add($parked)
+            return $parked
         }
     }
-    AfterEach {
+    AfterEach { $script:PSMutationRetiredRunspace.Clear() }
+
+    It 'are cleared whenever a shell is handed out, and at the end of the run' {
+        Mock New-PSMutationWarmShell { [pscustomobject]@{ Runspace = 'none' } }
+        $log = [System.Collections.Generic.List[string]]::new()
+        $null = Add-Parked -State 'Broken' -Log $log
+        try {
+            $null = Get-PSMutationWarmShell -WorkerId 10
+            $log -join ',' | Should-Be 'shell,runspace'
+        }
+        finally { foreach ($table in $script:PSMutationWarmShell, $script:PSMutationWarmRunspace, $script:PSMutationWarmUses) { $table.Remove(10) } }
+        $null = Add-Parked -State 'Broken' -Log $log
         Close-PSMutationWarmRunspacePool
-        # Anything still stuck is waited out here, in the test, so no runspace outlives it. The sleeps
-        # above are as short as still proves the point -- a waiting stop on the 2s one would blow the
-        # 1s assertion -- because this file covers Pester.ps1 and every mutant of it pays for them.
-        foreach ($r in @($script:PSMutationRetiredRunspace | Where-Object Stop)) { $null = $r.Stop.AsyncWaitHandle.WaitOne(15000) }
+        $log.Count | Should-Be 4
+    }
+
+    It 'are disposed too when they are closed' {
+        $log = [System.Collections.Generic.List[string]]::new()
+        $null = Add-Parked -State 'Closed' -Log $log
         Clear-PSMutationRetiredRunspace
+        $log -join ',' | Should-Be 'shell,runspace'
     }
 
-    It 'returns at once, takes the worker out of the pool, and parks the runspace' {
-        Invoke-StuckWorker -WorkerId 7 -Milliseconds 2000
-        $before = $script:PSMutationRetiredRunspace.Count
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        Stop-PSMutationWarmRunspace -WorkerId 7
-        $sw.Elapsed.TotalSeconds | Should-BeLessThan 1
-        $script:PSMutationWarmShell.ContainsKey(7) | Should-BeFalse
-        $script:PSMutationWarmRunspace.ContainsKey(7) | Should-BeFalse
-        $script:PSMutationWarmUses.ContainsKey(7) | Should-BeFalse
-        $script:PSMutationRetiredRunspace.Count | Should-Be ($before + 1)
-    }
-
-    It 'disposes a parked runspace only once its stop has finished' {
-        Invoke-StuckWorker -WorkerId 8 -Milliseconds 1000
-        Stop-PSMutationWarmRunspace -WorkerId 8
-        $parked = $script:PSMutationRetiredRunspace[$script:PSMutationRetiredRunspace.Count - 1]
-        Clear-PSMutationRetiredRunspace
-        $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeTrue -Because 'its stop is still waiting on the sleep'
-        $parked.Runspace.RunspaceStateInfo.State | Should-NotBe 'Closed'
-        $null = $parked.Stop.AsyncWaitHandle.WaitOne(15000)
-        Clear-PSMutationRetiredRunspace
-        $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeFalse
-        $parked.Runspace.RunspaceStateInfo.State | Should-Be 'Closed'
-    }
-
-    It 'is clearing work done whenever a shell is handed out' {
-        Invoke-StuckWorker -WorkerId 9 -Milliseconds 300
-        Stop-PSMutationWarmRunspace -WorkerId 9
-        $parked = $script:PSMutationRetiredRunspace[$script:PSMutationRetiredRunspace.Count - 1]
-        $null = $parked.Stop.AsyncWaitHandle.WaitOne(15000)
-        $null = Get-PSMutationWarmShell -WorkerId 10
-        $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeFalse
-    }
-
-    It 'is done at the end of the run too' {
-        Invoke-StuckWorker -WorkerId 11 -Milliseconds 300
-        Stop-PSMutationWarmRunspace -WorkerId 11
-        $parked = $script:PSMutationRetiredRunspace[$script:PSMutationRetiredRunspace.Count - 1]
-        $null = $parked.Stop.AsyncWaitHandle.WaitOne(15000)
-        Close-PSMutationWarmRunspacePool
-        $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeFalse
-    }
-
-    It 'leaves the runspace of a worker process alone until it knows that the process is gone' {
+    It 'are left alone until they know that the process is gone' {
         # Disposed before that, it waits for the process forever. Never disposed, it keeps its threads.
         $released = [System.Collections.Generic.List[string]]::new()
-        $parked = [pscustomobject]@{ Stop = $null; Shell = [pscustomobject]@{ Log = $released }
-            Runspace = [pscustomobject]@{ Log = $released; RunspaceStateInfo = [pscustomobject]@{ State = 'Opened' } } }
-        $parked.Shell | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Log.Add('shell') }
-        $parked.Runspace | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Log.Add('runspace') }
-        $script:PSMutationRetiredRunspace.Add($parked)
+        $parked = Add-Parked -State 'Opened' -Log $released
         Clear-PSMutationRetiredRunspace
         $released.Count | Should-Be 0
         $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeTrue
@@ -966,10 +945,60 @@ Describe 'retiring a timed-out runspace without waiting for it (#250)' {
         $script:PSMutationRetiredRunspace.Contains($parked) | Should-BeFalse
     }
 
-    It 'does nothing for a worker that has no runspace' {
+    It 'are not added to by a worker that has none' {
         $before = $script:PSMutationRetiredRunspace.Count
-        Stop-PSMutationWarmRunspace -WorkerId 99
+        Close-PSMutationWarmRunspace -WorkerId 99
         $script:PSMutationRetiredRunspace.Count | Should-Be $before
+    }
+}
+
+Describe 'Close-PSMutationIdleRunspace' {
+    BeforeAll {
+        # Says that it is closing for the first -Slow times it is asked, and then that it is closed.
+        function New-FakeRunspace {
+            [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Test helper.')]
+            param([string]$Availability, [int]$Slow)
+            $rs = [pscustomobject]@{ RunspaceAvailability = $Availability; Asked = 0; Looks = 0; Slow = $Slow }
+            $rs | Add-Member -MemberType ScriptMethod -Name CloseAsync -Value { $this.Asked++ }
+            $rs | Add-Member -MemberType ScriptProperty -Name RunspaceStateInfo -Value {
+                $this.Looks++
+                [pscustomobject]@{ State = $this.Looks -gt $this.Slow ? 'Closed' : 'Closing' }
+            }
+            return $rs
+        }
+    }
+
+    It 'asks an idle one to close, and waits until it is' {
+        $rs = New-FakeRunspace -Availability 'Available' -Slow 3
+        Close-PSMutationIdleRunspace -Runspace $rs
+        $rs.Asked | Should-Be 1
+        $rs.Looks | Should-Be 4
+    }
+
+    It 'asks nothing of one in which something runs, which would not answer' {
+        $rs = New-FakeRunspace -Availability 'Busy' -Slow 0
+        Close-PSMutationIdleRunspace -Runspace $rs
+        $rs.Asked | Should-Be 0
+        $rs.Looks | Should-Be 0
+    }
+
+    It 'gives up on one that does not answer' {
+        $rs = New-FakeRunspace -Availability 'Available' -Slow ([int]::MaxValue)
+        $keep = $script:PSMutationWorkerEndWaitMs
+        try {
+            $script:PSMutationWorkerEndWaitMs = 30
+            Close-PSMutationIdleRunspace -Runspace $rs
+        }
+        finally { $script:PSMutationWorkerEndWaitMs = $keep }
+        $rs.Asked | Should-Be 1
+    }
+}
+
+Describe 'Start-PSMutationWorkerProcess' {
+    It 'starts the pwsh of this PowerShell, and leaves no folder behind when there is none' {
+        Mock Get-PSMutationShellPath { throw "no pwsh in $Folder" }
+        { Start-PSMutationWorkerProcess -WorkerId 77 } | Should-Throw -ExceptionMessage "no pwsh in $PSHOME"
+        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-77-*").Count | Should-Be 0
     }
 }
 
@@ -1029,11 +1058,14 @@ Describe 'a worker in a process of its own (#256)' {
     # point: this file covers Pester.ps1, and every mutant of it pays for them.
     AfterEach { Close-PSMutationWarmRunspacePool }
 
-    It 'runs in another process, with Pester, from this process''s directory; is reused, renewed on its own interval, and ended when replaced' {
+    It 'runs in another process, with Pester, from the folder of the session; is reused, renewed on its own interval, and ended when replaced' {
         # One test rather than four, because each process costs every mutant of Pester.ps1.
         $com = [System.Environment]::GetEnvironmentVariable('COMPlus_MultiCoreJitMinNumCpus')
         $dotnet = [System.Environment]::GetEnvironmentVariable('DOTNET_MultiCoreJitMinNumCpus')
-        $shell = Get-PSMutationWarmShell -WorkerId 20 -Process
+        # A folder that the process is not in, as after a `cd`.
+        Push-Location $TestDrive
+        try { $shell = Get-PSMutationWarmShell -WorkerId 20 }
+        finally { Pop-Location }
         $first = $script:PSMutationWarmProcess[20].Process
         $shell.Commands.Clear()
         [void]$shell.AddScript('$PID; (Get-Module Pester | Select-Object -First 1).Name; $PWD.ProviderPath; $env:COMPlus_MultiCoreJitMinNumCpus; $env:DOTNET_MultiCoreJitMinNumCpus; ' +
@@ -1042,8 +1074,8 @@ Describe 'a worker in a process of its own (#256)' {
         $out[0] | Should-NotBe $PID
         $out[0] | Should-Be $first.Id
         $out[1] | Should-Be 'Pester'
-        # Where an in-process runspace starts; a process left alone starts in the user's home.
-        $out[2] | Should-Be ([System.Environment]::CurrentDirectory)
+        # A runspace left alone starts in the user's home.
+        $out[2] | Should-Be (Get-Item -LiteralPath $TestDrive).FullName
         # Without PowerShell's startup profile, which can abort every new process once it is damaged;
         # and the settings that say so stay out of the caller's environment.
         $out[3] | Should-Be 'FFFF'
@@ -1064,15 +1096,17 @@ Describe 'a worker in a process of its own (#256)' {
         $shell.Commands.Clear()
         [void]$shell.AddScript('$f = Join-Path ([IO.Path]::GetTempPath()) "psmut-bp-$([guid]::NewGuid().ToString(''N'')).ps1"; Set-Content $f ''1 | Out-Null''; $global:psmutHits = 0; $bp = Set-PSBreakpoint -Script $f -Line 1 -Action { $global:psmutHits++ }; . $f; Remove-PSBreakpoint $bp; Remove-Item $f; $global:psmutHits')
         @($shell.Invoke())[-1] | Should-Be 1
-        [object]::ReferenceEquals($shell, (Get-PSMutationWarmShell -WorkerId 20 -Process)) | Should-BeTrue
-        # Renewed on the PROCESS interval, which is not the runspace's: two uses are spent at two.
+        [object]::ReferenceEquals($shell, (Get-PSMutationWarmShell -WorkerId 20)) | Should-BeTrue
+        # Renewed on its interval: two uses are spent at two.
         $keep = $script:PSMutationWarmProcessLifetime
         try {
             $script:PSMutationWarmProcessLifetime = 2
-            [object]::ReferenceEquals($shell, (Get-PSMutationWarmShell -WorkerId 20 -Process)) | Should-BeFalse
+            [object]::ReferenceEquals($shell, (Get-PSMutationWarmShell -WorkerId 20)) | Should-BeFalse
             # Its shell is not disposed yet, because that waits for the process to answer: on 7.0 and 7.1
             # that answer can stay away, and the run then hangs. A disposed shell throws here.
             [object]::ReferenceEquals($shell, $shell.AddScript('1')) | Should-BeTrue
+            # Closed before its process was ended, and so for certain: left open, it can delay the end of PowerShell.
+            "$($shell.Runspace.RunspaceStateInfo.State)" | Should-Be 'Closed'
         }
         finally { $script:PSMutationWarmProcessLifetime = $keep }
         Should-BeTrue -Actual $first.WaitForExit(5000)
@@ -1084,26 +1118,18 @@ Describe 'a worker in a process of its own (#256)' {
             Clear-PSMutationRetiredRunspace
         }
         { $shell.AddScript('1') } | Should-Throw
-        # And a run that asks for this process is not handed the process worker.
-        $second = $script:PSMutationWarmProcess[20].Process
-        $local = Get-PSMutationWarmShell -WorkerId 20
-        $local.Commands.Clear()
-        [void]$local.AddScript('$PID')
-        $local.Invoke()[0] | Should-Be $PID
-        $script:PSMutationWarmProcess.ContainsKey(20) | Should-BeFalse
-        Should-BeTrue -Actual $second.WaitForExit(5000)
     }
 
     It 'ends a worker stuck in a blocking call at once, and parks its runspace' {
         # A stop request waits for a blocking .NET call to return; ending the process does not.
-        $shell = Get-PSMutationWarmShell -WorkerId 22 -Process
+        $shell = Get-PSMutationWarmShell -WorkerId 22
         $proc = $script:PSMutationWarmProcess[22].Process
         $shell.Commands.Clear()
         [void]$shell.AddScript('[System.Threading.Thread]::Sleep(60000)')
         $null = $shell.BeginInvoke()
         Start-Sleep -Milliseconds 300
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        Stop-PSMutationWarmRunspace -WorkerId 22
+        Close-PSMutationWarmRunspace -WorkerId 22
         $sw.Elapsed.TotalSeconds | Should-BeLessThan 1
         Should-BeTrue -Actual $proc.WaitForExit(5000)
         [object]::ReferenceEquals($script:PSMutationRetiredRunspace[-1].Shell, $shell) | Should-BeTrue
@@ -1113,7 +1139,7 @@ Describe 'a worker in a process of its own (#256)' {
     }
 
     It 'knows when its process died, and closes it without waiting on the dead runspace' {
-        $shell = Get-PSMutationWarmShell -WorkerId 23 -Process
+        $shell = Get-PSMutationWarmShell -WorkerId 23
         $proc = $script:PSMutationWarmProcess[23].Process
         $shell.Commands.Clear()
         [void]$shell.AddScript('[System.Environment]::Exit(3)')
@@ -1131,12 +1157,12 @@ Describe 'a worker in a process of its own (#256)' {
 
     It 'is not handed out again once its process has died' {
         # Reuse is asked before the runner has discarded the worker, so the pool itself refuses.
-        $shell = Get-PSMutationWarmShell -WorkerId 27 -Process
+        $shell = Get-PSMutationWarmShell -WorkerId 27
         $proc = $script:PSMutationWarmProcess[27].Process
         $proc.Kill()
         Should-BeTrue -Actual $proc.WaitForExit(5000)
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $next = Get-PSMutationWarmShell -WorkerId 27 -Process
+        $next = Get-PSMutationWarmShell -WorkerId 27
         [object]::ReferenceEquals($shell, $next) | Should-BeFalse
         $script:PSMutationWarmProcess[27].Process.Id | Should-NotBe $proc.Id
         $sw.Elapsed.TotalSeconds | Should-BeLessThan 10
@@ -1145,10 +1171,10 @@ Describe 'a worker in a process of its own (#256)' {
     It 'leaves no process behind when Pester will not import into it, and does not start another' {
         Mock Get-PSMutationPesterPath { Join-Path ([System.IO.Path]::GetTempPath()) 'no-such-pester.psd1' }
         Mock Remove-PSMutationShell { }
-        { Get-PSMutationWarmShell -WorkerId 24 -Process } | Should-Throw -ExceptionMessage '*Could not import Pester into the mutant runspace*'
+        { Get-PSMutationWarmShell -WorkerId 24 } | Should-Throw -ExceptionMessage '*Could not import Pester into the mutant runspace*'
         $script:PSMutationWarmProcess.ContainsKey(24) | Should-BeFalse
-        # Released as the shell of a process: disposing it here would wait for that process.
-        Should-Invoke Remove-PSMutationShell -Exactly 1 -ParameterFilter { $Process }
+        # Parked: disposing it here would wait for that process.
+        Should-Invoke Remove-PSMutationShell -Exactly 1
         # Its process lives, so the failure is the import's own, and a new process would fail the same way.
         Should-Invoke Get-PSMutationPesterPath -Exactly 1
     }
@@ -1191,9 +1217,9 @@ Describe 'a worker in a process of its own (#256)' {
             $script:failure = $Failure
             Mock New-PSMutationWorkerRunspace {
                 if ($script:failedStarts-- -gt 0) { return New-FailedStart -WorkerId $WorkerId -Failure $script:failure }
-                & $script:realRunspace -WorkerId $WorkerId -Process:$Process
+                & $script:realRunspace -WorkerId $WorkerId
             }
-            $shell = Get-PSMutationWarmShell -WorkerId 31 -Process -WarningVariable warned -WarningAction SilentlyContinue
+            $shell = Get-PSMutationWarmShell -WorkerId 31 -WarningVariable warned -WarningAction SilentlyContinue
             "$warned" | Should-BeLikeString 'Worker 31 did not start, so another process is started: * Its process had ended with exit code 0 and wrote: nothing'
             # Parked to be released once its process is known to be gone, or it keeps its threads.
             @($script:PSMutationRetiredRunspace.Runspace | Where-Object { [object]::ReferenceEquals($_, $script:failedRunspace) }).Count | Should-Be 1
@@ -1217,10 +1243,10 @@ Describe 'a worker in a process of its own (#256)' {
             $script:failedStarts = 1
             Mock New-PSMutationWorkerRunspace {
                 if ($script:failedStarts-- -gt 0) { return New-FailedStart -WorkerId $WorkerId -Failure $script:failure -Process $script:live }
-                & $script:realRunspace -WorkerId $WorkerId -Process:$Process
+                & $script:realRunspace -WorkerId $WorkerId
             }
             try {
-                $shell = Get-PSMutationWarmShell -WorkerId 33 -Process -WarningVariable warned -WarningAction SilentlyContinue
+                $shell = Get-PSMutationWarmShell -WorkerId 33 -WarningVariable warned -WarningAction SilentlyContinue
                 "$warned" | Should-BeLikeString "Worker 33 did not start, so another process is started: ${Message}Its process was still running."
                 Should-Invoke New-PSMutationWorkerRunspace -Exactly 2
                 $script:PSMutationWarmProcess[33].Process.Id | Should-NotBe $script:live.Id
@@ -1237,7 +1263,7 @@ Describe 'a worker in a process of its own (#256)' {
             # Ends the test when nothing else stops the attempts, instead of waiting for a time limit.
             $script:warnings = 0
             Mock Write-Warning { if (++$script:warnings -gt 5) { throw 'It never stops starting workers.' } }
-            { Get-PSMutationWarmShell -WorkerId 32 -Process -WarningAction SilentlyContinue } |
+            { Get-PSMutationWarmShell -WorkerId 32 -WarningAction SilentlyContinue } |
                 Should-Throw -ExceptionMessage "Worker 32 could not start 3 times in a row: The worker process opened its runspace without a debugger. Its process had ended with exit code 0 and wrote: nothing"
             Should-Invoke New-PSMutationWorkerRunspace -Exactly $script:PSMutationWorkerStartAttempts
             $script:PSMutationWarmProcess.ContainsKey(32) | Should-BeFalse
@@ -1280,13 +1306,13 @@ Describe 'a worker in a process of its own (#256)' {
     }
 
     It 'serves five hundred mutants before it is renewed' {
-        # A decision, pinned for the reason the runspace's fifty is: the test above is written in
-        # terms of the variable.
+        # A decision, pinned: the test of the lifetime sets the variable. A larger number buys almost nothing,
+        # and widens the window in which what one covering suite left behind can reach another mutant.
         $script:PSMutationWarmProcessLifetime | Should-Be 500
     }
 
-    It 'is resumed at a breakpoint that stops, as one in this process runs on' {
-        $shell = Get-PSMutationWarmShell -WorkerId 28 -Process
+    It 'is resumed at a breakpoint that stops' {
+        $shell = Get-PSMutationWarmShell -WorkerId 28
         $shell.Commands.Clear()
         [void]$shell.AddScript('$f = Join-Path ([IO.Path]::GetTempPath()) "psmut-bp-$([guid]::NewGuid().ToString(''N'')).ps1"; Set-Content $f ''1 | Out-Null''; $bp = Set-PSBreakpoint -Script $f -Line 1; . $f; Remove-PSBreakpoint $bp; Remove-Item $f; ''ran on''')
         $async = $shell.BeginInvoke()
@@ -1296,22 +1322,13 @@ Describe 'a worker in a process of its own (#256)' {
         Resume-PSMutationWorkerBreakpoint -WorkerId 28
         Should-BeTrue -Actual $async.AsyncWaitHandle.WaitOne(10000)
         @($shell.EndInvoke($async))[-1] | Should-Be 'ran on'
-        # And nothing for a worker that is not a process, or not there -- where a resume would
-        # throw, since a debugger that is not stopped refuses one.
-        $local = Get-PSMutationWarmShell -WorkerId 29
-        Resume-PSMutationWorkerBreakpoint -WorkerId 29
+        # And nothing for a worker that does not stand still, or is not there: a resume would throw.
+        Resume-PSMutationWorkerBreakpoint -WorkerId 28
         Resume-PSMutationWorkerBreakpoint -WorkerId 98
-        # And a worker in this process keeps its own breakpoints: RemoteScript, which a worker
-        # process needs, would switch them off here -- measured, the action below then never runs.
-        $local.Commands.Clear()
-        [void]$local.AddScript('$f = Join-Path ([IO.Path]::GetTempPath()) "psmut-bp-$([guid]::NewGuid().ToString(''N'')).ps1"; Set-Content $f ''1 | Out-Null''; $global:psmutHits = 0; $bp = Set-PSBreakpoint -Script $f -Line 1 -Action { $global:psmutHits++ }; . $f; Remove-PSBreakpoint $bp; Remove-Item $f; $global:psmutHits')
-        @($local.Invoke())[-1] | Should-Be 1
     }
 
-    It 'is never said to have exited when it runs in this process' {
-        $null = Get-PSMutationWarmShell -WorkerId 25
+    It 'is not said to have exited before it has a process' {
         Should-BeFalse -Actual (Test-PSMutationWorkerExited -WorkerId 25)
-        $script:PSMutationWarmProcess.ContainsKey(25) | Should-BeFalse
     }
 }
 
@@ -1323,7 +1340,7 @@ Describe 'the standard streams of a worker process (#309)' {
         # One child, nothing redirected, all three streams at once: each pwsh started costs every
         # mutant of Pester.ps1. On 0.9.0 its read of the input read the remoting channel and never
         # ended, and each of its writes broke the runspace.
-        $shell = Get-PSMutationWarmShell -WorkerId 30 -Process
+        $shell = Get-PSMutationWarmShell -WorkerId 30
         $shell.Commands.Clear()
         [void]$shell.AddScript({
                 $start = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME ($IsWindows ? 'pwsh.exe' : 'pwsh')))
@@ -1396,7 +1413,7 @@ Describe 'the standard streams of a worker process (#309)' {
 
     It 'names what a worker process leaves on disk after this process, so a later sweep can reclaim it' {
         # The name says whose it is, and Clear-PSMutationStaleSandbox reclaims it once this process is gone.
-        $null = Get-PSMutationWarmShell -WorkerId 31 -Process
+        $null = Get-PSMutationWarmShell -WorkerId 31
         $worker = $script:PSMutationWarmProcess[31]
         Test-Path -LiteralPath $worker.Directory | Should-BeTrue
         Get-PSMutationSandboxOwnerId -Name (Split-Path -Leaf $worker.Directory) | Should-Be $PID
@@ -1421,10 +1438,10 @@ Describe 'the standard streams of a worker process (#309)' {
     }
 
     It 'gives a renewed worker a pipe of its own, never the one it replaces' {
-        $null = Get-PSMutationWarmShell -WorkerId 32 -Process
+        $null = Get-PSMutationWarmShell -WorkerId 32
         $first = $script:PSMutationWarmProcess[32].PipeName
         Close-PSMutationWarmRunspace -WorkerId 32
-        $null = Get-PSMutationWarmShell -WorkerId 32 -Process
+        $null = Get-PSMutationWarmShell -WorkerId 32
         $script:PSMutationWarmProcess[32].PipeName | Should-NotBe $first
     }
 
@@ -1442,7 +1459,7 @@ Describe 'the standard streams of a worker process (#309)' {
 param($Source, $Pester)
 Import-Module $Pester
 . $Source
-$null = Get-PSMutationWarmShell -WorkerId 0 -Process
+$null = Get-PSMutationWarmShell -WorkerId 0
 $script:PSMutationWarmProcess[0].Process.Id
 Start-Sleep -Seconds 60
 '@

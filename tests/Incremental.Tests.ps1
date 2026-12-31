@@ -160,128 +160,6 @@ Describe 'Get-PSMutationUnseenSource' {
     }
 }
 
-Describe 'Get-PSMutationSuiteDependency' {
-    It 'names the source files the suite ran, and none it only loaded or never touched, and not its own tests' {
-        # unused.ps1 is dot-sourced, which only DEFINES its function: Pester counts no command for a
-        # definition, so a file nothing from runs is not a dependency. Nor is one nothing loads.
-        $root = NewTree @{
-            'src/a.ps1'         = 'function Get-A { Get-H }'
-            'src/helper.ps1'    = 'function Get-H { 1 }'
-            'src/unused.ps1'    = 'function Get-U { 2 }'
-            'src/never.ps1'     = 'function Get-N { 3 }'
-            'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/helper.ps1"; . "$PSScriptRoot/../src/a.ps1"; . "$PSScriptRoot/../src/unused.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
-        }
-        $suite = @((Join-Path $root 'tests/a.Tests.ps1'))
-        $source = Get-PSMutationIncrementalSource -SandboxRoot $root -AllTests $suite
-        Get-PSMutationSuiteDependency -Suite $suite -Source $source -SandboxRoot $root | Should-BeCollection @('src/a.ps1', 'src/helper.ps1')
-    }
-
-    It 'measures a test file with [ ] in its name, and not the one its wildcard would match' {
-        # Read as a wildcard, a[1] is a1: the wrong file is measured, or none.
-        $root = NewTree @{
-            'src/a.ps1'            = 'function Get-A { 1 }'
-            'src/b.ps1'            = 'function Get-B { 2 }'
-            'tests/a[1].Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
-            'tests/a1.Tests.ps1'   = 'BeforeAll { . "$PSScriptRoot/../src/b.ps1" }; Describe ''b'' { It ''runs'' { Get-B | Should-Be 2 } }'
-        }
-        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a[1].Tests.ps1')) -Source @('src/a.ps1', 'src/b.ps1') -SandboxRoot $root |
-            Should-BeCollection @('src/a.ps1')
-    }
-
-    It 'measures a source file with [ ] in its name too' {
-        # Read as a wildcard its breakpoints are never hit, and a change to it would reuse an old verdict.
-        $root = NewTree @{
-            'src/h[1].ps1'      = 'function Get-H { 1 }'
-            'src/n[1].ps1'      = 'function Get-N { 3 }'
-            'src/a.ps1'         = 'function Get-A { Get-H }'
-            'tests/a.Tests.ps1' = 'BeforeAll { foreach ($f in ''h[1]'', ''n[1]'', ''a'') { . "$PSScriptRoot/../src/$f.ps1" } }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
-        }
-        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1', 'src/h[1].ps1', 'src/n[1].ps1') -SandboxRoot $root |
-            Should-BeCollection @('src/a.ps1', 'src/h[1].ps1')
-    }
-
-    It 'measures the suite where it cannot see a variable of this module' {
-        # A mutant's run finds no $Source and calls the helper. Measured where one is set, the suite takes the
-        # other branch, the helper is not in the key, and a changed helper leaves an old verdict standing.
-        $root = NewTree @{
-            'src/a.ps1'         = 'function Get-A { if ($Source) { 1 } else { Get-H } }'
-            'src/helper.ps1'    = 'function Get-H { 1 }'
-            'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/helper.ps1"; . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
-        }
-        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1', 'src/helper.ps1') -SandboxRoot $root |
-            Should-BeCollection @('src/a.ps1', 'src/helper.ps1')
-    }
-
-    It 'asks Pester for no CI output of its own' {
-        # Under a CI, Pester's Auto prints a run that fails as a whole as an error annotation the
-        # pull request then shows; this measurement reports its own failure, naming the suite.
-        Mock Invoke-PSMutationIsolatedPester { throw 'stopped after the configuration was read' }
-        $root = [System.IO.Path]::GetTempPath()
-        { Get-PSMutationSuiteDependency -Suite @((Join-Path $root 't.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root } |
-            Should-Throw -ExceptionMessage 'could not measure what t.Tests.ps1 runs: stopped after the configuration was read'
-        Should-Invoke Invoke-PSMutationIsolatedPester -Exactly 1 -ParameterFilter { $Configuration.Output.CIFormat.Value -eq 'None' }
-    }
-
-    It 'runs nothing when there is no source to measure' {
-        Mock Invoke-PSMutationIsolatedPester { throw 'must not run' }
-        @(Get-PSMutationSuiteDependency -Suite @('t.Tests.ps1') -Source @() -SandboxRoot ([System.IO.Path]::GetTempPath())).Count | Should-Be 0
-    }
-
-    It 'throws, naming the suite, when the suite does not pass -- and leaves the caller''s exit code alone (#305)' {
-        # A suite that failed part-way may have run fewer files than it does, so its list is not a
-        # key anyone may trust. And Pester sets the GLOBAL exit code, which a CI step exits with.
-        $root = NewTree @{ 'src/a.ps1' = 'function Get-A { 1 }'; 'tests/f.Tests.ps1' = 'Describe ''f'' { It ''fails'' { 1 | Should-Be 2 } }' }
-        $suite = @((Join-Path $root 'tests/f.Tests.ps1'))
-        $global:LASTEXITCODE = 7
-        try {
-            { Get-PSMutationSuiteDependency -Suite $suite -Source @('src/a.ps1') -SandboxRoot $root } |
-                Should-Throw -ExceptionMessage 'could not measure what tests/f.Tests.ps1 runs: *'
-            # Every file of a two-file suite, comma-separated.
-            $two = @($suite[0], (Join-Path $root 'tests/g.Tests.ps1'))
-            Set-Content -LiteralPath $two[1] -Value 'Describe ''g'' { It ''ok'' { 1 | Should-Be 1 } }'
-            { Get-PSMutationSuiteDependency -Suite $two -Source @('src/a.ps1') -SandboxRoot $root } |
-                Should-Throw -ExceptionMessage 'could not measure what tests/f.Tests.ps1, tests/g.Tests.ps1 runs: *'
-            $global:LASTEXITCODE | Should-Be 7
-        }
-        finally { $global:LASTEXITCODE = 0 }
-    }
-
-    It 'throws, naming the path, for a suite Pester cannot find -- the shape #304 hit' {
-        # Under -ErrorAction Stop, so an error Pester wrote rather than captured would surface here
-        # as itself instead of as the measurement's own message.
-        $root = NewTree @{ 'src/a.ps1' = 'function Get-A { 1 }' }
-        $global:LASTEXITCODE = 3
-        try {
-            { Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/gone.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root -ErrorAction Stop } |
-                Should-Throw -ExceptionMessage 'could not measure what tests/gone.Tests.ps1 runs: *'
-            $global:LASTEXITCODE | Should-Be 3
-        }
-        finally { $global:LASTEXITCODE = 0 }
-    }
-
-    It 'measures a passing suite whose tests provoke errors on purpose' {
-        # The regression #306's first CI run found: a Should-Throw writes an error, and treating
-        # that as a failed measurement left every real suite unmeasured.
-        $root = NewTree @{
-            'src/a.ps1'         = 'function Get-A { param($x) if (-not $x) { throw ''no x'' }; $x }'
-            'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''throws'' { { Get-A } | Should-Throw -ExceptionMessage ''no x'' }; It ''ok'' { Get-A 1 | Should-Be 1 } }'
-        }
-        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root |
-            Should-Be 'src/a.ps1'
-    }
-
-    It 'leaves the caller''s exit code alone after a measurement that passed' {
-        $root = NewTree @{ 'src/a.ps1' = 'function Get-A { 1 }'; 'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''ok'' { Get-A | Should-Be 1 } }' }
-        $global:LASTEXITCODE = 5
-        try {
-            Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root |
-                Should-Be 'src/a.ps1'
-            $global:LASTEXITCODE | Should-Be 5
-        }
-        finally { $global:LASTEXITCODE = 0 }
-    }
-}
-
 Describe 'Read-PSMutationIncrementalPrior' {
     BeforeAll {
         function script:WriteReport {
@@ -515,7 +393,10 @@ Describe 'Get-PSMutationIncrementalState' {
         $r = Join-Path $t.Root 'r.json'
         Recorded $t $r
         [System.IO.File]::WriteAllText((Join-Path $t.Root 'src/helper.ps1'), 'h, changed')
+        Mock Close-PSMutationWarmRunspace { }
         $s = State $t $r
+        # The mutants do not get the process that measured.
+        Should-Invoke Close-PSMutationWarmRunspace -Exactly 1 -ParameterFilter { $WorkerId -eq 0 }
         @($s.Candidates | ForEach-Object { "$(Split-Path $_.File -Leaf)|$($_.Id)" }) | Should-BeCollection @('a.ps1|1', 'a.ps1|2', 'b.ps1|1')
         @($s.Reused | ForEach-Object { $_.File }) | Should-BeCollection @('src/c.ps1')
         $script:measured.Count | Should-Be 1
@@ -587,5 +468,122 @@ Describe 'Join-PSMutationIncrementalRow' {
         $out = Join-PSMutationIncrementalRow -Candidates $cands -Reused @((Row 'src/b.ps1' 1)) `
             -Results @((Row 'src/a.ps1' 2), (Row 'src/a.ps1' 1)) -SandboxRoot $root
         @($out | ForEach-Object { "$($_.File)|$($_.Id)" }) | Should-BeCollection @('src/a.ps1|1', 'src/b.ps1|1', 'src/a.ps1|2')
+    }
+}
+
+Describe 'Get-PSMutationSuiteDependency' {
+    AfterAll { Close-PSMutationWarmRunspacePool }
+
+    It 'names the source files the suite ran, and none it only loaded or never touched, and not its own tests' {
+        # unused.ps1 is dot-sourced, which only DEFINES its function: Pester counts no command for a
+        # definition, so a file nothing from runs is not a dependency. Nor is one nothing loads.
+        $root = NewTree @{
+            'src/a.ps1'         = 'function Get-A { Get-H }'
+            'src/helper.ps1'    = 'function Get-H { 1 }'
+            'src/unused.ps1'    = 'function Get-U { 2 }'
+            'src/never.ps1'     = 'function Get-N { 3 }'
+            'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/helper.ps1"; . "$PSScriptRoot/../src/a.ps1"; . "$PSScriptRoot/../src/unused.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
+        }
+        $suite = @((Join-Path $root 'tests/a.Tests.ps1'))
+        $source = Get-PSMutationIncrementalSource -SandboxRoot $root -AllTests $suite
+        Get-PSMutationSuiteDependency -Suite $suite -Source $source -SandboxRoot $root | Should-BeCollection @('src/a.ps1', 'src/helper.ps1')
+    }
+
+    It 'measures a test file with [ ] in its name, and not the one its wildcard would match' {
+        # Read as a wildcard, a[1] is a1: the wrong file is measured, or none.
+        $root = NewTree @{
+            'src/a.ps1'            = 'function Get-A { 1 }'
+            'src/b.ps1'            = 'function Get-B { 2 }'
+            'tests/a[1].Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
+            'tests/a1.Tests.ps1'   = 'BeforeAll { . "$PSScriptRoot/../src/b.ps1" }; Describe ''b'' { It ''runs'' { Get-B | Should-Be 2 } }'
+        }
+        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a[1].Tests.ps1')) -Source @('src/a.ps1', 'src/b.ps1') -SandboxRoot $root |
+            Should-BeCollection @('src/a.ps1')
+    }
+
+    It 'measures a source file with [ ] in its name too' {
+        # Read as a wildcard its breakpoints are never hit, and a change to it would reuse an old verdict.
+        $root = NewTree @{
+            'src/h[1].ps1'      = 'function Get-H { 1 }'
+            'src/n[1].ps1'      = 'function Get-N { 3 }'
+            'src/a.ps1'         = 'function Get-A { Get-H }'
+            'tests/a.Tests.ps1' = 'BeforeAll { foreach ($f in ''h[1]'', ''n[1]'', ''a'') { . "$PSScriptRoot/../src/$f.ps1" } }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
+        }
+        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1', 'src/h[1].ps1', 'src/n[1].ps1') -SandboxRoot $root |
+            Should-BeCollection @('src/a.ps1', 'src/h[1].ps1')
+    }
+
+    It 'measures the suite where it cannot see a variable of this module' {
+        # A mutant's run finds no $Source and calls the helper. Measured where one is set, the suite takes the
+        # other branch, the helper is not in the key, and a changed helper leaves an old verdict standing.
+        $root = NewTree @{
+            'src/a.ps1'         = 'function Get-A { if ($Source) { 1 } else { Get-H } }'
+            'src/helper.ps1'    = 'function Get-H { 1 }'
+            'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/helper.ps1"; . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
+        }
+        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1', 'src/helper.ps1') -SandboxRoot $root |
+            Should-BeCollection @('src/a.ps1', 'src/helper.ps1')
+    }
+
+    It 'runs nothing when there is no source to measure' {
+        Mock Get-PSMutationExecutedFile { throw 'must not run' }
+        @(Get-PSMutationSuiteDependency -Suite @('t.Tests.ps1') -Source @() -SandboxRoot ([System.IO.Path]::GetTempPath())).Count | Should-Be 0
+    }
+
+    It 'throws, naming the suite, when the suite does not pass -- and leaves the caller''s exit code alone (#305)' {
+        # A suite that failed part-way may have run fewer files than it does, so its list is not a
+        # key anyone may trust. And Pester sets the GLOBAL exit code, which a CI step exits with.
+        $root = NewTree @{ 'src/a.ps1' = 'function Get-A { 1 }'; 'tests/f.Tests.ps1' = 'Describe ''f'' { It ''fails'' { 1 | Should-Be 2 } }' }
+        $suite = @((Join-Path $root 'tests/f.Tests.ps1'))
+        $global:LASTEXITCODE = 7
+        try {
+            { Get-PSMutationSuiteDependency -Suite $suite -Source @('src/a.ps1') -SandboxRoot $root } |
+                Should-Throw -ExceptionMessage 'could not measure what tests/f.Tests.ps1 runs: *'
+            # Every file of a two-file suite, comma-separated.
+            $two = @($suite[0], (Join-Path $root 'tests/g.Tests.ps1'))
+            Set-Content -LiteralPath $two[1] -Value 'Describe ''g'' { It ''ok'' { 1 | Should-Be 1 } }'
+            { Get-PSMutationSuiteDependency -Suite $two -Source @('src/a.ps1') -SandboxRoot $root } |
+                Should-Throw -ExceptionMessage 'could not measure what tests/f.Tests.ps1, tests/g.Tests.ps1 runs: *'
+            $global:LASTEXITCODE | Should-Be 7
+        }
+        finally { $global:LASTEXITCODE = 0 }
+    }
+
+    It 'throws, naming the path, for a suite Pester cannot find -- the shape #304 hit' {
+        # Under -ErrorAction Stop, so an error Pester wrote rather than captured would surface here
+        # as itself instead of as the measurement's own message.
+        $root = NewTree @{ 'src/a.ps1' = 'function Get-A { 1 }' }
+        $global:LASTEXITCODE = 3
+        try {
+            { Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/gone.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root -ErrorAction Stop } |
+                Should-Throw -ExceptionMessage 'could not measure what tests/gone.Tests.ps1 runs: *'
+            # And the suite after it is measured, though a worker gives nothing for its next call after a fault.
+            Set-Content -LiteralPath (Join-Path $root 'ok.Tests.ps1') -Value 'BeforeAll { . "$PSScriptRoot/src/a.ps1" }; Describe ''a'' { It ''ok'' { Get-A | Should-Be 1 } }'
+            Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'ok.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root | Should-Be 'src/a.ps1'
+            $global:LASTEXITCODE | Should-Be 3
+        }
+        finally { $global:LASTEXITCODE = 0 }
+    }
+
+    It 'measures a passing suite whose tests provoke errors on purpose' {
+        # The regression #306's first CI run found: a Should-Throw writes an error, and treating
+        # that as a failed measurement left every real suite unmeasured.
+        $root = NewTree @{
+            'src/a.ps1'         = 'function Get-A { param($x) if (-not $x) { throw ''no x'' }; $x }'
+            'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''throws'' { { Get-A } | Should-Throw -ExceptionMessage ''no x'' }; It ''ok'' { Get-A 1 | Should-Be 1 } }'
+        }
+        Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root |
+            Should-Be 'src/a.ps1'
+    }
+
+    It 'leaves the caller''s exit code alone after a measurement that passed' {
+        $root = NewTree @{ 'src/a.ps1' = 'function Get-A { 1 }'; 'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/a.ps1" }; Describe ''a'' { It ''ok'' { Get-A | Should-Be 1 } }' }
+        $global:LASTEXITCODE = 5
+        try {
+            Get-PSMutationSuiteDependency -Suite @((Join-Path $root 'tests/a.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root |
+                Should-Be 'src/a.ps1'
+            $global:LASTEXITCODE | Should-Be 5
+        }
+        finally { $global:LASTEXITCODE = 0 }
     }
 }

@@ -762,11 +762,12 @@ function Invoke-PSMutationRecheckRun {
     $rows = [System.Collections.Generic.List[object]]::new()
     # Over the TARGETS, not the whole candidate set: only the suites the recheck will run need to
     # be proven green where the mutants run (#248).
-    $fileSeconds = Assert-PSMutationWorkerGreen -Candidates $targets -TestsByFile $Plan.TestsByFile -AllTests $Plan.AllTests `
+    $typeFile = Get-PSMutationTypeFile -Candidates $targets
+    $fileSeconds = Assert-PSMutationWorkerGreen -Candidates $targets -TypeFile $typeFile -TestsByFile $Plan.TestsByFile -AllTests $Plan.AllTests `
         -TimeoutSeconds $TimeoutSeconds -SandboxRoot $SandboxRoot -WorkerSandbox $WorkerSandbox
     $timeoutByFile = Get-PSMutationTimeoutByFile -Cfg $Cfg -FileSeconds $fileSeconds
     $ProvenanceArgs.PerMutantTimeoutSeconds = Get-PSMutationLargestTimeout -TimeoutByFile $timeoutByFile -Fallback $TimeoutSeconds
-    $results = Invoke-PSMutationLoop -Candidates $targets -Sink $rows -TestsByFile $Plan.TestsByFile -AllTests $Plan.AllTests `
+    $results = Invoke-PSMutationLoop -Candidates $targets -TypeFile $typeFile -Sink $rows -TestsByFile $Plan.TestsByFile -AllTests $Plan.AllTests `
         -TimeoutByFile $timeoutByFile -TimeoutSeconds $TimeoutSeconds -SandboxRoot $SandboxRoot -WorkerSandbox $WorkerSandbox -Spare $Spare -Quiet:$Quiet
     $recheckPath = Get-PSMutationRecheckReportPath -ReportPath $ReportPath
     # The prior report's own hashes and operator set travel with the new one, so the next

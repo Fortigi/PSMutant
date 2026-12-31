@@ -557,7 +557,7 @@ above it.
    shared machine, and a predictable name is one another local user can occupy first.
 
    Before the first mutant, each covering suite runs once, unmutated, where the mutants will
-   run: a fresh runspace per worker that has only Pester, not your session's modules, global
+   run: a new process per worker that has only Pester, not your session's modules, global
    functions or preferences. A suite green in your session but not there is refused, named with
    its failing tests and the first line of each one's error, because every mutant would otherwise
    be scored Killed by that failure. When
@@ -589,14 +589,13 @@ above it.
    the mutant, is then visible in the report.
 
 A **loop-condition guard** drops any candidate inside a `while`/`for`/`do` condition, so a
-flipped comparison can never spin an infinite loop — which is what makes in-process
-execution safe and fast.
+flipped comparison can never spin an infinite loop.
 
 **Mutated code that reaches `exit`** cannot end the run. Reached inside a test, or a `BeforeAll`,
 it fails that test and the mutant is killed; reached while tests are being discovered, it is a
 `RuntimeError` as above; at the top of a file a test dot-sources, it ends only that file.
-`[Environment]::Exit()` is different: it ends the whole PowerShell process, run and all, and nothing
-running inside the process can stop it. Leave code that calls it out of `mutate`.
+`[Environment]::Exit()` ends the worker process. The mutant counts as killed, with no test named, and the run
+goes on in a new one.
 
 ### Running mutants in parallel
 
@@ -612,8 +611,15 @@ away from rather than run in an edit loop. `workers` evaluates several at once:
 `WaitHandle.WaitAny`, and that throws above 64 handles. Clamped rather than refused, because the
 worker count does not change the answer.
 
-**With more than one worker, each worker is a `pwsh` process of its own** (since 0.8.0). Workers
-used to be runspaces in one process, sharing one GC heap, and they stopped scaling at about four.
+**Your tests never run in your own PowerShell session.** Each worker is a `pwsh` process of its own, also when
+there is only one (since 0.12.0), and so is the run that measures which lines your tests reach. A test that ends
+its process, or changes an environment variable, does not touch your session. The other way round, what you
+set up by hand in your session is not there for the tests: a type made with `Add-Type`, a login that a module
+keeps in memory, a global variable. Do that in the tests. Environment variables, the current folder and the
+culture are passed on. The culture goes by its name, so a change made to it in code, such as another decimal
+sign, is not.
+
+Workers used to be runspaces in one process, sharing one GC heap, and they stopped scaling at about four.
 Measured on one 24-core machine over seven of PSMutant's own covering suites, the same 112 runs
 spread over warm workers, interleaved:
 
@@ -624,9 +630,8 @@ spread over warm workers, interleaved:
 | 8 | 15.3s | 9.8s | 13.6s | 9.0s |
 | 16 | 16.6s | 7.1s | 12.8s | 6.4s |
 
-One worker is as fast either way, so a single worker still runs in this process and starts without
-paying for one. A process costs about 1.3 seconds to start with Pester, once per worker and again
-after every fifty mutants, when a worker is renewed, and more total CPU at high counts -- each has
+A process costs about 1.3 seconds to start with Pester, once per worker and again
+after every 500 mutants, when a worker is renewed, and more total CPU at high counts -- each has
 its own JIT and GC.
 
 **More workers is still not monotonically better, and the best number depends on your repo —
@@ -664,7 +669,7 @@ compares, because "deterministic regardless of scheduling" is a claim worth chec
 reasoning about.
 
 **It is opt-in, and the default is 1.** Your covering suite runs N times concurrently, and file
-isolation is complete. Two hazards that bit PSMutant's own suite are gone since 0.8.0, because each
+isolation is complete. Two hazards that bit PSMutant's own suite are gone, because each
 worker is a process: **an environment variable a test writes** is written in that worker's own
 environment. Since 0.11.2 **a file in the temp folder** is written in a temp folder of that worker's own. What
 no process isolates is anything outside it -- a fixed path outside the sandbox, a network port, a database, a registry key -- and a suite that writes one races itself.
@@ -676,8 +681,7 @@ disagree about your suite rather than about your code.
 
 **A mutant that ends its worker's process is scored Killed**, with no test named, and the worker is
 replaced: a mutant that calls `[Environment]::Exit`, say, or recurses until the stack overflows.
-The tests did not pass, and the run goes on. With one worker, which runs in PSMutant's own process,
-such a mutant ends the run, as it always has. An unmutated covering suite that ends its worker is
+The tests did not pass, and the run goes on. An unmutated covering suite that ends its worker is
 refused before the first mutant.
 
 **The run-wide per-mutant timeout is multiplied by `workers`.** It is sized on the baseline's
@@ -744,7 +748,7 @@ which run after a failure too, and not in the last lines of the test.
 **A worker process has a temp folder of its own** (since 0.11.2), so tests may use the same file name there with
 several workers. It starts empty and goes with the worker. A test that needs a file which is already in your
 temp folder must make it. This covers `TMPDIR`, `TMP`, `TEMP`, `[System.IO.Path]::GetTempPath()`, `Temp:` and
-Pester's `TestDrive`. With one worker the tests start in your own temp folder, until that worker is replaced.
+Pester's `TestDrive`.
 The path is about 30 characters longer than your own. On macOS and Linux the path of a named pipe or
 socket has at most 104 and 108 bytes. So on macOS, or where `TMPDIR` is long, a test that makes one with a long
 name, such as a whole GUID, can fail in a worker. The run then stops before the first mutant; use a shorter name.
@@ -826,7 +830,7 @@ schema cannot give.
 | `coveredLinesOnly` | Restrict mutants to lines the baseline executed (default `true`). |
 | `ignoreCalls` | Commands whose arguments are never mutated. Default: the logging commands `Write-Verbose`, `Write-Debug`, `Write-Information`, `Write-Host` and `Write-Progress`, whose text rarely says anything about your tests. `[]` mutates inside every call. Every mutant inside such a call is skipped, from any operator, and the number is printed beside the score and written to the report as `skippedAsIgnoredCall`, with the list as `ignoreCalls`. Matched by name, ignoring case and a module qualifier. `Write-Warning`, `Write-Error` and `throw` are not in the default, because tests often assert those messages. |
 | `sandboxSubtrees` | Directories copied into the sandbox (default `["src","tests"]`; set to your layout). What a link leads to is copied, so a link to the top of a drive, or to the project or a folder above it, is refused. |
-| `workers` | How many mutants to evaluate at once, each in its own sandbox copy and its own Pester runspace -- in a `pwsh` process of its own when there is more than one. Default `1`; `0` means this machine (`ProcessorCount - 1`). See [Running mutants in parallel](#running-mutants-in-parallel) — it is opt-in for a reason. |
+| `workers` | How many mutants to evaluate at once, each in its own sandbox copy and its own `pwsh` process. Default `1`; `0` means this machine (`ProcessorCount - 1`). See [Running mutants in parallel](#running-mutants-in-parallel) — it is opt-in for a reason. |
 | `timeoutFactor` / `timeoutFloorSeconds` | Per-mutant timeout = `max(floor, seconds × factor)`, where `seconds` is how long the mutant's own covering tests took unmutated, in every worker at once (defaults 4 / 15). A file whose tests were not measured gets `max(floor, baseline × factor × workers)`, from the baseline run alone. A non-terminating mutant is cut off, runs once more alone, and is then counted Killed, so the run never hangs. |
 | `runTimeoutSeconds` | Limit for the whole run, checked between mutants. Absent means a loose one that PSMutant works out and that grows with the work, so only a run that hangs should meet it. A value you give is fixed; `0` means no limit. |
 | `equivalents` | `file:function:description` → reason, for mutants that provably cannot change behaviour. Excluded from the denominator. The run fails if a declaration is killed, matches nothing, **or matches more than one mutant** — a declaration argues about one mutant, so matching several is ambiguous rather than a broader claim. `description` is `<original> -> <mutated>`, taken from the source. `file:line:description` is still accepted, and is the only form available for code outside any function; prefer the function form, because a line number moves whenever anything above it is edited. |
@@ -911,9 +915,7 @@ untested log strings make the last stretch noise. Raise `thresholds.break` to lo
 
 ### How your tests should load the code under test
 
-Every worker is one PowerShell process serving many mutants, in a runspace that is reused for many
-of them: this process when there is one worker, a `pwsh` process of its own for each when there are
-more. So each mutant's tests must read the source **from disk, as it is now**:
+Every worker is one PowerShell process serving many mutants. So each mutant's tests must read the source **from disk, as it is now**:
 
 | In a covering test | Works? |
 |---|---|

@@ -48,7 +48,7 @@ function Get-Count { $i = 0; while ($i -lt 3) { $i = $i + 1 }; return $i }
         param($Candidates, $Code, $Test, $TimeoutSeconds)
         $spare = New-PSMutationSpareSandbox
         try {
-            return Invoke-PSMutationLoop -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $Candidates `
+            return Invoke-PSMutationLoop -TypeFile ([System.Collections.Generic.HashSet[string]]::new()) -Sink ([System.Collections.Generic.List[object]]::new()) -Candidates $Candidates `
                 -TestsByFile @{ $Code = @($Test) } -AllTests @($Test) -TimeoutSeconds $TimeoutSeconds -SandboxRoot $script:proj -Spare $spare -Quiet
         }
         finally { foreach ($d in $spare.Made) { Remove-PSMutationSandbox -SandboxRoot $d } }
@@ -174,7 +174,7 @@ Describe 'what a failed test leaves behind does not kill the mutants after it' {
             $script:leftSink = [System.Collections.Generic.List[object]]::new()
             $spare = New-PSMutationSpareSandbox
             try {
-                $null = Invoke-PSMutationLoop -Sink $script:leftSink -Candidates $cands -TestsByFile @{ $files[0] = @($tests[0]); $files[1] = @($tests[1]) } `
+                $null = Invoke-PSMutationLoop -TypeFile ([System.Collections.Generic.HashSet[string]]::new()) -Sink $script:leftSink -Candidates $cands -TestsByFile @{ $files[0] = @($tests[0]); $files[1] = @($tests[1]) } `
                     -AllTests $tests -TimeoutSeconds 60 -SandboxRoot $root -Spare $spare -Quiet
             }
             finally {

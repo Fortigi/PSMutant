@@ -75,7 +75,7 @@ Where a guard has no observable output, assert the absence of it
 postcondition, assert that (`Should-BeFalse -Actual (Test-Path $gone)`).
 
 **Fixture source stays classic.** The here-strings written out as a consumer's test
-files — in `tests/EndToEnd.Tests.ps1`, `tests/Mutant.Tests.ps1` and
+files — in `tests/EndToEnd.Tests.ps1`, `tests/EndToEndProjects.Tests.ps1`, `tests/Mutant.Tests.ps1` and
 `tools/Test-PSMutantPesterCompatibility.ps1` — must keep `Should -Be`, because the
 compatibility guard runs one of them under **Pester 5.8.0**, where the `Should-*`
 commands do not exist. `DisableV5` cannot reach them: every one of those files is
@@ -100,8 +100,8 @@ Two traps worth knowing when adding assertions:
 - **A test that WRITES process state cannot be run beside itself, and a covering suite is run
   beside itself** (#216). `$env:` is per-PROCESS, not per-runspace -- measured, a child runspace's
   write is visible in the parent -- so a suite that sets a variable to exercise a branch races
-  with the other mutants of the same file, which are running that same suite in other runspaces of
-  the same process.
+  with the other mutants of the same file, when those run that same suite in other runspaces of
+  the same process, as they did then.
 
   The symptom is a VERDICT, not an error. A flipped value fails an assertion that should have
   passed, which is scored as a KILLED mutant: one the suite did not actually catch, with the score
@@ -137,11 +137,10 @@ Two traps worth knowing when adding assertions:
   parent), and `$script:` in a dot-sourced source file belongs to the runspace that sourced it.
   Those are why `Push-Location` in two covering suites is harmless.
 
-  **Since #256 both hazards are gone for a run of more than one worker, and the fixes stay.** Each
-  worker is then a `pwsh` process of its own, with its own environment block and its own `$PID`.
-  A ONE-worker run is still a runspace in the caller's process, the suites here still run beside
-  each other in the order-independence gate's reversed run, and a consumer's single-worker run
-  meets exactly the old rules -- so `tests/ParallelSafety.Tests.ps1` keeps holding them.
+  **Both hazards are gone in a run of PSMutant, and the fixes stay.** Each
+  worker is a `pwsh` process of its own, with its own environment block and its own `$PID`.
+  But the suites here also run in a developer's own session and share one process in the gates, so
+  `tests/ParallelSafety.Tests.ps1` keeps holding them.
 
 - **A "this is filtered" assertion pairs the filtered case with a kept one.** A fixture that
   lacks the construct being filtered makes the assertion pass without proving anything.
@@ -256,6 +255,10 @@ Two traps worth knowing when adding assertions:
   to end caught it. When a fixture stands in for something a real run produces, build it the way
   that run does or assert against a real one.
 
+- **A loop that waits needs a quick test that fails when it never ends.** A mutant that makes such a loop endless
+  runs to its time limit, and then once more with every other worker waiting. Five of them, in the two loops of
+  `PSMutation.Preparation.ps1`, cost the self-mutation of that file many minutes. Test the step inside the loop, or let a mock
+  throw after some looks, and put it before any test that runs the loop for real.
 - **A value written to an unredirectable stream cannot be asserted, so compute it separately.**
   `Write-Progress` goes where PowerShell cannot capture it, so the percentage inside the reporter
   was unobservable and every mutant of the arithmetic survived a test that could only say "did not

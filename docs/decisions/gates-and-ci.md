@@ -323,9 +323,10 @@ be withdrawn — and runs, in order:
   the only thing that ran on 7.0 to 7.5, and it passed while five faults stopped real runs on 7.0 and 7.1.
   The unit tests found four at once, and the fifth, a hang now and then, after some more runs.
 
-  - **A push runs them on 7.0, 7.1, 7.4 and the newest, and `EndToEnd.Tests.ps1` on 7.0 only.** The other
+  - **A push runs them on 7.0, 7.1, 7.4 and the newest, and the two `EndToEnd` files on 7.0 only.** The other
     versions get the small mutation run. The first try ran them on all versions, and `EndToEnd.Tests.ps1`,
-    which takes about as long as all other files on one version, on two: 19.5 minutes, where 12 is the aim. A second
+    which takes about as long as all other files on one version, on two: 19.5 minutes, where 12 is the aim. It is two
+    files since every run starts a process: as one it passed the 15 minutes a file may take on 7.0. A second
     machine would do too, but then two runs of this workflow no longer fit in the 20 jobs that may run at
     once. Every fault found so far shows on 7.0 or 7.1, and 7.4 is the first with a full `Test-Json`.
   - **`powershell-weekly.yml` runs the full set once a week, and by hand.** A failure becomes an issue.

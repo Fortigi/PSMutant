@@ -36,8 +36,8 @@
     and the classifier all work on that host.
 
     THEN THIS PROJECT'S OWN TESTS, because that fixture runs only a small part of src/. The tests of the
-    module run on some of the versions, and EndToEnd.Tests.ps1, which takes about as long as all others
-    together, on the oldest. With -Full they run on every version, and EndToEnd.Tests.ps1 on the newest
+    module run on some of the versions, and the two EndToEnd files, which take about as long as all others
+    together, on the oldest. With -Full they run on every version, and those two on the newest
     too. The tests of the scripts in tools/ do not run here: those scripts run
     only on the runner's own PowerShell. Every test this host finds has to pass on the other version, so
     one that is skipped or not found there is a fault too. The exception is a test with the tag

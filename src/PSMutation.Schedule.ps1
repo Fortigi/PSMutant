@@ -55,7 +55,7 @@ function New-PSMutationSchedule {
                     Last = -1
                     # The suite whose check passed here with no mutant after it, or $null.
                     Green = $null
-                    # The shell of its last run, which tells one process or runspace from the next.
+                    # The shell of its last run, which tells one process from the next.
                     Shell = $null
                     # Replaced, and no mutant ran in it since.
                     New = $false

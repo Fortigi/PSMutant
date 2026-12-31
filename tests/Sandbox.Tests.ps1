@@ -466,6 +466,15 @@ Describe 'Test-PSMutationSandboxAbandoned' {
         Test-PSMutationSandboxAbandoned -Directory (NewDir 'psmut-sandbox-4242') | Should-BeTrue
     }
 
+    It 'counts an owner that has ended as gone, also when it is still found' {
+        # PowerShell 7.0 and 7.1 on Windows find a process for as long as anything holds a handle to it.
+        $dir = [pscustomobject]@{ Name = 'psmut-coverage-4321.xml'; LastWriteTime = [datetime]'2026-01-02' }
+        Mock Get-Process { [pscustomobject]@{ StartTime = [datetime]'2026-01-01'; HasExited = $true } }
+        Test-PSMutationSandboxAbandoned -Directory $dir | Should-BeTrue
+        Mock Get-Process { [pscustomobject]@{ StartTime = [datetime]'2026-01-01'; HasExited = $false } }
+        Test-PSMutationSandboxAbandoned -Directory $dir | Should-BeFalse
+    }
+
     It 'SPARES a sandbox whose owning process is still running' {
         # The bug: the sweep deleted this, so starting a second run pulled the first
         # run's source files out from under it and it failed later with a confusing
