@@ -166,7 +166,8 @@ extension, and `using module` of another module. On Windows it was slow as well:
 the class, 15 mutants took 88.6 s, about 5 s each, because PowerShell reads and compiles every changed file again.
 
 A new process gives the right verdict in all of these. Its price is the start of PowerShell, the import of
-Pester and a first run in which nothing is compiled: about 2 s per mutant on Linux.
+Pester and a first run in which nothing is compiled: about 2 s per mutant on
+Linux and 1.7 s on Windows, and 3.5 s on Windows when the test loads 100 files, which are all compiled again.
 
 - **Only for mutants in a file that defines a class or enum** (`Get-PSMutationTypeFile`). In a shared process the
   other mutants see the same class every time, which gave the right verdicts too.
