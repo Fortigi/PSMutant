@@ -76,9 +76,9 @@ function Get-PSMutationRunContext {
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Subtrees,
         [switch]$ListOnly,
-        # This run rechecks a prior report. Decides only whether the baseline is instrumented --
-        # which mutants a recheck evaluates is Recheck.ps1's business, not this function's.
-        [switch]$Recheck,
+        # The report this run rechecks, or '' for none. Decides only which tests the baseline runs and
+        # whether it is instrumented; which mutants a recheck evaluates is not this function's business.
+        [string]$RecheckFrom,
         # Scope the run to these files. $null is a whole-tree run; an EMPTY list never reaches
         # here -- the caller refuses it, because a diff that produced nothing is more often a
         # broken pipeline than a pull request that changed nothing.
@@ -93,9 +93,8 @@ function Get-PSMutationRunContext {
     # instruments, what is enumerated, what is hashed, what the report answers for. One definition
     # of "what this run mutates" rather than a scope flag each of them has to remember separately.
     #
-    # AllTests is deliberately left whole. The green gate covers the entire mapped suite even when
-    # two files are being mutated: a baseline that ran only the changed files' tests would be a
-    # weaker gate bought for speed, and speed is already what this mode is.
+    # AllTests is left whole: a file without a tests entry runs all of them, and so does a run in which
+    # another test file may reach a line that the covering ones do not.
     $inScope = $null
     if ($null -ne $ChangedFile) {
         $t.Mutate = Select-PSMutationScopedMutateFile -Mutate $t.Mutate -ChangedFile $ChangedFile `
@@ -159,16 +158,18 @@ function Get-PSMutationRunContext {
     # ONE answer, read twice: it enables the tracer below and applies the filter further down.
     # Split into two decisions they could disagree, and one of the two disagreements evaluates
     # nothing at all -- a filter with no coverage behind it keeps no candidate.
-    $coverageNeeded = Test-PSMutationCoverageNeeded -CoveredLinesOnly $coveredOnly `
-        -Recheck $Recheck.IsPresent -HasMutateFile (@($t.Mutate).Count -gt 0)
+    $coverageNeeded = Test-PSMutationCoverageNeeded -CoveredLinesOnly $coveredOnly -Recheck ([bool]$RecheckFrom)
     # Read from the config rather than from the selection, so the budget below is sized on the
     # concurrency the machine may see rather than on how many mutants this particular run found.
     $workers = Get-PSMutationWorkerCount -Cfg $Cfg
-    # The baseline runs its test files side by side in as many workers, one copy of the sandbox for
-    # each past the first, and no more copies than there are test files to run in them.
-    $copies = Get-PSMutationWorkerSandboxCount -Workers $workers -CandidateCount @(Get-PSMutationBaselineTestFile -Path $t.AllTests).Count
-    $baseline = Get-PSMutationRunBaseline -Plan $t -SandboxRoot $SandboxRoot -Copies $copies -Subtrees $Subtrees `
+    $ops = Get-PSMutationOperatorList -Cfg $Cfg
+    $ignoreCalls = Get-PSMutationIgnoreCall -Cfg $Cfg
+    $scope = Get-PSMutationRecheckFile -Mutate $t.Mutate -RecheckFrom $RecheckFrom -SandboxRoot $SandboxRoot -Equivalents $Cfg.equivalents
+    $measured = Get-PSMutationMeasuredSelection -Plan $t -Scope $scope -SandboxRoot $SandboxRoot -Subtrees $Subtrees -Workers $workers `
+        -Select @{ MutateFiles = $t.Mutate; Operators = $ops; IgnoreCall = $ignoreCalls; ChangedLines = $changedLines } `
         -Measure:$baselineNeeded -Coverage:$coverageNeeded -Quiet:$Quiet
+    $baseline = $measured.Baseline
+    $selection = $measured.Selection
     # Derived on BOTH paths from the one duration, rather than a literal in the preview arm. A
     # timeout nothing in a preview reads is unobservable, and every mutant of a hardcoded one
     # survives a test that can only assert the preview did not throw.
@@ -176,15 +177,11 @@ function Get-PSMutationRunContext {
     # the sum of their times holds that load already: multiplied by the workers it would count twice.
     # The wall clock times the workers is never less than that sum, however uneven the files are.
     $timeout = Get-PSMutationTimeout -Cfg $Cfg -BaselineSeconds $baseline.WallSeconds -Workers $workers
-    if ($baselineNeeded) {
+    if ($measured.Measured) {
         Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Good' `
                 -Text (Get-PSMutationBaselineText -Baseline $baseline -TimeoutSeconds $timeout))
     }
 
-    $ops = Get-PSMutationOperatorList -Cfg $Cfg
-    $ignoreCalls = Get-PSMutationIgnoreCall -Cfg $Cfg
-    $selection = Select-PSMutationCandidate -MutateFiles $t.Mutate -Operators $ops -IgnoreCall $ignoreCalls `
-        -CoveredLinesOnly $coverageNeeded -CoveredLines $baseline.CoveredLines -ChangedLines $changedLines
     # Locals first, because two of these appear both as their own field and inside Doc. Spelled
     # twice they would be COMPUTED twice -- a second hash of every mutate file -- and the copies
     # could drift; there would then be two answers to "which report does this run write".
@@ -337,7 +334,7 @@ function Invoke-PSMutationRun {
     $spare = New-PSMutationSpareSandbox
     try {
         $ctx = Get-PSMutationRunContext -Cfg $cfg -SourceRoot $root -SandboxRoot $sandbox `
-            -Subtrees $subtrees -ListOnly:$ListOnly -Recheck:([bool]$RecheckFrom) `
+            -Subtrees $subtrees -ListOnly:$ListOnly -RecheckFrom $RecheckFrom `
             -ChangedFile $ChangedFile -ChangedLine $ChangedLine -Quiet:$Quiet
         if ($ListOnly) {
             Write-PSMutationOutput -Quiet:$Quiet -Lines (Get-PSMutationMutantListLine `

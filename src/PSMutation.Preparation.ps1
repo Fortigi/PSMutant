@@ -117,9 +117,7 @@ function Invoke-PSMutationBaseline {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string[]]$TestPath,
-        # AllowEmptyCollection: a -ChangedFile run over a docs-only pull request has nothing to
-        # mutate and still needs its green gate. A mandatory [string[]] refuses an empty array
-        # outright, which turned that ordinary case into a binding failure.
+        # Can be empty: a config can name tests and a pattern that a later run narrows to nothing.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$MutateFiles,
         # Where Pester's coverage XML goes. Mandatory rather than defaulted to temp: the sandbox is
         # the one directory this run owns and disposes of, and a default would put the file back in
@@ -197,7 +195,11 @@ function Invoke-PSMutationBaselineFile {
     # executed ones: a line is covered by the innermost command spanning it, and only the two lists
     # together say which command that is and whether it ran. With the tracer off both are null,
     # and the answer is an empty map.
-    $covered = Get-PSMutationCoveredLine -Executed $result.CodeCoverage.CommandsExecuted -Missed $result.CodeCoverage.CommandsMissed
+    $executed = $result.CodeCoverage.CommandsExecuted
+    $missed = $result.CodeCoverage.CommandsMissed
+    $covered = Get-PSMutationCoveredLine -Executed $executed -Missed $missed
+    # The lines that would be covered if every command had run.
+    $coverable = Get-PSMutationCoveredLine -Executed (@($executed) + @($missed) | Where-Object { $_ })
     # A foreach STATEMENT, because Failed is null on a green run and a pipeline over it would run
     # once with $null and report a phantom failure.
     $failed = @(foreach ($t in $result.Failed) {
@@ -205,7 +207,7 @@ function Invoke-PSMutationBaselineFile {
         })
     # What failed outside the tests: a file that does not load has no failed test to name it.
     $errors = @(Get-PSMutationOutsideTestError -Errors @(Get-PSMutationBaselineError -Result $result))
-    return [pscustomobject]@{ Result = [string]$result.Result; Covered = $covered; Failed = $failed; Errors = $errors; Seconds = $sw.Elapsed.TotalSeconds }
+    return [pscustomobject]@{ Result = [string]$result.Result; Covered = $covered; Coverable = $coverable; Failed = $failed; Errors = $errors; Seconds = $sw.Elapsed.TotalSeconds }
 }
 
 function Get-PSMutationBaselineError {
@@ -223,6 +225,23 @@ function Get-PSMutationBaselineError {
     foreach ($k in $Result.Containers) {
         foreach ($e in $k.ErrorRecord) { [pscustomobject]@{ Where = [string]$k.Item.Name; Message = [string]$e.Exception.Message } }
     }
+}
+
+function Join-PSMutationLineMap {
+    # Maps of file -> line numbers as one, each file with the lines of all of them. Pure. A set for every
+    # file, also for one a worker sent back: what arrives from another process is a list, and the candidate
+    # filter asks the set whether it contains a line.
+    [OutputType([hashtable])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [object[]]$Map)
+    $all = @{}
+    foreach ($m in $Map) {
+        foreach ($f in $m.Keys) {
+            if (-not $all.ContainsKey($f)) { $all[$f] = [System.Collections.Generic.HashSet[int]]::new() }
+            $all[$f].UnionWith([int[]]@($m[$f]))
+        }
+    }
+    return $all
 }
 
 function Join-PSMutationBaselineRun {
@@ -248,7 +267,6 @@ function Join-PSMutationBaselineRun {
     )
     $passed = $true
     $seconds = 0.0
-    $covered = @{}
     # The reason each failure gave, decided ONCE. The names the guard prints and the count it reads
     # to decide whether to add a hint are two views of this list; computed apart they could disagree
     # about what "no reason" means, and the hint would fire beside a name that carried one.
@@ -256,12 +274,6 @@ function Join-PSMutationBaselineRun {
     foreach ($r in $Run) {
         if ($r.Result -ne 'Passed') { $passed = $false }
         $seconds += $r.Seconds
-        # A set for every file, also for one a worker sent back: what arrives from another process
-        # is a list, and the candidate filter asks the set whether it contains a line.
-        foreach ($f in $r.Covered.Keys) {
-            if (-not $covered.ContainsKey($f)) { $covered[$f] = [System.Collections.Generic.HashSet[int]]::new() }
-            $covered[$f].UnionWith([int[]]@($r.Covered[$f]))
-        }
         foreach ($t in $r.Failed) { $failures.Add($t) }
     }
     return @{
@@ -274,7 +286,8 @@ function Join-PSMutationBaselineRun {
         Processes       = $Processes
         # Read by the guard: with more than one, a red baseline can come from a file that needs another.
         TestFiles       = $Run.Count
-        CoveredLines    = $covered
+        CoveredLines    = Join-PSMutationLineMap -Map @($Run.Covered)
+        CoverableLines  = Join-PSMutationLineMap -Map @($Run.Coverable)
         # Carried so the guard can NAME what broke, and say why. A red baseline is reported by
         # a gate that runs -Quiet, where the whole run prints one line -- so "not green", or
         # even a bare test name, sends the reader to reproduce a failure that by definition is
@@ -550,11 +563,13 @@ function Receive-PSMutationBaselineJob {
     )
     $shown = ConvertFrom-PSMutationSandboxPath -Path $Job.TestPath -SandboxRoot $SandboxRoot
     $run = Receive-PSMutationWorkerCall -Job $Job -State $State -What "The baseline run of $shown"
-    $covered = @{}
-    foreach ($f in $run.Covered.Keys) {
-        $covered[(Get-PSMutationWorkerPath -Path $f -SandboxRoot $Job.Root -WorkerRoot $SandboxRoot)] = $run.Covered[$f]
+    $lines = @{ Covered = @{}; Coverable = @{} }
+    foreach ($kind in 'Covered', 'Coverable') {
+        foreach ($f in $run.$kind.Keys) {
+            $lines[$kind][(Get-PSMutationWorkerPath -Path $f -SandboxRoot $Job.Root -WorkerRoot $SandboxRoot)] = $run.$kind[$f]
+        }
     }
-    return [pscustomobject]@{ Result = [string]$run.Result; Seconds = [double]$run.Seconds; Covered = $covered; Failed = @($run.Failed); Errors = @($run.Errors) }
+    return [pscustomobject]@{ Result = [string]$run.Result; Seconds = [double]$run.Seconds; Covered = $lines.Covered; Coverable = $lines.Coverable; Failed = @($run.Failed); Errors = @($run.Errors) }
 }
 
 function Get-PSMutationExecutedFile {
@@ -689,23 +704,27 @@ function Get-PSMutationRunBaseline {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] $Plan,
+        # The test files to run, out of the plan's.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$TestPath,
         [Parameter(Mandatory)] [string]$SandboxRoot,
-        # How many copies of the sandbox the test files run in beside the primary one, from
-        # Get-PSMutationWorkerSandboxCount. 0 runs them one after another.
-        [Parameter(Mandatory)] [int]$Copies,
+        # The most test files to run side by side, each past the first over a copy of the sandbox. No more
+        # copies are made than there are test files to run in them.
+        [Parameter(Mandatory)] [int]$Workers,
+        # What the console says before the tests start.
+        [string]$Text = 'Running baseline suite...',
         # What a copy holds: the subtrees the primary sandbox was made of.
         [Parameter(Mandatory)] [string[]]$Subtrees,
         [switch]$Measure,
         [switch]$Coverage,
         [switch]$Quiet
     )
-    if (-not $Measure) { return [pscustomobject]@{ DurationSeconds = 0.0; WallSeconds = 0.0; CoveredLines = @{} } }
-    Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Banner' `
-            -Text "`nPSMutant - PowerShell mutation testing (sandboxed)`n  Running baseline suite...")
+    if (-not $Measure) { return [pscustomobject]@{ DurationSeconds = 0.0; WallSeconds = 0.0; CoveredLines = @{}; CoverableLines = @{} } }
+    Write-PSMutationOutput -Quiet:$Quiet -Lines (New-PSMutationLine -Role 'Banner' -Text $Text)
+    $copies = Get-PSMutationWorkerSandboxCount -Workers $Workers -CandidateCount @(Get-PSMutationBaselineTestFile -Path $TestPath).Count
     $copyRoots = @()
     try {
-        $copyRoots = New-PSMutationWorkerSandbox -SandboxRoot $SandboxRoot -Subtrees $Subtrees -Count $Copies
-        $baseline = Invoke-PSMutationBaseline -TestPath $Plan.AllTests -MutateFiles $Plan.Mutate `
+        $copyRoots = New-PSMutationWorkerSandbox -SandboxRoot $SandboxRoot -Subtrees $Subtrees -Count $copies
+        $baseline = Invoke-PSMutationBaseline -TestPath $TestPath -MutateFiles $Plan.Mutate `
             -SandboxRoot $SandboxRoot -WorkerRoot $copyRoots -Coverage:$Coverage
     }
     finally {
@@ -751,6 +770,75 @@ function Get-PSMutationAddTypeFault {
         if ($Candidate.StartOffset -ge $cmd.Extent.StartOffset -and $Candidate.EndOffset -le $cmd.Extent.EndOffset) {
             "$(ConvertFrom-PSMutationSandboxPath -Path $Candidate.File -SandboxRoot $SandboxRoot):$($Candidate.Line) has a mutant inside an Add-Type call ($($Candidate.Description)), and a compiled type cannot be compiled again in the process. Leave StringLiteral out of 'operators' for this file's run."
         }
+    }
+}
+
+function Get-PSMutationMeasuredSelection {
+    <#
+    .SYNOPSIS
+        The baseline of a run and the mutants it selects, from no more test files than they need.
+    .DESCRIPTION
+        First the test files that cover the files of this run. The others run only when they can change the
+        answer: with `coveredLinesOnly` on, a mutant on a line that these tests do not reach is left out,
+        and another test file may reach it. Left out without asking, the run would show fewer mutants
+        than the config asks for, and a better score. A whole run covers all files, so nothing is left over.
+
+        With nothing to mutate, as in a pull request that changes only documentation, no test runs.
+    .OUTPUTS
+        @{ Baseline; Selection; Measured }, where Measured says that tests ran.
+    #>
+    [OutputType([hashtable])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [hashtable]$Plan,
+        # The files of the plan whose mutants this run evaluates.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Scope,
+        # What selects the mutants, for Select-PSMutationCandidate.
+        [Parameter(Mandatory)] [hashtable]$Select,
+        [Parameter(Mandatory)] [string]$SandboxRoot,
+        [Parameter(Mandatory)] [string[]]$Subtrees,
+        [Parameter(Mandatory)] [int]$Workers,
+        [switch]$Measure,
+        [switch]$Coverage,
+        [switch]$Quiet
+    )
+    $first = Get-PSMutationScopedTest -File $Scope -TestsByFile $Plan.TestsByFile -AllTests $Plan.AllTests
+    $measured = $Measure -and $first.Count -gt 0
+    $run = @{ Plan = $Plan; SandboxRoot = $SandboxRoot; Subtrees = $Subtrees; Workers = $Workers; Coverage = $Coverage; Quiet = $Quiet }
+    $baseline = Get-PSMutationRunBaseline @run -TestPath $first -Measure:$measured `
+        -Text "`nPSMutant - PowerShell mutation testing (sandboxed)`n  Running baseline suite..."
+    $selection = Select-PSMutationCandidate @Select -CoveredLinesOnly $Coverage -CoveredLines $baseline.CoveredLines
+    $rest = Get-PSMutationOtherTestFile -Path $Plan.AllTests -Ran $first
+    if ($Coverage -and $rest.Count -gt 0 -and (Test-PSMutationWithinReach -Uncovered $selection.Uncovered -Coverable $baseline.CoverableLines)) {
+        $more = Get-PSMutationRunBaseline @run -TestPath $rest -Measure `
+            -Text "  Some mutants are on lines that these tests do not reach. Running the other $($rest.Count) test file(s), which may reach them..."
+        $baseline = Join-PSMutationBaseline -First $baseline -Second $more
+        $measured = $true
+        $selection = Select-PSMutationCandidate @Select -CoveredLinesOnly $Coverage -CoveredLines $baseline.CoveredLines
+    }
+    return @{ Baseline = $baseline; Selection = $selection; Measured = $measured }
+}
+
+function Get-PSMutationOtherTestFile {
+    # The test files of these paths that are not among those that ran, each once. Pure apart from listing
+    # folders. Compared as files, because a folder can hold a file that another entry names.
+    [OutputType([string[]], [object[]])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path, [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Ran)
+    $done = [System.Collections.Generic.HashSet[string]]::new([string[]]@(foreach ($f in Get-PSMutationBaselineTestFile -Path $Ran) { [System.IO.Path]::GetFullPath($f) }))
+    return , [string[]]@(foreach ($f in Get-PSMutationBaselineTestFile -Path $Path) { if (-not $done.Contains([System.IO.Path]::GetFullPath($f))) { $f } })
+}
+
+function Join-PSMutationBaseline {
+    # Two green baselines, run one after the other, as one. Pure. Only what a green baseline is read for.
+    [OutputType([hashtable])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $First, [Parameter(Mandatory)] $Second)
+    return @{
+        DurationSeconds = $First.DurationSeconds + $Second.DurationSeconds
+        WallSeconds     = $First.WallSeconds + $Second.WallSeconds
+        Processes       = [math]::Max([int]$First.Processes, [int]$Second.Processes)
+        CoveredLines    = Join-PSMutationLineMap -Map $First.CoveredLines, $Second.CoveredLines
     }
 }
 

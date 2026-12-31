@@ -168,6 +168,23 @@ would fill it as fast as the serial runs do. Eight things about it are easy to u
 - **A folder with a hidden test file is run whole.** Pester runs such a file through its folder and
   refuses its own path. Every other folder is split.
 
+**The baseline runs only the tests that the run needs** (#458). Up to 0.11.3 a run over one changed file, and a
+recheck of one survivor, ran every test file of the config first. That was meant as a gate over the whole suite.
+It made the run for a small pull request slow, a red test of another file stopped it, and every project
+already runs its suite elsewhere. With 12 files of one test file each, `-ChangedFile` with one of them took
+23 s, and takes 12 s now, on Linux with one worker.
+
+- **The covering tests alone are not enough with `coveredLinesOnly`.** A mutant on a line that only another
+  file's tests run would be left out. In a trial the score went from 33 to 67 that way, over 3 mutants instead of 6. So the other
+  test files run when such a line is left.
+- **But not for a line that no command spans**, such as a `param()` default. No test can make it covered, and
+  most files have one, so nearly every run would wait for all tests.
+- **A recheck asks no coverage**, so it needs only the tests of the files that still have a survivor.
+- **With nothing to mutate no test runs.** A pull request that changes only documentation used to fail on a red
+  suite. That was a decision, and it went with the gate it belonged to: a red test beside a changed
+  file passes, so one beside a changed text must too.
+- **A whole run is not touched by this**: its files together have all the tests.
+
 **Reuse is safe only for code read from disk afresh, and the child makes it so** (#249). The claim
 above -- "the covering suite dot-sources the file under test" -- was an assumption about the
 consumer. A suite that imports a module got the cached one back, so the child now removes every

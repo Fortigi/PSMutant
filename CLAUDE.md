@@ -129,6 +129,8 @@ More: [PowerShell traps](docs/decisions/powershell-traps.md).
   in one process they fill its script cache, and covered lines go missing. A file that only passes after
   another is refused, with a clear message. Close those processes before the first mutant; map their covered
   lines to the primary sandbox. A folder with a hidden test file runs whole.
+- The baseline runs the test files that cover the files of the run, and the others only when a mutant is on a line
+  that these do not reach (`Get-PSMutationMeasuredSelection`). Never leave out such a mutant without asking them.
 - Before the loop, not inside it, every worker proves each covering suite green, through the same shell
   preparation a mutant uses (`Get-PSMutationSuiteShell`). Then each suite runs once more, in one worker, to
   meet what a later suite or its own first run left behind. All workers are ready before the first one starts.

@@ -339,6 +339,31 @@ Describe 'b' { It 'runs' { { Get-Flag 2 } | Should -Not -Throw } }
         finally { subst $drive /D }
     }
 
+    It 'runs the other tests only for a line that the covering ones do not reach' {
+        # Line 3 of far.ps1 is reached only by the tests of near.ps1. The tests of last.ps1 are red, which
+        # shows whether they ran.
+        $proj = Join-Path $script:cf 'reach'
+        foreach ($d in 'src', 'tests') { New-Item -ItemType Directory -Path "$proj/$d" -Force | Out-Null }
+        "function Get-Far { param(`$n)`n    if (`$n -gt 100) {`n        return `$n -eq 101`n    }`n    return `$n -gt 1`n}" | Set-Content "$proj/src/far.ps1"
+        foreach ($n in 'near', 'last') { "function Get-$n { param(`$n) return `$n -gt 1 }" | Set-Content "$proj/src/$n.ps1" }
+        "BeforeAll { . `"`$PSScriptRoot/../src/far.ps1`" }`nDescribe 'f' { It 'w' { Get-Far 2 | Should -BeTrue; Get-Far 1 | Should -BeFalse } }" | Set-Content "$proj/tests/far.Tests.ps1"
+        "BeforeAll { . `"`$PSScriptRoot/../src/far.ps1`"; . `"`$PSScriptRoot/../src/near.ps1`" }`nDescribe 'n' { It 'w' { `$null = Get-Far 101; Get-Near 2 | Should -BeTrue; Get-Near 1 | Should -BeFalse } }" |
+            Set-Content "$proj/tests/near.Tests.ps1"
+        "Describe 'l' { It 'is red' { 1 | Should -Be 2 } }" | Set-Content "$proj/tests/last.Tests.ps1"
+        $config = @{ mutate = @('src/far.ps1', 'src/near.ps1'); operators = @('BinaryOperator'); reportPath = 'r.json'
+            tests = @{ 'src/far.ps1' = @('tests/far.Tests.ps1'); 'src/near.ps1' = @('tests/near.Tests.ps1') } }
+        $config | ConvertTo-Json -Depth 5 | Set-Content "$proj/c.json"
+        $run = @{ ConfigFile = "$proj/c.json"; SourceRoot = $proj; Quiet = $true }
+        $far = Invoke-PSMutation @run -ChangedFile 'src/far.ps1'
+        "$($far.Killed)/$($far.Total)" | Should-Be '2/3'
+        $config.mutate += 'src/last.ps1'
+        $config.tests['src/last.ps1'] = @('tests/last.Tests.ps1')
+        $config | ConvertTo-Json -Depth 5 | Set-Content "$proj/c.json"
+        (Invoke-PSMutation @run -ChangedFile 'src/near.ps1').Killed | Should-Be 1
+        (Invoke-PSMutation @run -ChangedFile 'README.md').ExitCode | Should-Be 0
+        { Invoke-PSMutation @run -ChangedFile 'src/far.ps1' } | Should-Throw -ExceptionMessage 'Baseline suite is not green*l.is red*'
+    }
+
     It 'evaluates a strict subset of what the full run did' {
         # Both numbers. "Fewer" alone would hold for a scoped run that mutated nothing, which is
         # a different outcome with a different meaning.

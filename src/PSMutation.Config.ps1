@@ -44,7 +44,8 @@ function Get-PSMutationConfigSchemaPath {
     [OutputType([string])]
     [CmdletBinding()]
     param()
-    return (Join-Path -Path (Split-Path -Parent $PSScriptRoot) -ChildPath 'schemas' -AdditionalChildPath 'v1', 'config.schema.json')
+    # Not Join-Path: when the session is in Env: or Function:, -AdditionalChildPath drops all parts but the last.
+    return [System.IO.Path]::Combine((Split-Path -Parent $PSScriptRoot), 'schemas', 'v1', 'config.schema.json')
 }
 
 function Get-PSMutationConfigSchema {
@@ -484,17 +485,8 @@ function Test-PSMutationCoverageNeeded {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [bool]$CoveredLinesOnly,
-        [Parameter(Mandatory)] [bool]$Recheck,
-        # Whether this run has any file to mutate at all. A -ChangedFile run over a pull request
-        # that touched only documentation has none, and there is nothing for the tracer to
-        # instrument -- Pester would be handed an empty coverage target.
-        #
-        # Deliberately NOT on Test-PSMutationBaselineNeeded, where it was written first by
-        # mistake: the green gate still matters for such a run. A red suite must fail a
-        # docs-only pull request exactly as it fails any other.
-        [bool]$HasMutateFile = $true
+        [Parameter(Mandatory)] [bool]$Recheck
     )
-    if (-not $HasMutateFile) { return $false }
     return $CoveredLinesOnly -and -not $Recheck
 }
 

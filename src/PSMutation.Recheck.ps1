@@ -433,6 +433,38 @@ function Test-PSMutationRecheckCompatible {
     return , $reasons.ToArray()
 }
 
+function Get-PSMutationRecheckFile {
+    # The mutate files that hold a mutant this recheck will run, or all of them for a run that is no recheck.
+    # Their tests are the only ones the run needs. A file the report names and the config no longer does is refused
+    # later, with the rest of the report.
+    [OutputType([string[]], [object[]])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Mutate,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string]$RecheckFrom,
+        [Parameter(Mandatory)] [string]$SandboxRoot,
+        $Equivalents
+    )
+    if (-not $RecheckFrom) { return , $Mutate }
+    $names = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($s in Get-PSMutationRecheckSurvivor -Report (Get-Content -LiteralPath $RecheckFrom -Raw | ConvertFrom-Json) -Equivalents $Equivalents) {
+        [void]$names.Add($s.File)
+    }
+    return , [string[]]@(foreach ($m in $Mutate) { if ($names.Contains((ConvertFrom-PSMutationSandboxPath -Path $m -SandboxRoot $SandboxRoot))) { $m } })
+}
+
+function Get-PSMutationRecheckSurvivor {
+    # The survivors of a report that are worth another run. Pure. Declared equivalents are skipped: they
+    # survived, and the config states in writing that no test can kill them. The more a project
+    # declares, the more of its survivors these are.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Report, $Equivalents)
+    $declared = Get-PSMutationDeclaredEquivalent -Equivalents $Equivalents
+    foreach ($s in $Report.survivors) {
+        if (-not (Get-PSMutationDeclaredKey -Result $s -Declared $declared)) { $s }
+    }
+}
+
 function Select-PSMutationRecheckCandidate {
     # Pure. Keep only the candidates a prior report recorded as Survived, matched on
     # (File, Id). Candidates are sandbox-absolute; report files are display paths.
@@ -447,16 +479,7 @@ function Select-PSMutationRecheckCandidate {
     # A set, not a hashtable-with-dummy-values: the value stored against each key was
     # never read (ContainsKey ignores it), so it was noise that looked like data.
     $wanted = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    # Declared equivalents are skipped. They appear in `survivors` legitimately --
-    # they survived, they were merely excluded from the denominator -- but the config
-    # states in writing that no test can kill them, so re-running one is guaranteed-wasted
-    # work. In the case that prompted this it was 16 of 20 mutants, and the waste grows
-    # exactly as a repo gets more disciplined about declaring.
-    $declared = Get-PSMutationDeclaredEquivalent -Equivalents $Equivalents
-    foreach ($s in @($Report.survivors)) {
-        if (Get-PSMutationDeclaredKey -Result $s -Declared $declared) { continue }
-        [void]$wanted.Add("$($s.File)|$($s.Id)")
-    }
+    foreach ($s in Get-PSMutationRecheckSurvivor -Report $Report -Equivalents $Equivalents) { [void]$wanted.Add("$($s.File)|$($s.Id)") }
     $out = [System.Collections.Generic.List[object]]::new()
     foreach ($c in $Candidates) {
         $key = "$(ConvertFrom-PSMutationSandboxPath -Path $c.File -SandboxRoot $SandboxRoot)|$($c.Id)"
