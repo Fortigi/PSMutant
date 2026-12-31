@@ -66,6 +66,10 @@ start PowerShell for the run.
 The drive can stand for a folder on another such drive. And Windows can give a folder name with special letters
 in a form that leads nowhere; the run then stops and asks for the project's own path.
 
+**New operator `PipelineStageRemoval`, off by default.** It takes a filter or sort step out of a pipeline:
+`$a | Where-Object { ... }` becomes `$a`, and the same for `Sort-Object` and `Select-Object`. A survivor is a filter
+or an order that no test looks at. On PSComplexity, which scored 100% without it, 8 of 59 survived.
+
 ## [0.11.3] - 2026-12-31
 
 ### For consumers

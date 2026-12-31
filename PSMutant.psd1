@@ -58,6 +58,7 @@
 - -Incremental no longer reuses an old verdict after a change in a hidden script, a class or an enum.
 - A run under the execution policy AllSigned is refused at the start.
 - On a drive made with subst, a link in sandboxSubtrees to a folder above the project is refused in two more cases.
+- New operator PipelineStageRemoval, off by default.
 
 Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.12.0'
         }
