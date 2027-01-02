@@ -563,9 +563,9 @@ function Get-PSMutationNoFileFault {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [System.Collections.IDictionary]$Path)
     foreach ($name in $Path.Keys) {
-        if (-not $Path[$name]) { continue }
         $provider = $drive = $null
-        # What cannot be resolved at all, such as an unknown drive, has a clear message of its own when it is read.
+        # Not a path that was left out, and not what cannot be resolved, such as an unknown drive: that has a clear
+        # message of its own when it is read.
         try { $null = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path[$name], [ref]$provider, [ref]$drive) }
         catch { continue }
         if ($provider.Name -ne 'FileSystem') {
@@ -902,9 +902,9 @@ function Test-PSMutationOneFolder {
     [OutputType([bool])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [string]$Other)
-    if ((Get-PSMutationStamp -Path $Path) -ne (Get-PSMutationStamp -Path $Other)) { return $false }
-    $mine, $theirs = foreach ($p in $Path, $Other) { @(Get-PSMutationEntryName -Folder $p | Sort-Object) -join '|' }
-    return $mine -eq $theirs
+    $names = { param($Folder) @(Get-PSMutationEntryName -Folder $Folder | Sort-Object) -join '|' }
+    # The names last: a folder above the project can hold very many.
+    return (Get-PSMutationStamp -Path $Path) -eq (Get-PSMutationStamp -Path $Other) -and (& $names $Path) -eq (& $names $Other)
 }
 
 function Test-PSMutationCaseTwin {

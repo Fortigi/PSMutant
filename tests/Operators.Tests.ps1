@@ -1106,9 +1106,9 @@ Describe 'SwitchParameter (#259)' {
     }
 
     It 'keeps the redirection in front of a switch, and none behind it' {
-        $got = Get-SwitchMutation 'Get-A x > out.txt -Force', 'Get-B > o y -Two', 'Get-C x -Three 2>&1', 'Get-D x 2>&1 > o -Four'
+        $got = Get-SwitchMutation 'Get-A x > out.txt -Force', 'Get-B > o y -Two', 'Get-C x -Three 2>&1', 'Get-D x 2>&1 > o -Four', 'Get-E x 2>&1-Five'
         @($got | ForEach-Object Description) | Should-BeCollection @(
-            '> out.txt -Force -> > out.txt', 'y -Two -> y', 'x -Three -> x', '> o -Four -> > o')
+            '> out.txt -Force -> > out.txt', 'y -Two -> y', 'x -Three -> x', '> o -Four -> > o', '2>&1-Five -> 2>&1')
     }
 
     It 'takes a path for a program, also one in a folder, and not for the command it is named after' {
