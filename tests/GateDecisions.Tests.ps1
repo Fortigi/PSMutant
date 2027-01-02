@@ -383,12 +383,26 @@ Describe 'the suite in two processes' {
         $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Invoke-PSMutantUnitTest.ps1'
         & $script @ask 6>$null | Should-BeLikeString 'The whole suite passed: 7 test file(s) in 2 processes.'
         Get-Content -LiteralPath "$seen.True" | Should-BeCollection @('B.Tests.ps1', 'A.Tests.ps1')
+        Get-Content -LiteralPath "$seen.False" | Should-BeCollection @($script:PSMutantReversedTestPart | Sort-Object -Descending)
         $leak = 'PSMUT_LEFT'
         Set-Content -LiteralPath (Join-Path $dir 'A.Tests.ps1') -Value "Describe 'x' { It 'leaves' { [Environment]::SetEnvironmentVariable('$leak', 'secret') } }"
         $out = [System.Collections.Generic.List[string]]::new()
         { & $script @ask 6>&1 | ForEach-Object { $out.Add("$_") } } | Should-Throw -ExceptionMessage '*other-files failed with exit code 1.*'
         $out -join "`n" | Should-BeLikeString "*env:$leak*"
         $out -join "`n" | Should-NotBeLikeString '*secret*'
+    }
+
+    It 'writes per part which lines of src/ its tests ran' {
+        # Without these files the caller has nothing to put together, and a line that no test runs goes unseen.
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'measured')).FullName
+        $root = Split-Path -Parent $PSScriptRoot
+        foreach ($file in $script:PSMutantFirstTestPart) { Set-Content -LiteralPath (Join-Path $dir $file) -Value "Describe 'x' { It 'runs nothing' { 1 | Should-Be 1 } }" }
+        Set-Content -LiteralPath (Join-Path $dir 'A.Tests.ps1') -Value "Describe 'x' { It 'loads one' { . '$root/src/PSMutation.Operators.ps1' } }"
+        $null = & (Join-Path $root 'tools/Invoke-PSMutantUnitTest.ps1') -Path $dir -PesterVersion (Get-Module Pester).Version -CoverageFolder $dir 6>$null
+        $named, $other = 'named-files', 'other-files' | ForEach-Object { , (Get-Content -LiteralPath (Join-Path $dir "$_.json") -Raw | ConvertFrom-Json) }
+        $named.Count | Should-Be $other.Count
+        @($named | Where-Object Ran).Count | Should-Be 0
+        @($other | Where-Object Ran | ForEach-Object { Split-Path -Leaf $_.File } | Sort-Object -Unique) | Should-BeCollection @('PSMutation.Operators.ps1')
     }
 }
 

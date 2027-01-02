@@ -391,7 +391,7 @@ be withdrawn — and runs, in order:
     four cores are busy by then: all files but the two `EndToEnd` ones took 263 s beside one other process and 371 s
     beside two. A test that ends its process gives exit code 0 while the files after it never ran, so each process says at its
     end how many files it ran. A leak between files in different parts is found by the reversed run, which is
-    divided in another way. Dividing one file by its blocks was tried: later blocks need what earlier ones wrote.
+    divided in another way, except one between these two and the five files that run names. Dividing one file by its blocks was tried: later blocks need what earlier ones wrote.
   - **A part of the self-mutation run names the mutants that ran out of time** (`Get-PSMutantTimedOutLine`).
     They count as killed, so nothing fails, and PSMutant runs there without output. Two of them, which never
     ended, made one part take 15 minutes instead of 6, and nothing in the log said so.
