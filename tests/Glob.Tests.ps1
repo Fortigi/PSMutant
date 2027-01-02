@@ -290,7 +290,8 @@ Describe 'paths that differ only in capitals' {
         Expanded -Entry 'SRC/a.ps1', 'src/*.ps1' | Should-BeCollection @('SRC/a.ps1')
     }
 
-    It 'are two files when the disk has two, and none is left out' -Skip:$IsWindows {
+    # Linux only: on Windows and macOS a folder holds one of the two.
+    It 'are two files when the disk has two, and none is left out' -Skip:(-not $IsLinux) {
         New-Item -ItemType Directory -Path (Join-Path $script:caps 'Two'), (Join-Path $script:caps 'two') | Out-Null
         foreach ($f in 'Two/a.ps1', 'two/a.ps1') { Set-Content -LiteralPath (Join-Path $script:caps $f) -Value '1' }
         Expanded -Entry 'two/*.ps1', 'Two/a.*' | Should-BeCollection @('two/a.ps1', 'Two/a.ps1') -IgnoreOrder

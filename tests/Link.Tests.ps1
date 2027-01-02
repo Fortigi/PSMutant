@@ -11,6 +11,8 @@ BeforeAll {
 
     $script:work = [System.IO.Path]::GetFullPath((Join-Path ([System.IO.Path]::GetTempPath()) "link-$([System.Guid]::NewGuid().ToString('N'))"))
     New-Item -ItemType Directory -Path $script:work -Force | Out-Null
+    # On macOS the temp folder is itself reached through a link, and the answers below hold none.
+    if (-not $IsWindows) { $script:work = sh -c 'cd "$1" && pwd -P' sh $script:work }
 
     function script:NewDir {
         param([string]$Relative)

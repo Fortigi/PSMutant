@@ -1696,8 +1696,8 @@ Describe 'Wait-PSMutationGreenJob' {
     BeforeEach { $script:looks = 0 }
 
     It 'keeps waiting, slice after slice, for a job that is still running inside its timeout' {
-        # The second finishes after the first one-second slice, before the timeout.
-        $jobs = (GreenStub 4 0), (GreenStub 5 1300)
+        # The second finishes in the second one-second slice, also when the wait starts half a second late.
+        $jobs = (GreenStub 4 0), (GreenStub 5 1700)
         Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 10
         $jobs.Run.Result | Should-BeCollection @('Passed 4', 'Passed 5')
         Should-Invoke Receive-PSMutationJob -Exactly 1 -ParameterFilter { $Job.WorkerId -eq 4 }
