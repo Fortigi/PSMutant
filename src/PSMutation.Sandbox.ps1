@@ -127,6 +127,22 @@ function Assert-PSMutationSandboxReal {
     }
 }
 
+function Get-PSMutationCopyFault {
+    # Why the copy of the project is not complete, naming the first file; empty when it is. Pure.
+    #
+    # A test that skips a check when its data file is missing passes without it, so a run that goes on without a
+    # file another program keeps locked gives wrong verdicts. A link to nothing is no fault: there is nothing to
+    # read in the project either.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Problem)
+    foreach ($p in $Problem) {
+        if ($p.Exception -is [System.IO.FileNotFoundException] -or $p.Exception -is [System.IO.DirectoryNotFoundException]) { continue }
+        return "the project could not be copied to the sandbox, so nothing was tested: $($p.Exception.Message)"
+    }
+    return ''
+}
+
 function New-PSMutationSandbox {
     # Copy the source subtrees into a fresh temp dir; return its root path.
     #
@@ -151,9 +167,13 @@ function New-PSMutationSandbox {
         Assert-PSMutationSandboxReal -Path $root
         $done = $false
         try {
-            $Subtrees |
-                Where-Object { Test-Path -LiteralPath (Join-Path $RepoRoot $_) } |
-                ForEach-Object { Copy-Item -LiteralPath (Join-Path $RepoRoot $_) (Join-Path $root $_) -Recurse -Force }
+            foreach ($s in $Subtrees) {
+                $from = Join-Path $RepoRoot $s
+                if (-not (Test-Path -LiteralPath $from)) { continue }
+                Copy-Item -LiteralPath $from (Join-Path $root $s) -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable problem
+                $fault = Get-PSMutationCopyFault -Problem @($problem)
+                if ($fault) { throw $fault }
+            }
             # A copy keeps the read-only mark of its original, and a mutant cannot be written to such a file.
             # Never the hidden mark: Pester does not run a hidden test file by its own path.
             foreach ($f in Get-ChildItem -LiteralPath $root -Recurse -File -ReadOnly -Force) { $f.IsReadOnly = $false }

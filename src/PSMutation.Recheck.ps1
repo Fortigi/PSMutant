@@ -44,11 +44,13 @@ function Get-PSMutationSourceHash {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path)
     $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $bytes = [System.IO.File]::ReadAllBytes($Path)
-        return [System.BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    # A stream, because an array cannot hold a data file of 2 GB or more.
+    $stream = [System.IO.File]::OpenRead($Path)
+    try { return [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally {
+        $stream.Dispose()
+        $sha.Dispose()
     }
-    finally { $sha.Dispose() }
 }
 
 function Get-PSMutationTestFileLength {
@@ -79,7 +81,8 @@ function Get-PSMutationTestFileLength {
     # holding up any mutant's status.
     $out = @{}
     foreach ($p in $Path) {
-        $item = Get-Item -LiteralPath $p -ErrorAction SilentlyContinue
+        # Hidden ones too: Pester runs such a file as part of its folder.
+        $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
         if ($item) { $out[(ConvertFrom-PSMutationSandboxPath -Path $p -SandboxRoot $SandboxRoot)] = [int]$item.Length }
     }
     return $out
@@ -100,12 +103,36 @@ function Get-PSMutationSourceHashMap {
     return $map
 }
 
-function Get-PSMutationScriptHash {
-    # Every other script a test can run: each .ps1 and .psm1 in the sandbox that is neither mutated nor a
-    # mapped test file, which both have a check of their own. A test HELPER is one. Hidden ones too: a change
-    # to one of those would leave an old verdict standing. Repo-relative, sorted.
+function Get-PSMutationOwnFile {
+    # The files that are PSMutant's own, as full paths, whether they are there or not: the config, and what a
+    # run writes. Not compared, because the report is another one after every run, and a declared equivalent or
+    # an accepted survivor changes no verdict.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Cfg, [Parameter(Mandatory)] [string]$ConfigFile, [Parameter(Mandatory)] [string]$SourceRoot)
+    $report = Get-PSMutationReportPath -Cfg $Cfg -SourceRoot $SourceRoot
+    $all = @(
+        (Resolve-Path -LiteralPath $ConfigFile).ProviderPath
+        Get-PSMutationSurvivorBaselinePath -Cfg $Cfg -SourceRoot $SourceRoot
+        $report
+        Get-PSMutationRecheckReportPath -ReportPath $report
+        Get-PSMutationScopedReportPath -ReportPath $report
+        foreach ($key in 'sarifPath', 'mutationTestingReportPath') {
+            Get-PSMutationOptionalOutputPath -Cfg $Cfg -Key $key -SourceRoot $SourceRoot
+            Get-PSMutationOptionalOutputPath -Cfg $Cfg -Key $key -SourceRoot $SourceRoot -Scoped $true
+        })
+    return $all | Where-Object { $_ }
+}
+
+function Get-PSMutationOtherFileHash {
+    # Every other file a test can run or read: each one in the sandbox that is neither mutated nor a mapped
+    # test file, which both have a check of their own. A test HELPER is one, and a JSON fixture. Hidden ones
+    # too: a change to one of those would leave an old verdict standing. Repo-relative, sorted.
     #
-    # Called before the first test runs: a script that a test makes under a random name would be new in every run.
+    # Of every kind: which files a test reads is not known, and a list of kinds misses one without a word. Only
+    # what is in a .git folder is left out. git writes there at every command.
+    #
+    # Called before the first test runs: a file that a test makes under a random name would be new in every run.
     #
     # Rows and not a table, because names that differ only in capitals are two files on Linux, and a JSON
     # object with both can't be read back.
@@ -113,28 +140,30 @@ function Get-PSMutationScriptHash {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string]$SandboxRoot,
-        # The mutated files and the mapped test files.
+        # The mutated files, the mapped test files and what PSMutant itself writes.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Exclude,
         # Whether names that differ only in capitals are two files. Elsewhere the config may spell one otherwise.
         [bool]$CaseSensitive = $IsLinux
     )
     $known = [System.Collections.Generic.HashSet[string]]::new($CaseSensitive ? [System.StringComparer]::Ordinal : [System.StringComparer]::OrdinalIgnoreCase)
     foreach ($e in $Exclude) { [void]$known.Add([System.IO.Path]::GetFullPath($e)) }
-    $found = foreach ($f in Get-ChildItem -LiteralPath $SandboxRoot -Recurse -File -Force -Include '*.ps1', '*.psm1') {
+    $found = foreach ($f in Get-ChildItem -LiteralPath $SandboxRoot -Recurse -File -Force) {
         if ($known.Contains($f.FullName)) { continue }
+        $rel = ConvertFrom-PSMutationSandboxPath -Path $f.FullName -SandboxRoot $SandboxRoot
+        if ("/$rel" -like '*/.git/*') { continue }
         [pscustomobject]@{
-            file = ConvertFrom-PSMutationSandboxPath -Path $f.FullName -SandboxRoot $SandboxRoot
+            file = $rel
             hash = Get-PSMutationSourceHash -Path $f.FullName
         }
     }
     return , @($found | Sort-Object -Property file -CaseSensitive)
 }
 
-function Get-PSMutationScriptFault {
-    # Why the verdicts of this report may no longer hold, as far as the project's other scripts go, as text.
+function Get-PSMutationOtherFileFault {
+    # Why the verdicts of this report may no longer hold, as far as the project's other files go, as text.
     # Nothing when they do. Pure.
     #
-    # New ones too: a test can load every file of a folder without naming it. Which test runs which script is
+    # New ones too: a test can load every file of a folder without naming it. Which test uses which file is
     # not recorded, so each change counts for every verdict.
     [OutputType([object[]])]
     [CmdletBinding()]
@@ -146,7 +175,7 @@ function Get-PSMutationScriptFault {
     )
     $faults = [System.Collections.Generic.List[string]]::new()
     if ($null -eq $Prior) {
-        $faults.Add('that report records nothing about the scripts that the tests run -- run the full set once to regenerate it')
+        $faults.Add('that report records nothing about the other files that the tests use -- run the full set once to regenerate it')
         return , $faults.ToArray()
     }
     $was = [System.Collections.Generic.Dictionary[string, string]]::new()
@@ -162,7 +191,7 @@ function Get-PSMutationScriptFault {
     $gone = [string[]]@(foreach ($name in $was.Keys) { if (-not $CurrentTests.ContainsKey($name)) { $name } })
     foreach ($kind in @{ What = 'changed'; Name = $changed }, @{ What = 'new'; Name = $new }, @{ What = 'gone'; Name = $gone }) {
         if ($kind.Name.Count -eq 0) { continue }
-        $faults.Add("since that report was written, these scripts that a test can run are $($kind.What): $(Join-PSMutationCappedList -Item $kind.Name)")
+        $faults.Add("since that report was written, these files that a test can run or read are $($kind.What): $(Join-PSMutationCappedList -Item $kind.Name)")
     }
     return , $faults.ToArray()
 }
@@ -180,9 +209,9 @@ function Get-PSMutationMergeFault {
         # What the baseline recorded about each mapped test file: name -> @{ length }.
         $BaselineTests,
         [Parameter(Mandatory)] [hashtable]$CurrentTests,
-        # The same for the other scripts, and what Get-PSMutationScriptHash gives for them now.
-        [Parameter(Mandatory)] [AllowNull()] [AllowEmptyCollection()] $BaselineScripts,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$CurrentScripts
+        # The same for the other files, and what Get-PSMutationOtherFileHash gives for them now.
+        [Parameter(Mandatory)] [AllowNull()] [AllowEmptyCollection()] $BaselineFiles,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$CurrentFiles
     )
     # A merge carries over the status of every mutant the recheck did NOT evaluate, and those
     # statuses are only as good as the tests that produced them. Adding a test cannot revive a
@@ -221,8 +250,8 @@ function Get-PSMutationMergeFault {
             $faults.Add("$name is shorter than when the baseline was written ($([int]$CurrentTests[$name]) bytes against $was) -- something was removed, and a merge would carry over every mutant it used to kill")
         }
     }
-    $scripts = Get-PSMutationScriptFault -Prior $BaselineScripts -Current $CurrentScripts -CurrentTests $CurrentTests
-    $faults.AddRange([string[]]$scripts)
+    $other = Get-PSMutationOtherFileFault -Prior $BaselineFiles -Current $CurrentFiles -CurrentTests $CurrentTests
+    $faults.AddRange([string[]]$other)
     return , $faults.ToArray()
 }
 
@@ -744,8 +773,8 @@ function Get-PSMutationResumeFault {
         [Parameter(Mandatory)] [hashtable]$SourceHashes,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Operators,
         [Parameter(Mandatory)] [hashtable]$CurrentTests,
-        # From Get-PSMutationScriptHash.
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$CurrentScripts
+        # From Get-PSMutationOtherFileHash.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$CurrentFiles
     )
     if ($Report.mode -ne 'Partial') {
         return ("that report is '$($Report.mode)', not 'Partial'. -ResumeFrom continues a run that " +
@@ -757,7 +786,7 @@ function Get-PSMutationResumeFault {
     $shortcut = Get-PSMutationShortcutFault -Report $Report
     if ($shortcut) { return "$shortcut. Run the full set to start over." }
     $stale = Get-PSMutationMergeFault -BaselineTests $Report.testFiles -CurrentTests $CurrentTests `
-        -BaselineScripts $Report.scripts -CurrentScripts $CurrentScripts
+        -BaselineFiles $Report.otherFiles -CurrentFiles $CurrentFiles
     if ($stale.Count -gt 0) {
         return ($stale -join '; ') + '. A resume carries those verdicts over without re-running them.'
     }
@@ -791,14 +820,14 @@ function Get-PSMutationResumeState {
         [Parameter(Mandatory)] [hashtable]$Plan,
         [Parameter(Mandatory)] [string]$SandboxRoot,
         [Parameter(Mandatory)] [hashtable]$SourceHashes,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Scripts,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$OtherFiles,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Operators
     )
     if (-not $ResumeFrom) {
         return [pscustomobject]@{ IsResume = $false; Candidates = $Candidates; PriorRows = @(); KillersComplete = $true; Lines = @() }
     }
     $prior = Get-Content -LiteralPath $ResumeFrom -Raw | ConvertFrom-Json
-    $fault = Get-PSMutationResumeFault -Report $prior -SourceHashes $SourceHashes -Operators $Operators -CurrentScripts $Scripts `
+    $fault = Get-PSMutationResumeFault -Report $prior -SourceHashes $SourceHashes -Operators $Operators -CurrentFiles $OtherFiles `
         -CurrentTests (Get-PSMutationTestFileLength -Path $Plan.TestFiles -SandboxRoot $SandboxRoot)
     if ($fault) { throw "Cannot resume from '$ResumeFrom': $fault" }
     $remaining = Select-PSMutationResumeCandidate -Candidates $Candidates -Report $prior -SandboxRoot $SandboxRoot
@@ -828,8 +857,8 @@ function Invoke-PSMutationRecheckRun {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Candidates,
         [Parameter(Mandatory)] [hashtable]$Plan,
         [Parameter(Mandatory)] [hashtable]$SourceHashes,
-        # What the merge compares with the report; see Get-PSMutationScriptHash.
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Scripts,
+        # What the merge compares with the report; see Get-PSMutationOtherFileHash.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$OtherFiles,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Operators,
         [Parameter(Mandatory)] [int]$TimeoutSeconds,
         [Parameter(Mandatory)] [string]$SandboxRoot,
@@ -909,7 +938,7 @@ function Invoke-PSMutationRecheckRun {
         # reason. Same trap as the per-file scores, in a third place.
         $testLength = Get-PSMutationTestFileLength -Path $Plan.TestFiles -SandboxRoot $SandboxRoot
         $mergeFaults = Get-PSMutationMergeFault -BaselineTests $prior.testFiles -CurrentTests $testLength `
-            -BaselineScripts $prior.scripts -CurrentScripts $Scripts
+            -BaselineFiles $prior.otherFiles -CurrentFiles $OtherFiles
         if ($mergeFaults.Count -gt 0) {
             throw ("Refusing to merge this recheck into $RecheckFrom." + [Environment]::NewLine +
                 (($mergeFaults | ForEach-Object { "  - $_" }) -join [Environment]::NewLine) +

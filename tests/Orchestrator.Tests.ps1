@@ -380,7 +380,7 @@ Describe 'Invoke-PSMutation' {
         Should-Invoke Invoke-PSMutationLoop -Exactly 0
     }
 
-    It 'records the scripts the project has and not one that a test makes, <When>' -ForEach @(
+    It 'records the other files the project has, and not its own report or one that a test makes, <When>' -ForEach @(
         @{ When = 'when the run ends'; Stop = $false }
         @{ When = 'when it is stopped'; Stop = $true }
     ) {
@@ -388,6 +388,9 @@ Describe 'Invoke-PSMutation' {
         $tests = Join-Path $script:root 'sandbox/tests'
         New-Item -ItemType Directory -Path $tests -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $tests 'helper.ps1') -Value '# a helper'
+        # An earlier report, in a folder that the sandbox copies.
+        New-Item -ItemType Directory -Path (Join-Path $script:root 'sandbox/reports') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:root 'sandbox/reports/run.json') -Value '{}'
         $script:made = Join-Path $tests 'made.ps1'
         Mock Invoke-PSMutationBaseline {
             Set-Content -LiteralPath $script:made -Value '# made by a test'
@@ -399,7 +402,7 @@ Describe 'Invoke-PSMutation' {
         Test-Path -LiteralPath $script:made | Should-BeTrue
         $doc = Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json
         $doc.mode | Should-Be ($Stop ? 'Partial' : $null)
-        $doc.scripts.file | Should-Be 'tests/helper.ps1'
+        $doc.otherFiles.file | Should-Be 'tests/helper.ps1'
     }
 
     It 'takes a folder that tests names for the test files in it' {
@@ -416,7 +419,7 @@ Describe 'Invoke-PSMutation' {
         $doc = Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json
         $doc.testFiles.PSObject.Properties.Name | Should-BeCollection @('tests/a.Tests.ps1', 'tests/b.Tests.ps1') -IgnoreOrder
         $doc.testFiles.'tests/b.Tests.ps1' | Should-Be 8
-        $doc.scripts.file | Should-Be 'tests/helper.ps1'
+        $doc.otherFiles.file | Should-Be 'tests/helper.ps1'
         Should-Invoke Get-PSMutationReloadFault -Exactly 1 -ParameterFilter {
             (($TestFiles | Split-Path -Leaf | Sort-Object) -join ' ') -eq 'a.Tests.ps1 b.Tests.ps1'
         }

@@ -29,9 +29,16 @@ refuse a report made by an older version. Make a new one with one run of the ful
 runs the new script too, and nothing in the previous report says so. Old verdicts were reused that a full run does not give.
 The run names up to ten of them. The first run with this version also evaluates everything.
 
-**`-ResumeFrom` and `-MergeIntoBaseline` refuse when a helper that your tests run has changed.** They looked only at the files
-with mutants and the test files. After you added, edited or removed another script, an old verdict stayed that a full
-run does not give. Run the full set then.
+**`-ResumeFrom` and `-MergeIntoBaseline` refuse when another file in the folders of `sandboxSubtrees` has changed.** They looked only at
+the files with mutants and the test files. After you added, edited or removed a helper or a data file, an old verdict stayed that
+a full run does not give. Every file there counts, except PSMutant's own. Run the full set then.
+
+**`-Incremental` evaluates everything again after a data file changed.** It did not see an edit in a JSON fixture or a `.psd1` that a
+test reads, or in a script in the folder of your tests that is only read. Every such file counts, also one that no test reads. If a build
+writes one every time, nothing is reused; the run names the file.
+
+**A project file that another program keeps locked stops the run, with the reason.** The run printed an error and went on without the
+file. A test that skips its check when the file is missing then passed, and killed mutants counted as surviving.
 
 **A folder in `tests` now counts as the test files in it.** With `"src/a.ps1": "tests"`, `-Incremental` kept old verdicts after
 you edited a test, a merge or a resume did not see that a test was removed, and a test with `using module` and a path

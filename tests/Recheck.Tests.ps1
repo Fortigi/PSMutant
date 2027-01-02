@@ -481,7 +481,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Test-PSMutationRecheckCompatible { @('source changed for src/a.ps1') }
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @() -Plan $script:plan `
-                -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+                -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet } |
             Should-Throw -ExceptionMessage '*Cannot recheck*source changed for src/a.ps1*regenerate*'
     }
@@ -492,7 +492,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Test-PSMutationRecheckCompatible { @('source changed for src/a.ps1', 'operators changed') }
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @() -Plan $script:plan `
-                -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+                -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet } |
             Should-Throw -ExceptionMessage '*Cannot recheck*source changed for src/a.ps1; operators changed. Run*regenerate*'
     }
@@ -514,7 +514,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         $exclusion = [pscustomobject]@{ IgnoredRow = @([pscustomobject]@{ File = 'src/a.ps1'; Function = 'F'; Line = 3; Description = 'g' }) }
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-            -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
             -Equivalents ([pscustomobject]@{ 'src/a.ps1:F:g' = 'a reason' }) -Exclusion $exclusion `
             -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline `
             -Provenance { @{ generatedAt = '2026-12-29T10:00:00Z' } } | Out-Null
@@ -542,7 +542,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Save-SharedDocument { }
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-                -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+                -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage "Cannot merge into*that report is 'Recheck'*full report instead."
         Should-Invoke Save-SharedDocument -Times 0 -Exactly
@@ -555,7 +555,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Save-SharedDocument { }
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-                -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+                -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage 'Cannot merge into*does not record whether killersFirst was on*'
         Should-Invoke Save-SharedDocument -Times 0 -Exactly
@@ -574,7 +574,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 1; StillSurviving = 0 } }
 
         $summary = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-            -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
             -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
         $summary.NowKilled | Should-Be 1
     }
@@ -593,7 +593,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Save-SharedDocument { }
 
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-                -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+                -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage '*Run the full set to get a report that measured all of them*'
         Should-Invoke Save-SharedDocument -Times 0
@@ -613,7 +613,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
 
         $nl = [Environment]::NewLine
         { Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-                -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+                -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
                 -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet -MergeIntoBaseline } |
             Should-Throw -ExceptionMessage "*written$nl  - tests/b.Tests.ps1 is gone$nl*"
     }
@@ -629,7 +629,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 1; StillSurviving = 1 } }
 
         $s = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a', 'b', 'c') -Plan $script:plan `
-            -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
             -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
 
         $s.NowKilled | Should-Be 1
@@ -669,7 +669,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 0; StillSurviving = 1 } }
         Mock Get-PSMutationAnnotationHost { 'GitHub' }
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-            -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
             -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet | Out-Null
         # Filtered on what the call CARRIES, not on whether -Quiet was passed. An unbound switch
         # inside a ParameterFilter is a scope-resolution question -- $false, or the caller's own
@@ -699,7 +699,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 1; StillSurviving = 0 } }
         Mock Get-PSMutationAnnotationHost { 'GitHub' }
         $s = Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-            -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
             -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet
         $s.NowKilled | Should-Be 1
     }
@@ -721,7 +721,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 0; StillSurviving = 1 } }
         Mock Get-PSMutationAnnotationHost { $null }
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-            -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
             -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') -Quiet | Out-Null
         # The same filter as its pair above, so the two read as one claim about one thing.
         Should-NotInvoke Write-PSMutationOutput -ParameterFilter {
@@ -740,7 +740,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 0 } }
 
         Invoke-PSMutationRecheckRun -RecheckFrom $script:reportFile -Candidates @('a') -Plan $script:plan `
-            -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
+            -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 5 `
             -Spare $script:spare -SandboxRoot $TestDrive -ReportPath (Join-Path $TestDrive 'out.json') | Out-Null
 
         Should-Invoke Write-PSMutationOutput -Exactly 1 -ParameterFilter { $Lines.Text -match 'Rechecking 2 previous survivor' }
@@ -764,7 +764,7 @@ Describe 'a recheck sizes each deadline as a full run does (#253)' {
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 0; StillSurviving = 0 } }
         $prov = @{ PerMutantTimeoutSeconds = 15 }
         $null = Invoke-PSMutationRecheckRun -RecheckFrom $report -Candidates @('a') -Plan @{ TestsByFile = @{}; AllTests = @('t.ps1'); TestFiles = @('t.ps1') } `
-            -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 15 -Spare $script:spare -SandboxRoot $TestDrive `
+            -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator') -TimeoutSeconds 15 -Spare $script:spare -SandboxRoot $TestDrive `
             -ReportPath (Join-Path $TestDrive 'out253.json') -WorkerSandbox @($TestDrive) -ProvenanceArgs $prov -Quiet
         # 10s, factor 4: 40, with TWO workers as with one (#310). The 10s were measured in both
         # workers at once; 80 was the load counted twice.
@@ -900,61 +900,61 @@ Describe 'Get-PSMutationMergeFault' {
         # The loop this exists for: write a test, re-run, fold the result back. Refusing whenever
         # a test file changed would refuse exactly that, which is why the signal is length rather
         # than a hash.
-        (Get-PSMutationMergeFault -BaselineScripts @() -CurrentScripts @() -BaselineTests $script:priorTests -CurrentTests @{ 'tests/a.Tests.ps1' = 1200 }).Count |
+        (Get-PSMutationMergeFault -BaselineFiles @() -CurrentFiles @() -BaselineTests $script:priorTests -CurrentTests @{ 'tests/a.Tests.ps1' = 1200 }).Count |
             Should-Be 0
     }
 
     It 'permits a merge when nothing changed at all' {
-        (Get-PSMutationMergeFault -BaselineScripts @() -CurrentScripts @() -BaselineTests $script:priorTests -CurrentTests @{ 'tests/a.Tests.ps1' = 1000 }).Count |
+        (Get-PSMutationMergeFault -BaselineFiles @() -CurrentFiles @() -BaselineTests $script:priorTests -CurrentTests @{ 'tests/a.Tests.ps1' = 1000 }).Count |
             Should-Be 0
     }
 
     It 'refuses when a test file SHRANK' {
         # Something was removed, and removing an assertion is what revives a mutant the baseline
         # recorded as killed -- which a recheck never looks at.
-        (Get-PSMutationMergeFault -BaselineScripts @() -CurrentScripts @() -BaselineTests $script:priorTests -CurrentTests @{ 'tests/a.Tests.ps1' = 800 }) -join ' ' |
+        (Get-PSMutationMergeFault -BaselineFiles @() -CurrentFiles @() -BaselineTests $script:priorTests -CurrentTests @{ 'tests/a.Tests.ps1' = 800 }) -join ' ' |
             Should-MatchString 'is shorter than when the baseline was written \(800 bytes against 1000\)'
     }
 
     It 'names several test files in the order of their names' {
         $prior = [pscustomobject][ordered]@{ 'tests/z.Tests.ps1' = 1; 'tests/b.Tests.ps1' = 1; 'tests/m.Tests.ps1' = 1 }
-        $faults = Get-PSMutationMergeFault -BaselineScripts @() -CurrentScripts @() -BaselineTests $prior -CurrentTests @{}
+        $faults = Get-PSMutationMergeFault -BaselineFiles @() -CurrentFiles @() -BaselineTests $prior -CurrentTests @{}
         @($faults | ForEach-Object { ($_ -split ' ')[0] }) | Should-BeCollection @('tests/b.Tests.ps1', 'tests/m.Tests.ps1', 'tests/z.Tests.ps1')
     }
 
     It 'permits a merge into a baseline that had no test files' {
-        (Get-PSMutationMergeFault -BaselineScripts @() -CurrentScripts @() -BaselineTests ([pscustomobject]@{}) -CurrentTests @{ 'tests/a.Tests.ps1' = 1 }).Count | Should-Be 0
+        (Get-PSMutationMergeFault -BaselineFiles @() -CurrentFiles @() -BaselineTests ([pscustomobject]@{}) -CurrentTests @{ 'tests/a.Tests.ps1' = 1 }).Count | Should-Be 0
     }
 
     It 'refuses when a test file is gone' {
-        (Get-PSMutationMergeFault -BaselineScripts @() -CurrentScripts @() -BaselineTests $script:priorTests -CurrentTests @{}) -join ' ' |
+        (Get-PSMutationMergeFault -BaselineFiles @() -CurrentFiles @() -BaselineTests $script:priorTests -CurrentTests @{}) -join ' ' |
             Should-MatchString 'was in the baseline and is gone'
     }
 
     It 'refuses a baseline that predates the field' {
         # An older report says nothing about its tests, so there is no way to tell whether a
         # carried-over status still holds. Silence is not consent.
-        (Get-PSMutationMergeFault -BaselineScripts @() -CurrentScripts @() -BaselineTests $null -CurrentTests @{ 'tests/a.Tests.ps1' = 1000 }) -join ' ' |
+        (Get-PSMutationMergeFault -BaselineFiles @() -CurrentFiles @() -BaselineTests $null -CurrentTests @{ 'tests/a.Tests.ps1' = 1000 }) -join ' ' |
             Should-MatchString 'records nothing about its test files'
     }
 
     It 'ignores a test file that is new since the baseline' {
         # Adding a test cannot revive a mutant the baseline killed, so a file the baseline never
         # saw is not a reason to refuse.
-        (Get-PSMutationMergeFault -BaselineScripts @() -CurrentScripts @() -BaselineTests $script:priorTests `
+        (Get-PSMutationMergeFault -BaselineFiles @() -CurrentFiles @() -BaselineTests $script:priorTests `
                 -CurrentTests @{ 'tests/a.Tests.ps1' = 1000; 'tests/new.Tests.ps1' = 50 }).Count | Should-Be 0
     }
 
     It 'refuses when another script that a test can run changed, and permits it when none did' {
         $was = [pscustomobject]@{ file = 'tests/helper.ps1'; hash = 'h1' }
         $now = [pscustomobject]@{ file = 'tests/helper.ps1'; hash = 'h2' }
-        $ask = @{ BaselineTests = $script:priorTests; CurrentTests = @{ 'tests/a.Tests.ps1' = 1000 }; BaselineScripts = @($was) }
-        (Get-PSMutationMergeFault @ask -CurrentScripts @($was)).Count | Should-Be 0
-        (Get-PSMutationMergeFault @ask -CurrentScripts @($now)) -join ' ' | Should-MatchString 'are changed: tests/helper\.ps1$'
+        $ask = @{ BaselineTests = $script:priorTests; CurrentTests = @{ 'tests/a.Tests.ps1' = 1000 }; BaselineFiles = @($was) }
+        (Get-PSMutationMergeFault @ask -CurrentFiles @($was)).Count | Should-Be 0
+        (Get-PSMutationMergeFault @ask -CurrentFiles @($now)) -join ' ' | Should-MatchString 'are changed: tests/helper\.ps1$'
     }
 }
 
-Describe 'Get-PSMutationScriptHash' {
+Describe 'Get-PSMutationOtherFileHash' {
     BeforeAll {
         function script:ScriptTree([hashtable]$Files) {
             $root = Join-Path $TestDrive ([System.Guid]::NewGuid().ToString('N'))
@@ -967,14 +967,19 @@ Describe 'Get-PSMutationScriptHash' {
         }
     }
 
-    It 'lists every script and module but the given ones, sorted by the whole path' {
+    It 'lists every file of any kind but the given ones, sorted by the whole path' {
         $root = ScriptTree @{
             'src/b.ps1' = 'b'; 'src/a.psm1' = ''; 'src/m.psd1' = ''; 'src/data.json' = ''; 'src/folder.ps1/data.json' = ''
             'tests/a.Tests.ps1' = ''; 'tests/helper.ps1' = ''; 'c.ps1' = ''; 'src/mutated.ps1' = ''
         }
-        $rows = Get-PSMutationScriptHash -SandboxRoot $root -Exclude (Join-Path $root 'tests/a.Tests.ps1'), (Join-Path $root 'src/mutated.ps1')
-        $rows.file | Should-BeCollection @('c.ps1', 'src/a.psm1', 'src/b.ps1', 'tests/helper.ps1')
+        $rows = Get-PSMutationOtherFileHash -SandboxRoot $root -Exclude (Join-Path $root 'tests/a.Tests.ps1'), (Join-Path $root 'src/mutated.ps1')
+        $rows.file | Should-BeCollection @('c.ps1', 'src/a.psm1', 'src/b.ps1', 'src/data.json', 'src/folder.ps1/data.json', 'src/m.psd1', 'tests/helper.ps1')
         $rows[2].hash | Should-Be (Get-PSMutationSourceHash -Path (Join-Path $root 'src/b.ps1'))
+    }
+
+    It 'leaves out what is in a .git folder, and nothing with a name like it' {
+        $root = ScriptTree @{ '.git/index' = ''; 'src/pkg/.git/refs/x' = ''; 'src/a.git/x' = ''; 'src/.gitignore' = ''; 'src/git/x' = '' }
+        (Get-PSMutationOtherFileHash -SandboxRoot $root -Exclude @()).file | Should-BeCollection @('src/a.git/x', 'src/.gitignore', 'src/git/x') -IgnoreOrder
     }
 
     It 'lists a hidden script and one in a hidden folder' {
@@ -984,7 +989,7 @@ Describe 'Get-PSMutationScriptHash' {
             $full = Join-Path $root $p
             [System.IO.File]::SetAttributes($full, [System.IO.File]::GetAttributes($full) -bor [System.IO.FileAttributes]::Hidden)
         }
-        (Get-PSMutationScriptHash -SandboxRoot $root -Exclude @()).file |
+        (Get-PSMutationOtherFileHash -SandboxRoot $root -Exclude @()).file |
             Should-BeCollection @('src/a.ps1', 'tests/.helper.ps1', 'tests/.lib/more.ps1') -IgnoreOrder
     }
 
@@ -992,23 +997,49 @@ Describe 'Get-PSMutationScriptHash' {
         # On Linux a helper beside a mutated file of almost the same name would be left out.
         $root = ScriptTree @{ 'src/foo.ps1' = '' }
         $ask = @{ SandboxRoot = $root; Exclude = (Join-Path $root 'src/Foo.ps1') }
-        (Get-PSMutationScriptHash @ask -CaseSensitive $true).Count | Should-Be 1
-        (Get-PSMutationScriptHash @ask -CaseSensitive $false).Count | Should-Be 0
-        (Get-PSMutationScriptHash @ask).Count | Should-Be ($IsLinux ? 1 : 0)
+        (Get-PSMutationOtherFileHash @ask -CaseSensitive $true).Count | Should-Be 1
+        (Get-PSMutationOtherFileHash @ask -CaseSensitive $false).Count | Should-Be 0
+        (Get-PSMutationOtherFileHash @ask).Count | Should-Be ($IsLinux ? 1 : 0)
     }
 
     It 'gives a list also with one script, and with none' {
         $root = ScriptTree @{ 'src/a.ps1' = '' }
-        $one = Get-PSMutationScriptHash -SandboxRoot $root -Exclude @()
+        $one = Get-PSMutationOtherFileHash -SandboxRoot $root -Exclude @()
         ($one -is [array]) | Should-BeTrue
         $one.Count | Should-Be 1
-        $none = Get-PSMutationScriptHash -SandboxRoot $root -Exclude (Join-Path $root 'src/a.ps1')
+        $none = Get-PSMutationOtherFileHash -SandboxRoot $root -Exclude (Join-Path $root 'src/a.ps1')
         ($none -is [array]) | Should-BeTrue
         $none.Count | Should-Be 0
     }
 }
 
-Describe 'Get-PSMutationScriptFault' {
+Describe 'Get-PSMutationOwnFile' {
+    BeforeAll {
+        $script:ownRoot = (Resolve-Path -LiteralPath $TestDrive).ProviderPath
+        $script:ownConfig = Join-Path $script:ownRoot 'own.json'
+        Set-Content -LiteralPath $script:ownConfig -Value '{}'
+        function script:OwnNames($Cfg) {
+            foreach ($f in Get-PSMutationOwnFile -Cfg ([pscustomobject]$Cfg) -ConfigFile $script:ownConfig -SourceRoot $script:ownRoot) {
+                [System.IO.Path]::GetRelativePath($script:ownRoot, $f).Replace('\', '/')
+            }
+        }
+    }
+
+    It 'gives the config and every file that a run can write' {
+        OwnNames @{ reportPath = 'out/r.json'; sarifPath = 'out/s.sarif'; mutationTestingReportPath = 'out/m.json'; survivorBaseline = 'b.json' } |
+            Should-BeCollection @('own.json', 'b.json', 'out/r.json', 'out/r.recheck.json', 'out/r.changed.json',
+                'out/s.sarif', 'out/s.changed.sarif', 'out/m.json', 'out/m.changed.json') -IgnoreOrder
+    }
+
+    It 'gives the default report, and nothing for an output the config does not ask for' {
+        $names = @(OwnNames @{})
+        $names.Count | Should-Be 4
+        $names[0] | Should-Be 'own.json'
+        @($names | Where-Object { $_ -like '*.json' }).Count | Should-Be 4
+    }
+}
+
+Describe 'Get-PSMutationOtherFileFault' {
     BeforeAll {
         function script:Scripts([string[]]$Row) {
             # 'path=hash' each.
@@ -1018,32 +1049,32 @@ Describe 'Get-PSMutationScriptFault' {
 
     It 'gives nothing when every script is the same, and when there is none' {
         $rows = @(Scripts 'a.ps1=1', 'b.ps1=2')
-        (Get-PSMutationScriptFault -Prior $rows -Current $rows -CurrentTests @{}).Count | Should-Be 0
-        (Get-PSMutationScriptFault -Prior @() -Current @() -CurrentTests @{}).Count | Should-Be 0
+        (Get-PSMutationOtherFileFault -Prior $rows -Current $rows -CurrentTests @{}).Count | Should-Be 0
+        (Get-PSMutationOtherFileFault -Prior @() -Current @() -CurrentTests @{}).Count | Should-Be 0
     }
 
     It 'names what changed, what is new and what is gone, each by its own word' {
-        $faults = Get-PSMutationScriptFault -Prior @(Scripts 'same.ps1=1', 'edited.ps1=1', 'left.ps1=1') `
+        $faults = Get-PSMutationOtherFileFault -Prior @(Scripts 'same.ps1=1', 'edited.ps1=1', 'left.ps1=1') `
             -Current @(Scripts 'same.ps1=1', 'edited.ps1=2', 'added.ps1=1') -CurrentTests @{}
         $faults | Should-BeCollection @(
-            'since that report was written, these scripts that a test can run are changed: edited.ps1'
-            'since that report was written, these scripts that a test can run are new: added.ps1'
-            'since that report was written, these scripts that a test can run are gone: left.ps1')
+            'since that report was written, these files that a test can run or read are changed: edited.ps1'
+            'since that report was written, these files that a test can run or read are new: added.ps1'
+            'since that report was written, these files that a test can run or read are gone: left.ps1')
     }
 
     It 'does not call a script gone that is a mapped test file now' {
         $prior = @(Scripts 'tests/new.Tests.ps1=1', 'left.ps1=1')
-        (Get-PSMutationScriptFault -Prior $prior -Current @() -CurrentTests @{ 'tests/new.Tests.ps1' = 10 }) |
-            Should-BeCollection @('since that report was written, these scripts that a test can run are gone: left.ps1')
+        (Get-PSMutationOtherFileFault -Prior $prior -Current @() -CurrentTests @{ 'tests/new.Tests.ps1' = 10 }) |
+            Should-BeCollection @('since that report was written, these files that a test can run or read are gone: left.ps1')
     }
 
     It 'takes two names that differ only in capitals for two files' {
-        (Get-PSMutationScriptFault -Prior @(Scripts 'a.ps1=1', 'A.ps1=2') -Current @(Scripts 'A.ps1=2', 'a.ps1=3') -CurrentTests @{}) |
-            Should-BeCollection @('since that report was written, these scripts that a test can run are changed: a.ps1')
+        (Get-PSMutationOtherFileFault -Prior @(Scripts 'a.ps1=1', 'A.ps1=2') -Current @(Scripts 'A.ps1=2', 'a.ps1=3') -CurrentTests @{}) |
+            Should-BeCollection @('since that report was written, these files that a test can run or read are changed: a.ps1')
     }
 
-    It 'refuses a report that records no scripts' {
-        (Get-PSMutationScriptFault -Prior $null -Current @() -CurrentTests @{}) -join ' ' | Should-MatchString '^that report records nothing about the scripts'
+    It 'refuses a report that records no other files' {
+        (Get-PSMutationOtherFileFault -Prior $null -Current @() -CurrentTests @{}) -join ' ' | Should-MatchString '^that report records nothing about the other files'
     }
 }
 
@@ -1111,7 +1142,7 @@ Describe 'Get-PSMutationSingleRunFault' {
             Should-BeLikeString 'that report counts 1 mutant*carried over. Run the full set once, then merge into its report.'
         Mock Test-PSMutationRecheckCompatible { , @() }
         $report.mode = 'Partial'
-        Get-PSMutationResumeFault -Report $report -SourceHashes @{} -Operators @() -CurrentTests @{} -CurrentScripts @() |
+        Get-PSMutationResumeFault -Report $report -SourceHashes @{} -Operators @() -CurrentTests @{} -CurrentFiles @() |
             Should-BeLikeString 'that report counts 1 mutant*carried over. Run the full set to start over.'
     }
 }
@@ -1322,7 +1353,7 @@ Describe 'Get-PSMutationMergedBaseline' {
         $base | Add-Member -NotePropertyName testFiles -NotePropertyValue ([pscustomobject]@{ 't.ps1' = 100 })
         $doc = Get-PSMutationMergedBaseline -Baseline $base -Rechecked $script:killedOne -TestFileLength @{ 't.ps1' = 150 } -MergedAt '2026-12-29T10:00:00Z'
         $doc.testFiles.'t.ps1' | Should-Be 150
-        (Get-PSMutationMergeFault -BaselineTests $doc.testFiles -CurrentTests @{ 't.ps1' = 100 } -BaselineScripts @() -CurrentScripts @()).Count | Should-Be 1
+        (Get-PSMutationMergeFault -BaselineTests $doc.testFiles -CurrentTests @{ 't.ps1' = 100 } -BaselineFiles @() -CurrentFiles @()).Count | Should-Be 1
     }
 
     It 'says when the merge happened, and keeps the time of the run that measured the rest' {
@@ -1428,6 +1459,13 @@ Describe 'Get-PSMutationTestFileLength' {
         $map['tests/there.Tests.ps1'] | Should-Be 1
     }
 
+    It 'records a hidden file, or a merge does not see that an assertion was removed from it' {
+        $f = Join-Path $TestDrive ".$([System.Guid]::NewGuid().ToString('N')).Tests.ps1"
+        Set-Content -LiteralPath $f -Value 'xyz' -NoNewline
+        [System.IO.File]::SetAttributes($f, [System.IO.FileAttributes]::Hidden)
+        @((Get-PSMutationTestFileLength -Path @($f) -SandboxRoot $TestDrive).Values) | Should-BeCollection @(3)
+    }
+
     It 'keys relative to the sandbox, so two runs can be compared' {
         # The absolute path carries the run's pid and its random sandbox token, so a map keyed
         # that way can never match a later run's -- measured, the merge gate saw a baseline whose
@@ -1509,13 +1547,13 @@ Describe 'Get-PSMutationResumeFault' {
         $script:okTests = @{ 'tests/a.Tests.ps1' = 100 }
         function script:PartialFor([hashtable]$Over = @{}) {
             $d = @{ mode = 'Partial'; producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{ 'a.ps1' = 'h1' }
-                operators = @('BinaryOperator'); scripts = @(); testFiles = [pscustomobject]@{ 'tests/a.Tests.ps1' = 100 }
+                operators = @('BinaryOperator'); otherFiles = @(); testFiles = [pscustomobject]@{ 'tests/a.Tests.ps1' = 100 }
                 killersFirst = $false }
             foreach ($k in $Over.Keys) { $d[$k] = $Over[$k] }
             return [pscustomobject]$d
         }
         function script:ResumeFaultFor($Report) {
-            Get-PSMutationResumeFault -Report $Report -CurrentScripts @() -SourceHashes $script:okHashes `
+            Get-PSMutationResumeFault -Report $Report -CurrentFiles @() -SourceHashes $script:okHashes `
                 -Operators @('BinaryOperator') -CurrentTests $script:okTests
         }
     }
@@ -1553,21 +1591,21 @@ Describe 'Get-PSMutationResumeFault' {
         # verdict in the report, and adding a test cannot revive a mutant the earlier run killed
         # -- editing or deleting one can, and a resume never re-looks. Same decision
         # -MergeIntoBaseline uses, asked unchanged.
-        Get-PSMutationResumeFault -Report (script:PartialFor) -CurrentScripts @() -SourceHashes $script:okHashes `
+        Get-PSMutationResumeFault -Report (script:PartialFor) -CurrentFiles @() -SourceHashes $script:okHashes `
             -Operators @('BinaryOperator') -CurrentTests @{ 'tests/a.Tests.ps1' = 40 } |
             Should-MatchString 'carries those verdicts over without re-running them'
     }
 
     It 'refuses when a helper that the tests run is another one now' {
-        script:ResumeFaultFor (script:PartialFor @{ scripts = @([pscustomobject]@{ file = 'tests/h.ps1'; hash = '1' }) }) |
-            Should-Be ('since that report was written, these scripts that a test can run are gone: tests/h.ps1. ' +
+        script:ResumeFaultFor (script:PartialFor @{ otherFiles = @([pscustomobject]@{ file = 'tests/h.ps1'; hash = '1' }) }) |
+            Should-Be ('since that report was written, these files that a test can run or read are gone: tests/h.ps1. ' +
                 'A resume carries those verdicts over without re-running them.')
     }
 
     It 'refuses a report whose kills killersFirst can have decided, whatever the tests did since' {
         # The test file shrank as well. No edit to it can make those kills right, so that is not what
         # the reader is sent to look at.
-        Get-PSMutationResumeFault -Report (script:PartialFor @{ killersFirst = $true }) -CurrentScripts @() -SourceHashes $script:okHashes `
+        Get-PSMutationResumeFault -Report (script:PartialFor @{ killersFirst = $true }) -CurrentFiles @() -SourceHashes $script:okHashes `
             -Operators @('BinaryOperator') -CurrentTests @{ 'tests/a.Tests.ps1' = 40 } |
             Should-BeLikeString 'that report was made with killersFirst on*carried over. Run the full set to start over.'
     }
@@ -1575,7 +1613,7 @@ Describe 'Get-PSMutationResumeFault' {
     It 'ALLOWS a test file that grew, or the loop this serves would be refused' {
         # Growth permits rather than certifies -- see Get-PSMutationMergeFault. Paired with the
         # shrink case above so neither can pass by the guard being inert.
-        Get-PSMutationResumeFault -Report (script:PartialFor) -CurrentScripts @() -SourceHashes $script:okHashes `
+        Get-PSMutationResumeFault -Report (script:PartialFor) -CurrentFiles @() -SourceHashes $script:okHashes `
             -Operators @('BinaryOperator') -CurrentTests @{ 'tests/a.Tests.ps1' = 400 } | Should-Be ''
     }
 
@@ -1584,7 +1622,7 @@ Describe 'Get-PSMutationResumeFault' {
         # its verdicts carried over at all, so complaining about a test file first would send the
         # reader to look at the wrong thing.
         Get-PSMutationResumeFault -Report (script:PartialFor @{ operators = @('BooleanLiteral') }) `
-            -CurrentScripts @() -SourceHashes $script:okHashes -Operators @('BinaryOperator') `
+            -CurrentFiles @() -SourceHashes $script:okHashes -Operators @('BinaryOperator') `
             -CurrentTests @{ 'tests/a.Tests.ps1' = 40 } | Should-MatchString 'operator set changed'
     }
 }
@@ -1604,7 +1642,7 @@ Describe 'Get-PSMutationResumeState' {
         }
         function script:StateFor([string]$Path) {
             Get-PSMutationResumeState -ResumeFrom $Path -Candidates $script:sCands -Plan $script:sPlan `
-                -SandboxRoot $script:sRoot -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator')
+                -SandboxRoot $script:sRoot -SourceHashes @{} -OtherFiles @() -Operators @('BinaryOperator')
         }
     }
     AfterAll { Remove-Item $script:sRoot -Recurse -Force -ErrorAction SilentlyContinue }
@@ -1629,7 +1667,7 @@ Describe 'Get-PSMutationResumeState' {
     ) {
         # An earlier version wrote no such field, and an unknown is not a promise.
         $doc = [pscustomobject]@{
-            mode = 'Partial'; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; scripts = @(); testFiles = [pscustomobject]@{}; killersFirst = $false
+            mode = 'Partial'; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; otherFiles = @(); testFiles = [pscustomobject]@{}; killersFirst = $false
             mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
         }
         if ($Recorded -ne 'not recorded') { $doc | Add-Member -NotePropertyName killersComplete -NotePropertyValue $Expected }
@@ -1639,7 +1677,7 @@ Describe 'Get-PSMutationResumeState' {
     It 'narrows the candidates and carries the recorded rows' {
         $path = script:WriteResumeReport ([pscustomobject]@{
                 mode = 'Partial'; operators = @('BinaryOperator')
-                producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; scripts = @(); testFiles = [pscustomobject]@{}; killersFirst = $false
+                producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; otherFiles = @(); testFiles = [pscustomobject]@{}; killersFirst = $false
                 mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
             })
         $s = script:StateFor $path
@@ -1651,7 +1689,7 @@ Describe 'Get-PSMutationResumeState' {
     It 'says what it is doing, because a resumed run is otherwise indistinguishable from a short one' {
         $path = script:WriteResumeReport ([pscustomobject]@{
                 mode = 'Partial'; operators = @('BinaryOperator')
-                producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; scripts = @(); testFiles = [pscustomobject]@{}; killersFirst = $false
+                producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; otherFiles = @(); testFiles = [pscustomobject]@{}; killersFirst = $false
                 mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
             })
         $line = @((script:StateFor $path).Lines)[0]
@@ -1663,7 +1701,7 @@ Describe 'Get-PSMutationResumeState' {
 
     It 'refuses a report that does not record killersFirst' {
         $path = script:WriteResumeReport ([pscustomobject]@{
-                mode = 'Partial'; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; scripts = @(); testFiles = [pscustomobject]@{}
+                mode = 'Partial'; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; otherFiles = @(); testFiles = [pscustomobject]@{}
                 mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
             })
         { script:StateFor $path } | Should-Throw -ExceptionMessage 'Cannot resume from*does not record whether killersFirst was on*'

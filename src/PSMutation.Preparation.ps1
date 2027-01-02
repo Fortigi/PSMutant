@@ -175,7 +175,8 @@ function Get-PSMutationTestFileMap {
     [OutputType([System.Collections.Generic.Dictionary[string, string[]]])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path)
-    # Names that differ only in capitals are two files on Linux.
+    # Keyed exactly, on every system: names that differ only in capitals are two files on Linux, and elsewhere
+    # both spellings lead to the same files.
     $map = [System.Collections.Generic.Dictionary[string, string[]]]::new()
     foreach ($p in $Path) {
         $map[$p] = [string[]]@(
