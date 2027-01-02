@@ -35,7 +35,7 @@
 # The first version that numbers mutants as this one does. A report names a mutant by its number, and a change
 # in which code gets mutants moves the numbers with no change in the source or the operators. Move this
 # with every such change.
-$script:PSMutationNumberedSince = [version]'0.12.0'
+$script:PSMutationNumberedSince = [version]'0.12.1'
 
 function Get-PSMutationSourceHash {
     # SHA256 of a file's bytes, lowercase hex. Used to prove the source a report

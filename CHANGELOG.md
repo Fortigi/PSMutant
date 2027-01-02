@@ -1,3 +1,32 @@
+## [0.12.1] - 2027-01-02
+
+### For consumers
+
+**A hidden file in `mutate` is refused when the run looks at covered lines.** Pester does not measure such a file, so
+every mutant in it was skipped as if no test reached it. Make the file visible, leave it out of `mutate`, or
+set `coveredLinesOnly` to false. Most runs on Linux meet this only for a file with a dot in front of its name.
+
+**A run from `Env:`, `Function:` or another place without files says so when a path is not written out in full.** It stopped
+on a parameter of `Get-Content` that the reader never gave. This holds for `-ConfigFile`, `-SourceRoot`, `-RecheckFrom`
+and `-ResumeFrom`.
+
+**A run goes on when Windows refuses to start a worker process once.** A start that failed with "Access is denied", for example, ended
+the whole run. It is now tried again, up to three times, as for a worker that ends while it starts.
+
+**A link in `sandboxSubtrees` to another drive is no longer refused because two folders have the same times.** Folders made by one
+script or one unpacked archive can. The names in them must be the same too.
+
+**`SwitchParameter` leaves alone what it should.** A switch right behind the name of a command in `ignoreCalls`, such as
+`Write-Host -NoNewline`, no longer gets a mutant. And when a redirection stands in front of the switch, the
+mutant no longer takes it away too: `Get-A x > out.txt -Force` lost its file.
+
+**A script called by its path is not taken for the command it is named after.** `.\Sort-Object` runs a script, and
+was treated as `Sort-Object`. Mutants can get other numbers, so `-RecheckFrom`, `-MergeIntoBaseline` and `-ResumeFrom`
+refuse a report made by an older version. Make a new one with one run of the full set.
+
+**The message about a mutant inside an `Add-Type` call names the operator that made it.** It always said to leave out
+`StringLiteral`.
+
 ## [0.12.0] - 2027-01-02
 
 ### For consumers

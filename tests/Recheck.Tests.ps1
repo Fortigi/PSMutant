@@ -40,7 +40,7 @@ BeforeAll {
         $o = [pscustomobject]@{
             generatedFrom = 'PSMutant'
             operators     = @($Operators | Sort-Object)
-            producedBy    = [pscustomobject]@{ version = '0.12.0' }
+            producedBy    = [pscustomobject]@{ version = '0.12.1' }
             sourceHashes  = [pscustomobject]$SourceHashes
             survivors     = $Survivors
         }
@@ -130,14 +130,14 @@ Describe 'Test-PSMutationRecheckCompatible' {
     }
 
     It 'refuses a report by <By>, whose numbers name other mutants, and takes one by <Newer>' -ForEach @(
-        @{ By = '0.11.3'; Told = '0.11.3'; Newer = '0.12.0' }
+        @{ By = '0.12.0'; Told = '0.12.0'; Newer = '0.12.1' }
         @{ By = ''; Told = 'of an unknown version'; Newer = '1.0.0' }
     ) {
         # Nothing else shows it: the source and the operators are the same.
         $r = Get-FakeReport
         $r.producedBy.version = $By
         Test-PSMutationRecheckCompatible -Report $r -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('BinaryOperator') |
-            Should-Be "the report was made by PSMutant $Told, which numbers mutants in another way than versions from 0.12.0 on"
+            Should-Be "the report was made by PSMutant $Told, which numbers mutants in another way than versions from 0.12.1 on"
         $r.producedBy.version = $Newer
         (Test-PSMutationRecheckCompatible -Report $r -SourceHashes @{ 'src/a.ps1' = 'hash-a' } -Operators @('BinaryOperator')).Count | Should-Be 0
     }
@@ -847,7 +847,7 @@ Describe 'the recheck gate refuses a report about a different run' {
         function script:Rep([hashtable]$Hashes) {
             $h = [ordered]@{}
             foreach ($k in ($Hashes.Keys | Sort-Object)) { $h[$k] = $Hashes[$k] }
-            [pscustomobject]@{ schemaVersion = 1; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.0' }; sourceHashes = [pscustomobject]$h }
+            [pscustomobject]@{ schemaVersion = 1; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]$h }
         }
     }
 
@@ -1407,7 +1407,7 @@ Describe 'Get-PSMutationResumeFault' {
         $script:okHashes = @{ 'a.ps1' = 'h1' }
         $script:okTests = @{ 'tests/a.Tests.ps1' = 100 }
         function script:PartialFor([hashtable]$Over = @{}) {
-            $d = @{ mode = 'Partial'; producedBy = [pscustomobject]@{ version = '0.12.0' }; sourceHashes = [pscustomobject]@{ 'a.ps1' = 'h1' }
+            $d = @{ mode = 'Partial'; producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{ 'a.ps1' = 'h1' }
                 operators = @('BinaryOperator'); testFiles = [pscustomobject]@{ 'tests/a.Tests.ps1' = 100 }
                 killersFirst = $false }
             foreach ($k in $Over.Keys) { $d[$k] = $Over[$k] }
@@ -1522,7 +1522,7 @@ Describe 'Get-PSMutationResumeState' {
     ) {
         # An earlier version wrote no such field, and an unknown is not a promise.
         $doc = [pscustomobject]@{
-            mode = 'Partial'; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.0' }; sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}; killersFirst = $false
+            mode = 'Partial'; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}; killersFirst = $false
             mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
         }
         if ($Recorded -ne 'not recorded') { $doc | Add-Member -NotePropertyName killersComplete -NotePropertyValue $Expected }
@@ -1532,7 +1532,7 @@ Describe 'Get-PSMutationResumeState' {
     It 'narrows the candidates and carries the recorded rows' {
         $path = script:WriteResumeReport ([pscustomobject]@{
                 mode = 'Partial'; operators = @('BinaryOperator')
-                producedBy = [pscustomobject]@{ version = '0.12.0' }; sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}; killersFirst = $false
+                producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}; killersFirst = $false
                 mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
             })
         $s = script:StateFor $path
@@ -1544,7 +1544,7 @@ Describe 'Get-PSMutationResumeState' {
     It 'says what it is doing, because a resumed run is otherwise indistinguishable from a short one' {
         $path = script:WriteResumeReport ([pscustomobject]@{
                 mode = 'Partial'; operators = @('BinaryOperator')
-                producedBy = [pscustomobject]@{ version = '0.12.0' }; sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}; killersFirst = $false
+                producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}; killersFirst = $false
                 mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
             })
         $line = @((script:StateFor $path).Lines)[0]
@@ -1556,7 +1556,7 @@ Describe 'Get-PSMutationResumeState' {
 
     It 'refuses a report that does not record killersFirst' {
         $path = script:WriteResumeReport ([pscustomobject]@{
-                mode = 'Partial'; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.0' }; sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}
+                mode = 'Partial'; operators = @('BinaryOperator'); producedBy = [pscustomobject]@{ version = '0.12.1' }; sourceHashes = [pscustomobject]@{}; testFiles = [pscustomobject]@{}
                 mutants = @([pscustomobject]@{ File = 'a.ps1'; Id = 1; Status = 'Killed' })
             })
         { script:StateFor $path } | Should-Throw -ExceptionMessage 'Cannot resume from*does not record whether killersFirst was on*'
