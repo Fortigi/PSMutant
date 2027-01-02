@@ -768,7 +768,7 @@ function Get-PSMutationAddTypeFault {
     )
     foreach ($cmd in $AddType) {
         if ($Candidate.StartOffset -ge $cmd.Extent.StartOffset -and $Candidate.EndOffset -le $cmd.Extent.EndOffset) {
-            "$(ConvertFrom-PSMutationSandboxPath -Path $Candidate.File -SandboxRoot $SandboxRoot):$($Candidate.Line) has a mutant inside an Add-Type call ($($Candidate.Description)), and a compiled type cannot be compiled again in the process. Leave StringLiteral out of 'operators' for this file's run."
+            "$(ConvertFrom-PSMutationSandboxPath -Path $Candidate.File -SandboxRoot $SandboxRoot):$($Candidate.Line) has a mutant inside an Add-Type call ($($Candidate.Description)), and a compiled type cannot be compiled again in the process. Leave $($Candidate.Operator) out of 'operators' for this file's run."
         }
     }
 }
@@ -859,7 +859,7 @@ function Get-PSMutationReloadFault {
           which no mutant changes.
         * a mutant inside an `Add-Type` call -- a compiled type cannot be compiled again in the
           process, so the mutant's Add-Type fails with "already exists" and the old type stays.
-          Only the opt-in StringLiteral operator reaches the source text of such a call.
+          StringLiteral reaches the source text of such a call, and other operators its other arguments.
 
         A refusal rather than a quiet guess, because both produce verdicts about code that did not
         run. Named by file and line, relative to the source root.
@@ -1119,13 +1119,27 @@ function Assert-PSMutationWorkerGreen {
         if ($fault) { throw $fault }
         $bySuite[$suite -join "`n"] = $clock.Elapsed.TotalSeconds
     }
-    # Slowest first, so suites of about the same length share a round and few workers wait.
-    $again = @($suites | Sort-Object -Property { $bySuite[$_ -join "`n"] } -Descending)
+    $again = Get-PSMutationSlowestFirst -Suite $suites -SuiteSeconds $bySuite
     for ($i = 0; $i -lt $again.Count; $i += $roots.Count) {
         $fault = Invoke-PSMutationGreenRound @round -Again -Suite @($again | Select-Object -Skip $i -First $roots.Count)
         if ($fault) { throw $fault }
     }
     return Get-PSMutationFileSecond -Candidates $Candidates -TestsByFile $TestsByFile -AllTests $AllTests -SuiteSeconds $bySuite
+}
+
+function Get-PSMutationSlowestFirst {
+    # The suites with the slowest first, so those of about the same length share a round and few workers wait. Pure.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '',
+        Justification = 'SuiteSeconds is used inside the sort key, which the analyzer does not track.')]
+    [OutputType([object[]])]
+    [CmdletBinding()]
+    param(
+        # Each suite is a list of test files.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Suite,
+        # The files of a suite, joined with a line break -> its seconds.
+        [Parameter(Mandatory)] [hashtable]$SuiteSeconds
+    )
+    return , @($Suite | Sort-Object -Property { $SuiteSeconds[$_ -join "`n"] } -Descending)
 }
 
 function Get-PSMutationFileSecond {

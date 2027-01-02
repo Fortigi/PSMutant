@@ -95,6 +95,12 @@ Describe 'Get-PSMutationIncrementalKey' {
         Get-PSMutationIncrementalKey -Path 'src/b.ps1', 'src/a.ps1', 'src/a.ps1' -SandboxRoot $script:kt | Should-Be $k
     }
 
+    It 'counts two files whose names differ only in capitals as two' {
+        # On Linux they are. With one left out, a change to it would leave an old verdict standing.
+        $one = Get-PSMutationIncrementalKey -Path 'src/a.ps1', 'src/gone.ps1' -SandboxRoot $script:kt
+        Get-PSMutationIncrementalKey -Path 'src/a.ps1', 'src/gone.ps1', 'src/Gone.ps1' -SandboxRoot $script:kt | Should-NotBe $one
+    }
+
     It 'is the SHA-256 of one path=hash line per file, sorted, joined by newlines' {
         # Pinned to the exact value: a report written by one PSMutant is read by the next, so the
         # recipe is a format, not a detail.
@@ -554,6 +560,9 @@ Describe 'Get-PSMutationSuiteDependency' {
         Mock Get-PSMutationExecutedFile { foreach ($n in 'c', 'a', 'c', 'b') { Join-Path $SandboxRoot "src/$n.ps1" } }
         Get-PSMutationSuiteDependency -Suite @((Join-Path $root 't.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root |
             Should-BeCollection @('src/a.ps1', 'src/b.ps1', 'src/c.ps1')
+        # Two files on Linux.
+        Mock Get-PSMutationExecutedFile { foreach ($n in 'a', 'A') { Join-Path $SandboxRoot "src/$n.ps1" } }
+        @(Get-PSMutationSuiteDependency -Suite @((Join-Path $root 't.Tests.ps1')) -Source @('src/a.ps1') -SandboxRoot $root).Count | Should-Be 2
     }
 
     It 'runs nothing when there is no source to measure' {

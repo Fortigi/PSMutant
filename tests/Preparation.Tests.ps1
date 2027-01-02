@@ -1167,12 +1167,16 @@ Describe 'Get-PSMutationReloadFault (#249)' {
         $inside = $src.IndexOf("'public")
         $after = $src.IndexOf("'after'")
         $cands = @(
-            [pscustomobject]@{ File = $m; Line = 2; StartOffset = $inside; EndOffset = $inside + 5; Description = 'inside' }
+            [pscustomobject]@{ File = $m; Line = 2; StartOffset = $inside; EndOffset = $inside + 5; Description = 'inside'; Operator = 'StringLiteral' }
             [pscustomobject]@{ File = $m; Line = 3; StartOffset = $after; EndOffset = $after + 7; Description = 'outside' }
         )
         $f = Get-PSMutationReloadFault -MutateFiles @($m) -TestFiles @() -Candidates $cands -SandboxRoot $script:box
         $f | Should-BeLikeString "*`n  src/t.ps1:2 has a mutant inside an Add-Type call (inside), and a compiled type cannot be compiled again in the process. Leave StringLiteral out of 'operators' for this file's run."
         $f | Should-NotBeLikeString '*(outside)*'
+        # The operator that made it, which is not always the one for texts.
+        $cands[0].Operator = 'SwitchParameter'
+        Get-PSMutationReloadFault -MutateFiles @($m) -TestFiles @() -Candidates $cands -SandboxRoot $script:box |
+            Should-BeLikeString "*Leave SwitchParameter out of 'operators'*"
     }
 
     It 'finds an Add-Type call inside a function body, where it usually lives, also with its module' {
@@ -1576,7 +1580,7 @@ Describe 'Invoke-PSMutationBaseline, one Pester run for each test file' {
 
     It 'splits a folder into its test files, and runs a file that is named beside it once' {
         $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path (Join-Path $dir 'sub'), (Join-Path $dir 'none') | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $dir 'sub'), (Join-Path $dir 'none'), (Join-Path $dir 'folder.Tests.ps1') | Out-Null
         foreach ($n in 'one.Tests.ps1', 'helper.ps1', 'sub/two.Tests.ps1') { Set-Content -LiteralPath (Join-Path $dir $n) -Value '#' }
         $one = Join-Path $dir 'one.Tests.ps1'
         $none = Join-Path $dir 'none'
@@ -1712,6 +1716,7 @@ Describe 'the schedule of the unmutated check' {
             })
         # Suite b has two test files: its time is found by both names together, not by each alone.
         $script:schedMap[(Join-Path $script:schedRoot 'src/b.ps1')] += Join-Path $script:schedRoot 'tests/b2.Tests.ps1'
+        $script:realOrder = ${function:Get-PSMutationSlowestFirst}
         function Invoke-ScheduleForTest {
             param([string[]]$WorkerSandbox, [object[]]$Candidates = $script:schedCand)
             Assert-PSMutationWorkerGreen -TypeFile (TypeFileOf) -Candidates $Candidates -TestsByFile $script:schedMap -AllTests @() `
@@ -1727,11 +1732,11 @@ Describe 'the schedule of the unmutated check' {
             $shell | Add-Member -MemberType ScriptMethod -Name BeginInvoke -Value { $script:log.Add("start $($this.Name)"); 'started' }
             [pscustomobject]@{ WorkerId = $WorkerId; Suite = $Suite; Shell = $shell; Async = $null; Clock = [System.Diagnostics.Stopwatch]::new(); Run = $null }
         }
-        # Suite b is the slowest, so the second pass starts with it.
+        # The order is given, because a time measured here depends on how busy the machine is.
+        Mock Get-PSMutationSlowestFirst { , (@($Suite | Select-Object -Skip 1) + , $Suite[0]) }
         Mock Wait-PSMutationGreenJob {
             foreach ($j in $Job) {
                 $script:log.Add("read $($j.Shell.Name) $($j.Async) $($j.Clock.IsRunning)")
-                if ($j.Suite[0] -like '*b.Tests.ps1') { Start-Sleep -Milliseconds 60 }
                 $j.Run = [pscustomobject]@{ Result = 'Passed'; Ran = 1; Killers = @() }
             }
         }
@@ -1750,10 +1755,19 @@ Describe 'the schedule of the unmutated check' {
         # workers, because by then each of them has run every suite.
         $null = Invoke-ScheduleForTest -WorkerSandbox @('w1')
         $started = @($script:log | Where-Object { $_ -like 'start *' } | ForEach-Object { $_ -replace 'start ' })
-        (@($started | Select-Object -First 7) -join ',') | Should-Be 'a0,a1,b0,b1,c0,c1,b0'
-        $started.Count | Should-Be 9
-        (@($started | Select-Object -Skip 6 | ForEach-Object { $_[0] } | Sort-Object) -join ',') | Should-Be 'a,b,c'
-        (@($started | Select-Object -Skip 6 | ForEach-Object { $_[1] }) -join ',') | Should-Be '0,1,0'
+        ($started -join ',') | Should-Be 'a0,a1,b0,b1,c0,c1,b0,c1,a0'
+        # By the times it measured, under the names that the order looks them up by.
+        Should-Invoke Get-PSMutationSlowestFirst -Exactly 1 -ParameterFilter {
+            $SuiteSeconds.Count -eq 3 -and @($Suite | Where-Object { $SuiteSeconds[$_ -join "`n"] -gt 0 }).Count -eq 3
+        }
+    }
+
+    It 'puts the slowest suite first' {
+        # Away from the mock above, which counts for the whole block.
+        $order = & $script:realOrder -Suite @(@('a'), @('b', 'b2'), @('c')) -SuiteSeconds @{ 'a' = 1.0; "b`nb2" = 3.0; 'c' = 2.0 }
+        (@($order | ForEach-Object { $_ -join '+' }) -join ',') | Should-Be 'b+b2,c,a'
+        $none = & $script:realOrder -Suite @() -SuiteSeconds @{}
+        $none.Count | Should-Be 0
     }
 
     It 'takes the time of a suite from the first pass only' {

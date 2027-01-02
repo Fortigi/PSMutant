@@ -109,6 +109,15 @@ Describe 'the real path of a file' {
         { Get-SharedLink -Path (Join-Path $script:links 'lnk') } | Should-Throw -ExceptionMessage 'asked'
     }
 
+    It 'finds a hidden link too' {
+        # A name with a dot is hidden by itself on Linux only.
+        $hidden = Join-Path $script:links '.hid'
+        LinkTo $hidden (Join-Path $script:links 'src')
+        if ($IsWindows) { (Get-Item -LiteralPath $hidden -Force).Attributes += 'Hidden' }
+        { Get-Item -LiteralPath $hidden -ErrorAction Stop } | Should-Throw
+        (Get-SharedLink -Path $hidden -ErrorAction Stop).Target | Should-Be (Join-Path $script:links 'src')
+    }
+
     It 'tells a <Type> from the other kind of link, and gives where it points' -ForEach @(
         @{ Type = 'Junction'; Junction = $true }
         @{ Type = 'SymbolicLink'; Junction = $false }

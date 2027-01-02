@@ -1,6 +1,6 @@
 @{
     RootModule        = 'PSMutant.psm1'
-    ModuleVersion     = '0.12.0'
+    ModuleVersion     = '0.12.1'
     GUID              = '9c19f399-e58d-4087-829a-22e5a7ec3282'
     Author            = 'Fortigi'
     CompanyName       = 'Fortigi'
@@ -40,29 +40,17 @@
             Tags         = @('mutation-testing', 'testing', 'pester', 'ast', 'quality', 'test-quality', 'coverage')
             LicenseUri   = 'https://github.com/Fortigi/PSMutant/blob/main/LICENSE'
             ProjectUri   = 'https://github.com/Fortigi/PSMutant'
-            ReleaseNotes = 'PSMutant 0.12.0
+            ReleaseNotes = 'PSMutant 0.12.1
 
-- Your score can go down without a change in your code: the list of a foreach now gets mutants.
-- -RecheckFrom, -MergeIntoBaseline and -ResumeFrom refuse a report made by an older version.
-- Your tests no longer run in your own PowerShell session, also with one worker.
-- Mutants in a class or enum take less time with one worker.
-- A run no longer hangs when a worker process ends while it starts.
-- A run with -ChangedFile or -RecheckFrom no longer runs all your tests first.
-- What you set up by hand in your session is not there for the tests any more.
-- One worker now also needs pwsh beside the PowerShell that runs PSMutant.
-- After a cd, a test that reads a file by a relative path passes for the mutants too.
-- A run that is started from Env: or Function: works.
-- A second run in the same session finds the mutants in a class or enum again.
-- With several workers, tests run under the culture of your session.
-- PSMutant also works on Windows when PowerShell itself is in a folder with [ ] in its name.
-- -Incremental no longer reuses an old verdict after a change in a hidden script, a class or an enum.
-- A run under the execution policy AllSigned is refused at the start.
-- On a drive made with subst, a link in sandboxSubtrees to a folder above the project is refused in two more cases.
-- New operator PipelineStageRemoval, off by default.
-- New operator SwitchParameter, off by default.
-- Add-Type is recognised also when it is written with its module.
+- A hidden file in mutate is refused when the run looks at covered lines.
+- A run from Env:, Function: or another place without files says so when a path is not written out in full.
+- A run goes on when Windows refuses to start a worker process once.
+- A link in sandboxSubtrees to another drive is no longer refused because two folders have the same times.
+- SwitchParameter leaves alone what it should.
+- A script called by its path is not taken for the command it is named after.
+- The message about a mutant inside an Add-Type call names the operator that made it.
 
-Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.12.0'
+Full release notes: https://github.com/Fortigi/PSMutant/releases/tag/v0.12.1'
         }
     }
 }

@@ -151,7 +151,6 @@ function Get-PSMutationRunContext {
     # naming a path the sandbox never received is wrong whether or not anything runs.
     $missing = Get-PSMutationMissingSandboxPath -Paths (@($t.Mutate) + @($t.AllTests)) -Subtrees $Subtrees
     if ($missing) { throw $missing }
-    Assert-PSMutationVisibleTest -Tests $t.AllTests -SandboxRoot $SandboxRoot
 
     $coveredOnly = Get-PSMutationCoveredLinesOnly -Cfg $Cfg
     $baselineNeeded = Test-PSMutationBaselineNeeded -ListOnly $ListOnly.IsPresent -CoveredLinesOnly $coveredOnly
@@ -159,6 +158,7 @@ function Get-PSMutationRunContext {
     # Split into two decisions they could disagree, and one of the two disagreements evaluates
     # nothing at all -- a filter with no coverage behind it keeps no candidate.
     $coverageNeeded = Test-PSMutationCoverageNeeded -CoveredLinesOnly $coveredOnly -Recheck ([bool]$RecheckFrom)
+    Assert-PSMutationVisibleFile -Tests $t.AllTests -Mutate $t.Mutate -Coverage $coverageNeeded -SandboxRoot $SandboxRoot
     # Read from the config rather than from the selection, so the budget below is sized on the
     # concurrency the machine may see rather than on how many mutants this particular run found.
     $workers = Get-PSMutationWorkerCount -Cfg $Cfg
@@ -300,7 +300,8 @@ function Invoke-PSMutationRun {
         -Recheck ([bool]$RecheckFrom) -UpdateBaseline $UpdateBaseline.IsPresent `
         -MergeIntoBaseline $MergeIntoBaseline.IsPresent -Changed $ChangedFileBound `
         -Resume ([bool]$ResumeFrom) -Incremental $Incremental.IsPresent -ChangedFile $ChangedFile `
-        -ChangedLine $ChangedLine
+        -ChangedLine $ChangedLine `
+        -Path ([ordered]@{ '-ConfigFile' = $ConfigFile; '-RecheckFrom' = $RecheckFrom; '-ResumeFrom' = $ResumeFrom })
     if ($inputFault) { throw $inputFault }
     # The path the file system knows: .Path keeps a PowerShell drive's own name, which nothing in .NET
     # can open, and the folders above the root are then those of the drive.

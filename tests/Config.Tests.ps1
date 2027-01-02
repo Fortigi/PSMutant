@@ -973,7 +973,22 @@ Describe 'a config path answers for itself before anything uses it' {
         Mock Get-SharedRealPath { 'X:\proj' } -ParameterFilter { $Path -like '*lnk' }
         Mock Get-PSMutationPathRoot { $Path -eq 'X:\proj' ? $script:drive : 'C:' }
         Mock Get-PSMutationStamp { $Path -in 'X:\proj', $script:sameAs ? 'equal' : $Path }
+        # Not in one order, as two file systems need not list them.
+        Mock Get-PSMutationEntryName { $Folder -eq 'X:\proj' ? ('src', 'docs') : ('docs', 'src') }
         [bool](Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $script:base 'w/proj')) | Should-Be $Refused
+    }
+
+    It 'allows a link to another drive whose folder has the times of one above the project, and other names in it' {
+        $script:base = [System.IO.Path]::GetFullPath($TestDrive)
+        Mock Get-SharedRealPath { $Path }
+        Mock Get-SharedRealPath { 'X:\proj' } -ParameterFilter { $Path -like '*lnk' }
+        Mock Get-PSMutationPathRoot { $Path -eq 'X:\proj' ? 'X:' : 'C:' }
+        Mock Get-PSMutationStamp { 'equal' }
+        Mock Get-PSMutationEntryName { $Folder -eq 'X:\proj' ? ('src', 'docs') : ('src', 'tests') }
+        Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $script:base 'w/proj') | Should-BeFalsy
+        # Without the names the times decide.
+        Mock Get-PSMutationEntryName { throw 'Access is denied.' }
+        Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $script:base 'w/proj') | Should-BeTruthy
     }
 
     It 'judges a link to <Case> when the project is opened through a drive made with subst' -ForEach @(
@@ -1174,9 +1189,18 @@ Describe 'a config path answers for itself before anything uses it' {
             # A name with a dot is hidden by itself on Linux only.
             foreach ($f in '.b.Tests.ps1', '.dir') { [System.IO.File]::SetAttributes("$box/tests/$f", [System.IO.FileAttributes]::Hidden) }
             $all = [string[]]@(foreach ($f in 'a.Tests.ps1', '.b.Tests.ps1', '.dir', 'gone.Tests.ps1') { [System.IO.Path]::Combine($box, 'tests', $f) })
-            { Assert-PSMutationVisibleTest -Tests $all -SandboxRoot $box } |
+            $ask = @{ Mutate = @(); Coverage = $true; SandboxRoot = $box }
+            { Assert-PSMutationVisibleFile -Tests $all @ask } |
                 Should-Throw -ExceptionMessage "'tests' names hidden test files: tests/.b.Tests.ps1. Pester does not open a hidden file by its own path. Name the folder it is in instead, or make the file visible."
-            Should-BeNull -Actual (Assert-PSMutationVisibleTest -Tests @($all[0], $all[2]) -SandboxRoot $box)
+            Should-BeNull -Actual (Assert-PSMutationVisibleFile -Tests @($all[0], $all[2]) @ask)
+            # Pester measures no hidden file, which matters only to a run that looks at covered lines.
+            $ask.Mutate = $all
+            { Assert-PSMutationVisibleFile -Tests @() @ask } |
+                Should-Throw -ExceptionMessage "'mutate' has hidden files: tests/.b.Tests.ps1. Pester does not measure which lines of a hidden file the tests run, so every mutant in it would be skipped. Make the file visible, leave it out of 'mutate', or set 'coveredLinesOnly' to false."
+            $ask.Mutate = @($all[0], $all[2])
+            Should-BeNull -Actual (Assert-PSMutationVisibleFile -Tests @() @ask)
+            $ask.Mutate, $ask.Coverage = $all, $false
+            Should-BeNull -Actual (Assert-PSMutationVisibleFile -Tests @() @ask)
         }
         finally { Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -2163,6 +2187,33 @@ Describe 'Get-PSMutationInputFault' {
         # is actually wrong.
         $f = Fault -Root $script:ifFile -ListOnly $true -Recheck $true
         $f | Should-MatchString 'is a file, not a directory'
+    }
+
+    It 'refuses <Name> in a drive without files, before a mode conflict' -ForEach @(
+        @{ Name = '-SourceRoot'; Root = 'Env:'; Path = @{} }
+        @{ Name = '-ConfigFile'; Root = ''; Path = [ordered]@{ '-RecheckFrom' = ''; '-ConfigFile' = 'Env:c.json' } }
+    ) {
+        $fault = Get-PSMutationInputFault -SourceRoot ($Root ? $Root : $script:ifRoot) -ListOnly $true -Recheck $true `
+            -UpdateBaseline $false -MergeIntoBaseline $false -Changed $false -Path $Path
+        $fault | Should-Be "$Name '$($Root ? $Root : 'Env:c.json')' is read in PowerShell's Environment drive, which holds no files. Go to a folder first, or give the full path, on Windows with its drive letter."
+    }
+
+    It 'leaves a drive that is not there to whoever reads the path, and looks at the next one' {
+        Get-PSMutationNoFileFault -Path @{ '-ConfigFile' = 'no-such-drive:c.json' } | Should-Be ''
+        Get-PSMutationNoFileFault -Path ([ordered]@{ '-ConfigFile' = 'no-such-drive:c.json'; '-ResumeFrom' = 'Env:r.json' }) |
+            Should-BeLikeString "-ResumeFrom 'Env:r.json'*"
+        Get-PSMutationNoFileFault -Path @{ '-ConfigFile' = 'c.json' } | Should-Be ''
+    }
+
+    It 'takes full paths from a place without files, with the others left out' {
+        $ask = [ordered]@{ '-RecheckFrom' = ''; '-ConfigFile' = $script:ifFile; '-ResumeFrom' = $null }
+        Push-Location Env:
+        try {
+            Get-PSMutationNoFileFault -Path $ask | Should-Be ''
+            $ask['-ConfigFile'] = 'c.json'
+            Get-PSMutationNoFileFault -Path $ask | Should-BeLikeString "-ConfigFile 'c.json' is read in*"
+        }
+        finally { Pop-Location }
     }
 
     It 'reports a mode conflict before an empty -ChangedFile' {

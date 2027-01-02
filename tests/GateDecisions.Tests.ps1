@@ -312,10 +312,8 @@ Describe 'the suite in two processes' {
         # Exit code 0, and the tests after it never ran.
         $dir = Join-Path $TestDrive 'suite'
         $null = New-Item -ItemType Directory -Path (Join-Path $dir 'deeper')
-        # In a subfolder and hidden, where it counts too.
-        $hidden = Join-Path $dir 'deeper/.B.Tests.ps1'
-        Set-Content -LiteralPath $hidden -Value "Describe 'b' { It 'fails' { 1 | Should-Be 2 } }"
-        if ($IsWindows) { [System.IO.File]::SetAttributes($hidden, [System.IO.FileAttributes]::Hidden) }
+        # In a subfolder, where it counts too.
+        Set-Content -LiteralPath (Join-Path $dir 'deeper/B.Tests.ps1') -Value "Describe 'b' { It 'fails' { 1 | Should-Be 2 } }"
         Set-Content -LiteralPath (Join-Path $dir 'A.Tests.ps1') -Value "Describe 'a' { It 'passes' { 1 | Should-Be 1 } }"
         foreach ($file in $script:PSMutantFirstTestPart) {
             Set-Content -LiteralPath (Join-Path $dir $file) -Value "Describe 'e' { It 'ends' { [Environment]::Exit(0) } }"
@@ -323,6 +321,12 @@ Describe 'the suite in two processes' {
         $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Invoke-PSMutantUnitTest.ps1'
         { & $script -Path $dir -PesterVersion (Get-Module Pester).Version 6>$null } |
             Should-Throw -ExceptionMessage "The suite is not green. named-files ended without saying that all its $($script:PSMutantFirstTestPart.Count) test file(s) ran. other-files failed with exit code 1. The output of each part is above."
+        # Hidden, and its tests would pass: left out without a word, nobody would know that it never ran.
+        $hidden = Join-Path $dir 'deeper/.C.Tests.ps1'
+        Set-Content -LiteralPath $hidden -Value "Describe 'c' { It 'passes' { 1 | Should-Be 1 } }"
+        if ($IsWindows) { [System.IO.File]::SetAttributes($hidden, [System.IO.FileAttributes]::Hidden) }
+        { & $script -Path $dir -PesterVersion (Get-Module Pester).Version 6>$null } |
+            Should-Throw -ExceptionMessage 'These test files are hidden: .C.Tests.ps1. Pester does not open a hidden file by its own path. Make them visible.'
     }
 }
 

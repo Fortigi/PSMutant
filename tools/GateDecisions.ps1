@@ -305,6 +305,17 @@ function Get-PSMutantTestPart {
     return [ordered]@{ 'named-files' = [string[]]$Named; 'other-files' = $rest }
 }
 
+function Get-PSMutantHiddenTestFault {
+    # Why the divided suite cannot run hidden test files, or $null without one. Pester finds such a file as
+    # part of its folder, but the parts name their files, and it does not open a hidden one by its own path. Pure.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$File)
+    $hidden = @($File | Where-Object { $_.Attributes.HasFlag([System.IO.FileAttributes]::Hidden) } | ForEach-Object { $_.Name })
+    if ($hidden.Count -eq 0) { return $null }
+    return "These test files are hidden: $($hidden -join ', '). Pester does not open a hidden file by its own path. Make them visible."
+}
+
 function Get-PSMutantTestPartMark {
     # The last line of a part that passed. One function writes it and the verdict looks for it.
     [OutputType([string])]

@@ -495,7 +495,7 @@ function Get-PSMutationInputFault {
     .SYNOPSIS
         The first reason this run's ARGUMENTS are refused, or empty when they are not.
     .DESCRIPTION
-        Five refusals in one place, in a deliberate order, for the reason the sibling module
+        Six refusals in one place, in a deliberate order, for the reason the sibling module
         sequences its scan faults together: written as separate guards at the call site they can
         only be read one at a time, and the order between them -- which is a decision -- is
         wherever somebody happened to put them.
@@ -505,12 +505,13 @@ function Get-PSMutationInputFault {
         1. **-SourceRoot**, because every other answer is relative to it. A root that is a file
            makes every config path resolve against a file, so reporting a mode conflict first
            would send the reader to argue about switches while the root is the actual fault.
-        2. **Mode conflicts**, because they need nothing from the filesystem.
-        3. **An empty -ChangedFile**, because it says the caller's diff produced nothing, which is
+        2. **A path that leads to no file**, the root's own first: nothing can be read through it.
+        3. **Mode conflicts**, because they need nothing from the filesystem.
+        4. **An empty -ChangedFile**, because it says the caller's diff produced nothing, which is
            only worth saying once the run is otherwise coherent.
-        4. **A -ChangedFile name damaged on its way here**, before the keys of -ChangedLine, because a
+        5. **A -ChangedFile name damaged on its way here**, before the keys of -ChangedLine, because a
            key that differs only from the damaged spelling is itself right.
-        5. **-ChangedLine**, last because it is the narrowest: it refines the files of steps 3 and 4, so
+        6. **-ChangedLine**, last because it is the narrowest: it refines the files of steps 4 and 5, so
            its keys are worth checking only against a list that holds some.
 
         Asked of `-ChangedFileBound` rather than of the value: an omitted -ChangedFile is a
@@ -530,9 +531,13 @@ function Get-PSMutationInputFault {
         [bool]$Incremental,
         [AllowEmptyString()] [AllowEmptyCollection()] [string[]]$ChangedFile = @(),
         # The changed lines per file; $null when -ChangedLine was not given.
-        [hashtable]$ChangedLine = $null
+        [hashtable]$ChangedLine = $null,
+        # The other paths of the call, by parameter name.
+        [System.Collections.IDictionary]$Path = @{}
     )
     $fault = Get-PSMutationSourceRootFault -SourceRoot $SourceRoot
+    if ($fault) { return $fault }
+    $fault = Get-PSMutationNoFileFault -Path ([ordered]@{ '-SourceRoot' = $SourceRoot } + $Path)
     if ($fault) { return $fault }
     $fault = Get-PSMutationModeFault -ListOnly $ListOnly -Recheck $Recheck `
         -UpdateBaseline $UpdateBaseline -MergeIntoBaseline $MergeIntoBaseline -Changed $Changed -Resume $Resume -Incremental $Incremental
@@ -542,6 +547,34 @@ function Get-PSMutationInputFault {
     $fault = Get-PSMutationDamagedNameFault -ChangedFile $ChangedFile -SourceRoot $SourceRoot
     if ($fault) { return $fault }
     return Get-PSMutationChangedLineFault -ChangedLine $ChangedLine -Changed $Changed -ChangedFile $ChangedFile -SourceRoot $SourceRoot
+}
+
+function Get-PSMutationNoFileFault {
+    <#
+    .SYNOPSIS
+        The message refusing a path that does not lead to a file or folder, or empty.
+    .DESCRIPTION
+        PowerShell can stand in a place that holds no files, such as Env: or Function:. A path that is not
+        written out in full is then read there, and Get-Content stops on a parameter it does not know.
+    .PARAMETER Path
+        Parameter name -> what the caller gave, or nothing when it was left out.
+    #>
+    [OutputType([string])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Collections.IDictionary]$Path)
+    foreach ($name in $Path.Keys) {
+        # Left out. Resolved, it would be the current place, which is not what the caller gave.
+        if (-not $Path[$name]) { continue }
+        $provider = $drive = $null
+        # Not what cannot be resolved, such as an unknown drive: that has a clear message of its own when it is read.
+        try { $null = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path[$name], [ref]$provider, [ref]$drive) }
+        catch { continue }
+        if ($provider.Name -ne 'FileSystem') {
+            return "$name '$($Path[$name])' is read in PowerShell's $($provider.Name) drive, which holds no files. " +
+                'Go to a folder first, or give the full path, on Windows with its drive letter.'
+        }
+    }
+    return ''
 }
 
 function Get-PSMutationSourceRootFault {
@@ -862,6 +895,19 @@ function Get-PSMutationEntryName {
     param([Parameter(Mandatory)] [string]$Folder)
     if (-not [System.IO.Directory]::Exists($Folder)) { return }
     foreach ($entry in [System.IO.Directory]::EnumerateFileSystemEntries($Folder)) { [System.IO.Path]::GetFileName($entry) }
+}
+
+function Test-PSMutationOneFolder {
+    # Whether two paths on two drives look like one folder: the same times and the same names in it. The times
+    # alone are equal for two folders made at the same moment, as a script or an unpacked archive makes them.
+    [OutputType([bool])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [string]$Other)
+    $names = { param($Folder) @(Get-PSMutationEntryName -Folder $Folder | Sort-Object) -join '|' }
+    # The names last: a folder above the project can hold very many. And a folder that cannot be listed has the
+    # times only: taken for the same one, its link is refused, and nothing is copied without end.
+    return (Get-PSMutationStamp -Path $Path) -eq (Get-PSMutationStamp -Path $Other) -and
+        $(try { (& $names $Path) -eq (& $names $Other) } catch { $true })
 }
 
 function Test-PSMutationCaseTwin {
@@ -1568,27 +1614,49 @@ function Get-PSMutationMissingSandboxPath {
         "'sandboxSubtrees', or point -SourceRoot at the directory that contains them all.")
 }
 
-function Assert-PSMutationVisibleTest {
-    # Refuse test files that are named themselves and are hidden. Pester runs a hidden file as part of its
-    # folder and refuses to open it by its own path; its error names no config key.
+function Get-PSMutationHiddenFile {
+    # The files among these sandbox paths that are hidden, as the config names them. A copy keeps the hidden mark.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path,
+        [Parameter(Mandatory)] [string]$SandboxRoot
+    )
+    foreach ($p in $Path) {
+        # Not a folder: a hidden one is searched like any other. And nothing for a path that is gone.
+        foreach ($item in Get-Item -LiteralPath $p -Force -ErrorAction Ignore) {
+            if (-not $item.PSIsContainer -and $item.Attributes.HasFlag([System.IO.FileAttributes]::Hidden)) {
+                ConvertFrom-PSMutationSandboxPath -Path $p -SandboxRoot $SandboxRoot
+            }
+        }
+    }
+}
+
+function Assert-PSMutationVisibleFile {
+    # Refuse what Pester cannot see because it is hidden. A test file: it runs one as part of its folder, and
+    # refuses to open it by its own path, in an error that names no config key. And a file to mutate, when the run
+    # needs to know its covered lines: Pester measures none, so every mutant in it would be skipped as uncovered.
     [OutputType([void])]
     [CmdletBinding()]
     param(
-        # Sandbox paths, as the plan holds them. A copy keeps the hidden mark.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Tests,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Mutate,
+        # Whether the run leaves out the mutants that no test reaches.
+        [Parameter(Mandatory)] [bool]$Coverage,
         [Parameter(Mandatory)] [string]$SandboxRoot
     )
-    $hidden = @(foreach ($t in $Tests) {
-            # Not a folder: a hidden one is searched like any other. And nothing for a path that is gone.
-            foreach ($item in Get-Item -LiteralPath $t -Force -ErrorAction Ignore) {
-                if (-not $item.PSIsContainer -and $item.Attributes.HasFlag([System.IO.FileAttributes]::Hidden)) {
-                    ConvertFrom-PSMutationSandboxPath -Path $t -SandboxRoot $SandboxRoot
-                }
-            }
-        })
-    if ($hidden.Count -eq 0) { return }
-    throw ("'tests' names hidden test files: $($hidden -join ', '). Pester does not open a hidden file by its " +
-        'own path. Name the folder it is in instead, or make the file visible.')
+    $hidden = @(Get-PSMutationHiddenFile -Path $Tests -SandboxRoot $SandboxRoot)
+    if ($hidden) {
+        throw ("'tests' names hidden test files: $($hidden -join ', '). Pester does not open a hidden file by its " +
+            'own path. Name the folder it is in instead, or make the file visible.')
+    }
+    if (-not $Coverage) { return }
+    $hidden = @(Get-PSMutationHiddenFile -Path $Mutate -SandboxRoot $SandboxRoot)
+    if ($hidden) {
+        throw ("'mutate' has hidden files: $($hidden -join ', '). Pester does not measure which lines of a hidden file " +
+            "the tests run, so every mutant in it would be skipped. Make the file visible, leave it out of 'mutate', or " +
+            "set 'coveredLinesOnly' to false.")
+    }
 }
 
 function Get-PSMutationDuplicateMutateFault {
@@ -1829,7 +1897,7 @@ function Get-PSMutationLinkAboveFault {
     # Through a drive made with subst, a folder above the project has a path of its own.
     for ($folder = $root; $folder -and -not $wide; $folder = [System.IO.Path]::GetDirectoryName($folder)) {
         $wide = (Get-PSMutationPathRoot -Path $folder) -ne (Get-PSMutationPathRoot -Path $real) -and
-        (Get-PSMutationStamp -Path $folder) -eq (Get-PSMutationStamp -Path $real)
+        (Test-PSMutationOneFolder -Path $folder -Other $real)
     }
     # The other way round, the project is on such a drive, and the folders above the drive's own are not in its path.
     # The folder behind it can be on such a drive again, so ask until the path stays the same.

@@ -497,9 +497,9 @@ function Get-PSMutationWarmShell {
         return $script:PSMutationWarmShell[$WorkerId]
     }
     Close-PSMutationWarmRunspace -WorkerId $WorkerId
-    # A worker can fail its start by accident: its runspace can fail to open, whether the
-    # process ended or lives on without answering, it can open without a debugger, or the process
-    # can end before its shell is ready. That is never the mutant's doing -- the mutant is written
+    # A worker can fail its start by accident: the system can refuse the process, its runspace can fail to
+    # open, whether the process ended or lives on without answering, it can open without a debugger, or the
+    # process can end before its shell is ready. That is never the mutant's doing -- the mutant is written
     # only after this returns -- so another process is started, a few times. A start that fails
     # while its process lives for any other reason, such as an import of Pester that fails, fails
     # the same way in a new process, and is thrown at once.
@@ -507,7 +507,7 @@ function Get-PSMutationWarmShell {
         try { $shell = New-PSMutationWarmShell -WorkerId $WorkerId; break }
         catch {
             $ended = Test-PSMutationWorkerEnded -WorkerId $WorkerId
-            $accident = $ended -or $_.FullyQualifiedErrorId -match '^PSMutationWorker(NotOpened|NoDebugger)'
+            $accident = $ended -or $_.FullyQualifiedErrorId -match '^PSMutationWorker(NotStarted|NotOpened|NoDebugger)'
             # Read before the close, which removes the worker's files.
             $fault = "$($_.Exception.Message) $(Get-PSMutationWorkerEndText -WorkerId $WorkerId -Ended $ended)"
             Close-PSMutationWorkerProcess -WorkerId $WorkerId
@@ -540,14 +540,15 @@ $script:PSMutationWorkerStartAttempts = 3
 $script:PSMutationWorkerEndWaitMs = 2000
 
 function Get-PSMutationWorkerEndText {
-    # What became of the process of a worker that did not start: still running, or its exit code
+    # What became of the process of a worker that did not start: there was none, it still runs, or its exit code
     # and what it wrote to its error stream. The runspace's own error is the same text for every
     # cause, so without this a worker that dies at each start leaves nothing to diagnose it by.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [int]$WorkerId, [Parameter(Mandatory)] [bool]$Ended)
-    if (-not $Ended) { return 'Its process was still running.' }
     $worker = $script:PSMutationWarmProcess[$WorkerId]
+    if (-not $worker) { return 'It had no process.' }
+    if (-not $Ended) { return 'Its process was still running.' }
     # Its last words are often the only cause given, and they may still be on their way to the file. Not
     # without a limit: a process that a test started can hold the stream open.
     $complete = $worker.ErrorCopy.Wait($script:PSMutationWorkerEndWaitMs)
@@ -882,7 +883,10 @@ function Start-PSMutationWorkerProcess {
     catch {
         # Nobody else knows this folder yet.
         Remove-PSMutationSandbox -SandboxRoot $dir
-        throw "PSMutant could not start a PowerShell process in $($start.WorkingDirectory): $($_.Exception.Message)"
+        $text = "PSMutant could not start a PowerShell process in $($start.WorkingDirectory): $($_.Exception.Message)"
+        # Named, so the caller can tell it from an import that fails.
+        throw [System.Management.Automation.ErrorRecord]::new([System.InvalidOperationException]::new($text, $_.Exception),
+            'PSMutationWorkerNotStarted', [System.Management.Automation.ErrorCategory]::OpenError, $WorkerId)
     }
     $proc.StandardInput.Close()
     # Readable while it is open, for the message about a worker that ended.
@@ -914,7 +918,10 @@ function Start-PSMutationNextProcess {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [int]$WorkerId)
     if ($script:PSMutationNextProcess.ContainsKey($WorkerId)) { return }
-    $script:PSMutationNextProcess[$WorkerId] = Start-PSMutationWorkerProcess -WorkerId $WorkerId -Ahead
+    # Nobody waits for it, and another one starts when it is needed. So a start that fails is said, and is no
+    # reason to stop a run that is going well.
+    try { $script:PSMutationNextProcess[$WorkerId] = Start-PSMutationWorkerProcess -WorkerId $WorkerId -Ahead }
+    catch { Write-Warning "The next process of worker $WorkerId did not start ahead: $($_.Exception.Message)" }
 }
 
 function Get-PSMutationNextProcess {

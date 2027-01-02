@@ -229,7 +229,7 @@ Describe 'New-PSMutationCandidate' {
         # field added or lost is a decision rather than a side effect.
         $c = $script:cands | Select-Object -First 1
         @($c.PSObject.Properties.Name) | Should-BeCollection @('Id', 'Function', 'File', 'Line', 'EndLine',
-            'StartOffset', 'EndOffset', 'Original', 'Mutated', 'Operator', 'Description')
+            'StartOffset', 'EndOffset', 'ChangeOffset', 'Original', 'Mutated', 'Operator', 'Description')
     }
 }
 
@@ -1105,6 +1105,21 @@ Describe 'SwitchParameter (#259)' {
         @($got | ForEach-Object Original) | Should-BeCollection @('x -File')
     }
 
+    It 'keeps the redirection in front of a switch, and none behind it' {
+        $got = Get-SwitchMutation 'Get-A x > out.txt -Force', 'Get-B > o y -Two', 'Get-C x -Three 2>&1', 'Get-D x 2>&1 > o -Four', 'Get-E x 2>&1-Five'
+        @($got | ForEach-Object Description) | Should-BeCollection @(
+            '> out.txt -Force -> > out.txt', 'y -Two -> y', 'x -Three -> x', '> o -Four -> > o', '2>&1-Five -> 2>&1')
+    }
+
+    It 'reads <Written> as <Name>' -ForEach @(
+        @{ Written = 'M\Split-Path'; Name = 'Split-Path' }, @{ Written = 'M.N\Split-Path'; Name = 'Split-Path' }
+        # A path, so a program of that name.
+        foreach ($p in '.\Split-Path', '..\Split-Path', '~\Split-Path', 'C:\x\Split-Path', 'x\y\Split-Path', './Split-Path') { @{ Written = $p; Name = $p } }
+    ) {
+        $call = [scriptblock]::Create("$Written x").Ast.Find({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)
+        Get-PSMutationCallName -Call $call | Should-Be $Name
+    }
+
     It 'never takes away <Name>, and does take away the switch beside it' -ForEach @(
         @{ Name = '-WhatIf' }, @{ Name = '-whati' }, @{ Name = '-wi' }, @{ Name = '-Confirm' }, @{ Name = '-CF' }
     ) {
@@ -1502,9 +1517,20 @@ Describe 'ignored calls (#263)' {
     It 'reads a candidate as inside a range from its start up to, not including, the end' {
         $ranges = @([pscustomobject]@{ Start = 10; End = 20 }, [pscustomobject]@{ Start = 30; End = 40 })
         foreach ($case in @(@(9, $false), @(10, $true), @(19, $true), @(20, $false), @(35, $true), @(40, $false))) {
-            Test-PSMutationInIgnoredCall -Candidate ([pscustomobject]@{ StartOffset = $case[0] }) -Ranges $ranges | Should-Be $case[1]
+            Test-PSMutationInIgnoredCall -Candidate ([pscustomobject]@{ ChangeOffset = $case[0] }) -Ranges $ranges | Should-Be $case[1]
         }
-        Test-PSMutationInIgnoredCall -Candidate ([pscustomobject]@{ StartOffset = 15 }) -Ranges @() | Should-BeFalse
+        Test-PSMutationInIgnoredCall -Candidate ([pscustomobject]@{ ChangeOffset = 15 }) -Ranges @() | Should-BeFalse
+    }
+
+    It 'finds a switch in an ignored call by the text it takes away, also when the name in front of it stays' {
+        $path = Join-Path $TestDrive 'ignored-switch.ps1'
+        $line = "Write-Host -NoNewline 'a'", 'Write-Host -NoNewline', 'Get-A -One', 'if ($x -gt 1) { 1 }'
+        [System.IO.File]::WriteAllText($path, ($line -join "`n"))
+        $ranges = Get-PSMutationIgnoredCallRange -Path $path -Command @('Write-Host')
+        $got = @(Get-PSMutationCandidate -Path $path -Operators @('SwitchParameter', 'ConditionalBoundary'))
+        @($got | ForEach-Object { "$($_.Line) $(Test-PSMutationInIgnoredCall -Candidate $_ -Ranges $ranges)" }) | Should-BeCollection @('2 True', '3 False', '4 False')
+        # Any other mutant changes its text from the start.
+        $got[2].ChangeOffset | Should-Be $got[2].StartOffset
     }
 }
 

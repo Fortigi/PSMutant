@@ -195,6 +195,8 @@ function New-PSMutationCandidate {
         # multi-line candidate when the change falls on any of its lines, not only on the first.
         EndLine = $Extent.EndLineNumber
         StartOffset = $Extent.StartOffset; EndOffset = $Extent.EndOffset
+        # Where the text starts to differ. Behind StartOffset for a mutant that shows what it keeps.
+        ChangeOffset = $Extent.StartOffset
         Original = $Original; Mutated = $Mutated; Operator = $Operator; Description = $description
     }
 }
@@ -272,15 +274,18 @@ function Get-PSMutationCallName {
     # The command a call names, without the module in front of it: `Microsoft.PowerShell.Core\Where-Object` is
     # Where-Object. '' for a call that names none (`& $command`). The one place that reads such a name, so a
     # command on a list is found however the call writes it. Pure.
+    #
+    # A path keeps its whole text: `.\sort` runs a script of that name, and not Sort-Object. A module's name
+    # has one backslash behind it and no drive or slash in it, and it is not ~ or only dots.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [System.Management.Automation.Language.CommandAst]$Call)
-    return ([string]$Call.GetCommandName()).Split('\')[-1]
+    return [string]$Call.GetCommandName() -replace '^(?!(?:~|\.+)\\)[^\\/:]+\\(?=[^\\/]+$)'
 }
 
 function Get-PSMutationIgnoredCallRange {
     # Offset ranges of the arguments of every call to an ignored command (#263): from the end of
-    # the command name to the end of the call. A mutant starting inside one is skipped.
+    # the command name to the end of the call. A mutant that changes something inside one is skipped.
     #
     # By the name the call is written with, ignoring case and a module qualifier --
     # `Microsoft.PowerShell.Utility\Write-Verbose` is Write-Verbose. A call whose name is not
@@ -373,7 +378,8 @@ function Get-PSMutationBodyLine {
 }
 
 function Test-PSMutationInIgnoredCall {
-    # True if a candidate starts inside any ignored call's arguments. Pure.
+    # True if a candidate changes something inside any ignored call's arguments. By where the change starts: the
+    # text of a mutant that takes a switch away starts before it, which can be at the command's name. Pure.
     [OutputType([bool])]
     [CmdletBinding()]
     param(
@@ -381,7 +387,7 @@ function Test-PSMutationInIgnoredCall {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Ranges
     )
     foreach ($r in $Ranges) {
-        if ($Candidate.StartOffset -ge $r.Start -and $Candidate.StartOffset -lt $r.End) { return $true }
+        if ($Candidate.ChangeOffset -ge $r.Start -and $Candidate.ChangeOffset -lt $r.End) { return $true }
     }
     return $false
 }
@@ -674,7 +680,9 @@ function New-PSMutationShorterCandidate {
         StartLineNumber = $Kept.StartLineNumber; EndLineNumber = $Removed.EndLineNumber
     }
     $text = $Whole.Text.Substring($Kept.StartOffset - $Whole.StartOffset, $Removed.EndOffset - $Kept.StartOffset)
-    New-PSMutationCandidate -Extent $extent -File $File -Original $text -Mutated $Kept.Text -Operator $Operator
+    $candidate = New-PSMutationCandidate -Extent $extent -File $File -Original $text -Mutated $Kept.Text -Operator $Operator
+    $candidate.ChangeOffset = $Kept.EndOffset
+    return $candidate
 }
 
 function Get-PSMutationPipelineStageCandidate {
@@ -729,7 +737,9 @@ function Get-PSMutationSwitchParameterCandidate {
             if ($e -is $type -and -not $e.Argument -and (-not $behind -or $behind -is $type) -and
                 -not (Test-PSMutationKeptSwitch -Command $name -Name $e.ParameterName) -and
                 -not (Test-PSMutationInLoop -Extent $e.Extent -Ranges $Ranges)) {
-                New-PSMutationShorterCandidate -Whole $n.Extent -Kept $before.Extent -Removed $e.Extent -File $File -Operator 'SwitchParameter'
+                # A redirection is no element of the command. One between the two stays: it becomes the kept part.
+                $kept = @(@($before) + @($n.Redirections) | Where-Object { $_.Extent.EndOffset -le $e.Extent.StartOffset } | Sort-Object { $_.Extent.EndOffset })[-1]
+                New-PSMutationShorterCandidate -Whole $n.Extent -Kept $kept.Extent -Removed $e.Extent -File $File -Operator 'SwitchParameter'
             }
             $before, $e = $e, $behind
         }

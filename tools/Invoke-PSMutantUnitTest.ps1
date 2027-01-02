@@ -28,8 +28,10 @@ if (-not $PesterVersion) { $PesterVersion = Get-GatePin -Name 'PESTER_VERSION' -
 
 $folder = (Resolve-Path -LiteralPath $Path).ProviderPath
 # Also hidden files and subfolders, as Pester does for a folder. What is missed here is left out in silence.
-$parts = Get-PSMutantTestPart -Name @(Get-ChildItem -LiteralPath $folder -Filter '*.Tests.ps1' -File -Recurse -Force |
-        ForEach-Object { [System.IO.Path]::GetRelativePath($folder, $_.FullName) })
+$files = @(Get-ChildItem -LiteralPath $folder -Filter '*.Tests.ps1' -File -Recurse -Force)
+$fault = Get-PSMutantHiddenTestFault -File $files
+if ($fault) { throw $fault }
+$parts = Get-PSMutantTestPart -Name @($files | ForEach-Object { [System.IO.Path]::GetRelativePath($folder, $_.FullName) })
 
 if ($Part) {
     Import-Module Pester -RequiredVersion $PesterVersion -Force

@@ -798,9 +798,12 @@ Describe 'removing a sandbox that holds a link to a file of the user' {
         @{ Kind = 'HardLink'; Marks = 'ReadOnly' }
         @{ Kind = 'HardLink'; Marks = 'ReadOnly, Hidden' }
         @{ Kind = 'HardLink'; Marks = 'Hidden, System' }
+        # A name with a dot is hidden by itself on Linux.
+        @{ Kind = 'HardLink'; Marks = 'ReadOnly, Hidden'; Leaf = '.a.ps1' }
         # An ordinary user on Windows can make no symbolic link.
         if (-not $IsWindows) { @{ Kind = 'SymbolicLink'; Marks = 'ReadOnly' } }
     ) {
+        if ($Leaf) { $script:mName = Join-Path (Split-Path -Parent $script:mName) $Leaf }
         New-Item -ItemType $Kind -Path $script:mName -Target $script:mFile | Out-Null
         [System.IO.File]::SetAttributes($script:mFile, [System.IO.FileAttributes]$Marks)
         # Only the owner may not write: putting back "read-only" would take it from the group too.
