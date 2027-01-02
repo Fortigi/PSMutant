@@ -563,14 +563,15 @@ function Get-PSMutationNoFileFault {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [System.Collections.IDictionary]$Path)
     foreach ($name in $Path.Keys) {
+        # Left out. Resolved, it would be the current place, which is not what the caller gave.
+        if (-not $Path[$name]) { continue }
         $provider = $drive = $null
-        # Not a path that was left out, and not what cannot be resolved, such as an unknown drive: that has a clear
-        # message of its own when it is read.
+        # Not what cannot be resolved, such as an unknown drive: that has a clear message of its own when it is read.
         try { $null = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path[$name], [ref]$provider, [ref]$drive) }
         catch { continue }
         if ($provider.Name -ne 'FileSystem') {
             return "$name '$($Path[$name])' is read in PowerShell's $($provider.Name) drive, which holds no files. " +
-                'Give the full path, or go to a folder first.'
+                'Go to a folder first, or give the full path, on Windows with its drive letter.'
         }
     }
     return ''
@@ -903,8 +904,10 @@ function Test-PSMutationOneFolder {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [string]$Other)
     $names = { param($Folder) @(Get-PSMutationEntryName -Folder $Folder | Sort-Object) -join '|' }
-    # The names last: a folder above the project can hold very many.
-    return (Get-PSMutationStamp -Path $Path) -eq (Get-PSMutationStamp -Path $Other) -and (& $names $Path) -eq (& $names $Other)
+    # The names last: a folder above the project can hold very many. And a folder that cannot be listed has the
+    # times only: taken for the same one, its link is refused, and nothing is copied without end.
+    return (Get-PSMutationStamp -Path $Path) -eq (Get-PSMutationStamp -Path $Other) -and
+        $(try { (& $names $Path) -eq (& $names $Other) } catch { $true })
 }
 
 function Test-PSMutationCaseTwin {

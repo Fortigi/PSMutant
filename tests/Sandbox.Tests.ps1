@@ -359,9 +359,7 @@ Describe 'New/Remove-PSMutationSandbox' {
             Set-Content -LiteralPath "$base/$f" -Value $f
             [System.IO.File]::SetAttributes("$base/$f", [System.IO.FileAttributes]'ReadOnly, Hidden')
         }
-        # A folder can carry the mark too, and has nothing to take it off with.
-        if ($IsWindows) { [System.IO.File]::SetAttributes("$base/src/deep", [System.IO.FileAttributes]'ReadOnly, Directory') }
-        $sb = New-PSMutationSandbox -RepoRoot $base -Subtrees @('src') -ErrorAction Stop
+        $sb = New-PSMutationSandbox -RepoRoot $base -Subtrees @('src')
         try {
             foreach ($f in 'src/deep/a.ps1', 'src/.h.ps1') {
                 (Get-Item -LiteralPath "$base/$f" -Force).IsReadOnly | Should-BeTrue

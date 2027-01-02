@@ -226,7 +226,14 @@ function Write-PSMutationFile {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [AllowEmptyString()] [string]$Content)
     Remove-PSMutationLink -Path $Path
-    [System.IO.File]::WriteAllText($Path, $Content)
+    # Emptied and filled, not made again as WriteAllText does: Windows refuses that for a hidden file.
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Content)
+    $file = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+    try {
+        $file.SetLength(0)
+        $file.Write($bytes, 0, $bytes.Length)
+    }
+    finally { $file.Dispose() }
 }
 
 function Test-PSMutationFileInUse {

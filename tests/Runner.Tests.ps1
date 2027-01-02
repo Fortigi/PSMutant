@@ -1101,6 +1101,16 @@ Describe 'a hard link that a test left in place of a file of the sandbox' {
         Get-Content -LiteralPath $script:linked -Raw | Should-Be 'mutant'
     }
 
+    It 'is written also when it is hidden, and holds nothing of what was there' {
+        # Windows makes no new file in place of a hidden one.
+        $hidden = Join-Path $TestDrive ".hidden-$([System.Guid]::NewGuid().ToString('N')).ps1"
+        foreach ($text in 'long enough', "$([char]0xE9)", '') {
+            Write-PSMutationFile -Path $hidden -Content $text
+            [System.IO.File]::SetAttributes($hidden, [System.IO.FileAttributes]::Hidden)
+            [System.IO.File]::ReadAllBytes($hidden) -join ' ' | Should-Be ([System.Text.Encoding]::UTF8.GetBytes($text) -join ' ')
+        }
+    }
+
     It 'is told from an ordinary file and a file that is not there' {
         Remove-PSMutationLink -Path $script:linked
         Test-Path -LiteralPath $script:linked | Should-BeFalse

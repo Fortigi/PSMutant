@@ -11,7 +11,8 @@ on a parameter of `Get-Content` that the reader never gave. This holds for `-Con
 and `-ResumeFrom`.
 
 **A run goes on when Windows refuses to start a worker process once.** A start that failed with "Access is denied", for example, ended
-the whole run. It is now tried again, up to three times, as for a worker that ends while it starts.
+the whole run. It is now tried again, up to three times, as for a worker that ends while it starts. One
+started ahead of time is not tried again then, but when it is needed.
 
 **A link in `sandboxSubtrees` to another drive is no longer refused because two folders have the same times.** Folders made by one
 script or one unpacked archive can. The names in them must be the same too.

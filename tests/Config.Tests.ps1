@@ -986,6 +986,9 @@ Describe 'a config path answers for itself before anything uses it' {
         Mock Get-PSMutationStamp { 'equal' }
         Mock Get-PSMutationEntryName { $Folder -eq 'X:\proj' ? ('src', 'docs') : ('src', 'tests') }
         Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $script:base 'w/proj') | Should-BeFalsy
+        # Without the names the times decide.
+        Mock Get-PSMutationEntryName { throw 'Access is denied.' }
+        Get-PSMutationLinkAboveFault -Subtree 'lnk' -SourceRoot (Join-Path $script:base 'w/proj') | Should-BeTruthy
     }
 
     It 'judges a link to <Case> when the project is opened through a drive made with subst' -ForEach @(
@@ -2192,7 +2195,7 @@ Describe 'Get-PSMutationInputFault' {
     ) {
         $fault = Get-PSMutationInputFault -SourceRoot ($Root ? $Root : $script:ifRoot) -ListOnly $true -Recheck $true `
             -UpdateBaseline $false -MergeIntoBaseline $false -Changed $false -Path $Path
-        $fault | Should-Be "$Name '$($Root ? $Root : 'Env:c.json')' is read in PowerShell's Environment drive, which holds no files. Give the full path, or go to a folder first."
+        $fault | Should-Be "$Name '$($Root ? $Root : 'Env:c.json')' is read in PowerShell's Environment drive, which holds no files. Go to a folder first, or give the full path, on Windows with its drive letter."
     }
 
     It 'leaves a drive that is not there to whoever reads the path, and looks at the next one' {
@@ -2200,6 +2203,17 @@ Describe 'Get-PSMutationInputFault' {
         Get-PSMutationNoFileFault -Path ([ordered]@{ '-ConfigFile' = 'no-such-drive:c.json'; '-ResumeFrom' = 'Env:r.json' }) |
             Should-BeLikeString "-ResumeFrom 'Env:r.json'*"
         Get-PSMutationNoFileFault -Path @{ '-ConfigFile' = 'c.json' } | Should-Be ''
+    }
+
+    It 'takes full paths from a place without files, with the others left out' {
+        $ask = [ordered]@{ '-RecheckFrom' = ''; '-ConfigFile' = $script:ifFile; '-ResumeFrom' = $null }
+        Push-Location Env:
+        try {
+            Get-PSMutationNoFileFault -Path $ask | Should-Be ''
+            $ask['-ConfigFile'] = 'c.json'
+            Get-PSMutationNoFileFault -Path $ask | Should-BeLikeString "-ConfigFile 'c.json' is read in*"
+        }
+        finally { Pop-Location }
     }
 
     It 'reports a mode conflict before an empty -ChangedFile' {

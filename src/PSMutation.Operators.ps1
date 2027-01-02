@@ -276,11 +276,11 @@ function Get-PSMutationCallName {
     # command on a list is found however the call writes it. Pure.
     #
     # A path keeps its whole text: `.\sort` runs a script of that name, and not Sort-Object. A module's name
-    # has one backslash behind it and no drive, slash or only dots in it.
+    # has one backslash behind it and no drive or slash in it, and it is not ~ or only dots.
     [OutputType([string])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [System.Management.Automation.Language.CommandAst]$Call)
-    return [string]$Call.GetCommandName() -replace '^(?!\.+\\)[^\\/:]+\\(?=[^\\/]+$)'
+    return [string]$Call.GetCommandName() -replace '^(?!(?:~|\.+)\\)[^\\/:]+\\(?=[^\\/]+$)'
 }
 
 function Get-PSMutationIgnoredCallRange {

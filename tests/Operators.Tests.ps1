@@ -1111,11 +1111,13 @@ Describe 'SwitchParameter (#259)' {
             '> out.txt -Force -> > out.txt', 'y -Two -> y', 'x -Three -> x', '> o -Four -> > o', '2>&1-Five -> 2>&1')
     }
 
-    It 'takes a path for a program, also one in a folder, and not for the command it is named after' {
-        # Split-Path is the one command that keeps a switch.
-        $got = Get-SwitchMutation 'M\Split-Path $a -Parent', 'M.N\Split-Path $b -Parent', '.\Split-Path $c -Parent', '..\Split-Path $d -Parent', 'C:\x\Split-Path $e -Parent', 'x\y\Split-Path $f -Parent'
-        @($got | ForEach-Object Original) | Should-BeCollection @()
-        Get-PSMutationCallName -Call ([scriptblock]::Create('.\Split-Path').Ast.Find({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) | Should-Be '.\Split-Path'
+    It 'reads <Written> as <Name>' -ForEach @(
+        @{ Written = 'M\Split-Path'; Name = 'Split-Path' }, @{ Written = 'M.N\Split-Path'; Name = 'Split-Path' }
+        # A path, so a program of that name.
+        foreach ($p in '.\Split-Path', '..\Split-Path', '~\Split-Path', 'C:\x\Split-Path', 'x\y\Split-Path', './Split-Path') { @{ Written = $p; Name = $p } }
+    ) {
+        $call = [scriptblock]::Create("$Written x").Ast.Find({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)
+        Get-PSMutationCallName -Call $call | Should-Be $Name
     }
 
     It 'never takes away <Name>, and does take away the switch beside it' -ForEach @(
