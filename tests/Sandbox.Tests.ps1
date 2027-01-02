@@ -287,8 +287,9 @@ Describe 'New/Remove-PSMutationSandbox' {
             # the message says where the writes would have gone. Asserting only 'not a directory
             # this run created' passes just as well when the link is described as a plain file,
             # which is the one description that sends the reader nowhere.
+            # By its last part, because on macOS the temp folder is a link and the real path may be named.
             { Assert-PSMutationSandboxReal -Path $link } |
-                Should-Throw -ExceptionMessage "*SymbolicLink to '$elsewhere'*"
+                Should-Throw -ExceptionMessage "*SymbolicLink to '*$(Split-Path -Leaf $elsewhere)'*"
         }
         finally {
             Remove-Item $link -Force -Recurse -ErrorAction SilentlyContinue
@@ -821,7 +822,10 @@ Describe 'removing a sandbox that holds a link to a file of the user' {
     BeforeAll {
         $script:readOnly = [System.IO.FileAttributes]::ReadOnly
         # The file itself is asked, because on Windows a listing can still show the mark it had.
-        function script:MarksOf([string]$Path) { "$([System.IO.File]::GetAttributes($Path))$($IsWindows ? '' : (stat -c %a $Path))" }
+        function script:MarksOf([string]$Path) {
+            $mode = if ($IsMacOS) { stat -f %Lp $Path } elseif (-not $IsWindows) { stat -c %a $Path }
+            "$([System.IO.File]::GetAttributes($Path))$mode"
+        }
     }
     BeforeEach {
         $tag = [System.Guid]::NewGuid().ToString('N')
