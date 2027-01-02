@@ -7,7 +7,7 @@
 BeforeAll {
     $script:repo = Split-Path -Parent $PSScriptRoot
     . (Join-Path $script:repo 'tools/MutationParts.ps1')
-    $script:partNames = @('runner-report', 'preparation', 'pester', 'config-operators', 'other-files')
+    $script:partNames = @('runner-preparation', 'report', 'pester', 'config-operators', 'other-files')
     $script:work = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-parts-$([guid]::NewGuid().ToString('N'))"
 
     function Write-PartProject {
@@ -53,16 +53,16 @@ Describe 'Runner' {
             'src/PSMutation.Config.ps1'    = "function Get-Off { return `$false }`n"
             'src/PSMutation.Operators.ps1' = "function Test-Same { param(`$A, `$B) return `$A -eq `$B }`n"
             'src/Other.ps1'                = "function Test-Big { param(`$N) return `$N -ge 10 }`n"
-            # A suite of its own, because the runner's part mutates this file too, and would otherwise
+            # A suite of its own, because the runner's part mutates its file too, and would otherwise
             # load the tests that run Get-Twin in the project Elsewhere.
-            'tests/Report.Tests.ps1'       = @'
-BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src/PSMutation.Report.ps1') }
-Describe 'Report' { It 'flags' { Get-Flag | Should -Be $true } }
+            'tests/Preparation.Tests.ps1'  = @'
+BeforeAll { . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src/PSMutation.Preparation.ps1') }
+Describe 'Preparation' { It 'is on' { Get-On | Should -Be $true } }
 '@
             'tests/Rest.Tests.ps1'         = @'
-BeforeAll { foreach ($f in 'PSMutation.Runner', 'PSMutation.Preparation', 'PSMutation.Pester', 'PSMutation.Config', 'PSMutation.Operators', 'Other') { . (Join-Path (Split-Path -Parent $PSScriptRoot) "src/$f.ps1") } }
+BeforeAll { foreach ($f in 'PSMutation.Runner', 'PSMutation.Report', 'PSMutation.Pester', 'PSMutation.Config', 'PSMutation.Operators', 'Other') { . (Join-Path (Split-Path -Parent $PSScriptRoot) "src/$f.ps1") } }
 Describe 'Rest' {
-    It 'flags' { Get-Off | Should -Be $false; Get-On | Should -Be $true; Get-Low | Should -Be $false }
+    It 'flags' { Get-Off | Should -Be $false; Get-Flag | Should -Be $true; Get-Low | Should -Be $false }
     It 'compares' { Test-Same 1 1 | Should -Be $true; Test-Same 1 2 | Should -Be $false }
     It 'is big from 10' { Test-Big 9 | Should -Be $false; Test-Big 10 | Should -Be $true; Test-Big 11 | Should -Be $true }
 }
@@ -71,7 +71,7 @@ Describe 'Rest' {
         $config = [ordered]@{
             sandboxSubtrees  = @('src', 'tests')
             mutate           = @($files.Keys | Where-Object { $_ -like 'src/*' } | Sort-Object)
-            tests            = [ordered]@{ 'src/PSMutation.Runner.ps1' = @('tests/Runner.Tests.ps1'); 'src/PSMutation.Report.ps1' = @('tests/Report.Tests.ps1') }
+            tests            = [ordered]@{ 'src/PSMutation.Runner.ps1' = @('tests/Runner.Tests.ps1'); 'src/PSMutation.Preparation.ps1' = @('tests/Preparation.Tests.ps1') }
             equivalents      = [ordered]@{}
             coveredLinesOnly = $true
             operators        = @('BinaryOperator', 'BooleanLiteral', 'NumberLiteral')
@@ -113,7 +113,7 @@ Describe 'Invoke-PSMutantMutationPart.ps1 beside a whole run' {
         }
         $script:run = @{}
         # Only the parts a broken project says something about; each one costs a process.
-        $wanted = @{ Good = $script:partNames; Ambiguous = @('runner-report', 'other-files'); Elsewhere = @('runner-report') }
+        $wanted = @{ Good = $script:partNames; Ambiguous = @('runner-preparation', 'other-files'); Elsewhere = @('runner-preparation') }
         $jobs = foreach ($p in $script:project.Keys) {
             foreach ($part in @('whole') + $wanted[$p]) { [pscustomobject]@{ Key = "$p/$part"; Root = $script:project[$p]; Part = $part } }
         }
@@ -161,7 +161,7 @@ Describe 'Invoke-PSMutantMutationPart.ps1 beside a whole run' {
 
     It 'passes over a mutant no test could reach' {
         # The default in Get-Label, or the check on uncovered mutants would fail every real part.
-        $left = @((Get-Content -LiteralPath (Join-Path $script:project.Good 'reports/ps-mutation-self-runner-report.json') -Raw | ConvertFrom-Json).uncoveredMutants)
+        $left = @((Get-Content -LiteralPath (Join-Path $script:project.Good 'reports/ps-mutation-self-runner-preparation.json') -Raw | ConvertFrom-Json).uncoveredMutants)
         ($left.Description -join ',') | Should-Be '2 -> 3'
     }
 
@@ -177,15 +177,15 @@ Describe 'Invoke-PSMutantMutationPart.ps1 beside a whole run' {
         $script:run['Ambiguous/whole'].ExitCode | Should-Be 1
         $whole = Get-Content -LiteralPath (Join-Path $script:project.Ambiguous 'reports/whole.json') -Raw | ConvertFrom-Json
         ($whole.staleEquivalents -join ',') | Should-MatchString 'matches 2'
-        $script:run['Ambiguous/runner-report'].ExitCode | Should-Be 1
-        $script:run['Ambiguous/runner-report'].Text | Should-MatchString 'Get-Twin'
-        $script:run['Ambiguous/runner-report'].Text | Should-MatchString 'matches 2'
+        $script:run['Ambiguous/runner-preparation'].ExitCode | Should-Be 1
+        $script:run['Ambiguous/runner-preparation'].Text | Should-MatchString 'Get-Twin'
+        $script:run['Ambiguous/runner-preparation'].Text | Should-MatchString 'matches 2'
         $script:run['Ambiguous/other-files'].ExitCode | Should-Be 0 -Because $script:run['Ambiguous/other-files'].Text
     }
 
     It 'refuses a mutant that only the tests of another file run' {
         $script:run['Elsewhere/whole'].ExitCode | Should-Be 1
-        $script:run['Elsewhere/runner-report'].ExitCode | Should-Be 1
-        $script:run['Elsewhere/runner-report'].Text | Should-MatchString '2 mutant\(s\) were left out because'
+        $script:run['Elsewhere/runner-preparation'].ExitCode | Should-Be 1
+        $script:run['Elsewhere/runner-preparation'].Text | Should-MatchString '2 mutant\(s\) were left out because'
     }
 }

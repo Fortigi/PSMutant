@@ -326,7 +326,7 @@ jobs:
       matrix:
         # The names from Get-GateMutationPart. tests/MutationParts.Tests.ps1 fails when the two
         # lists differ, and each part refuses to run when their lengths do.
-        part: [runner-report, preparation, pester, config-operators, other-files]
+        part: [runner-preparation, report, pester, config-operators, other-files]
     runs-on: ubuntu-latest
     # The module bounds each mutant with its own timeout, but nothing else bounds the job, and a
     # wedged runner would sit on the 6-hour default. A part is about a fifth of a run that took up

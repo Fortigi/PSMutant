@@ -1199,25 +1199,29 @@ Describe 'Close-PSMutationIdleRunspace' {
 }
 
 Describe 'Start-PSMutationWorkerProcess' {
+    # An id of its own each time. A mutant can leave such a folder in the temp folder that later runs share, and
+    # under a fixed id the unmutated tests then fail on it: every mutant since the last check runs again.
+    BeforeEach { $script:id = Get-Random -Minimum 1000 }
+
     It 'starts the pwsh of this PowerShell, and leaves no folder behind when there is none' {
         Mock Get-PSMutationShellPath { throw "no pwsh in $Folder" }
-        { Start-PSMutationWorkerProcess -WorkerId 77 } | Should-Throw -ExceptionMessage "no pwsh in $PSHOME"
-        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-77-*").Count | Should-Be 0
+        { Start-PSMutationWorkerProcess -WorkerId $script:id } | Should-Throw -ExceptionMessage "no pwsh in $PSHOME"
+        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-$($script:id)-*").Count | Should-Be 0
     }
 
     It 'names the folder and leaves none behind when the process does not start' {
         # As when the current folder is gone. A program that is not there fails the same call.
         Mock Get-PSMutationShellPath { Join-Path $TestDrive 'no-pwsh-here' }
-        { Start-PSMutationWorkerProcess -WorkerId 78 } |
+        { Start-PSMutationWorkerProcess -WorkerId $script:id } |
             Should-Throw -ExceptionMessage "PSMutant could not start a PowerShell process in $((Get-Location -PSProvider FileSystem).ProviderPath)*" -FullyQualifiedErrorId 'PSMutationWorkerNotStarted*'
-        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-78-*").Count | Should-Be 0
+        @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-$($script:id)-*").Count | Should-Be 0
         $script:PSMutationStartedProcess.Count | Should-Be 0
     }
 
     It 'leaves a process that nobody took yet to the end of the run, also one that had not started' {
         # As when Ctrl-C comes between the start and the moment that somebody notes the process.
-        $worker = Start-PSMutationWorkerProcess -WorkerId 79
-        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-worker-$PID-79-0"
+        $worker = Start-PSMutationWorkerProcess -WorkerId $script:id
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-worker-$PID-$($script:id)-0"
         $null = New-Item -ItemType Directory -Path $dir -Force
         $script:PSMutationStartedProcess.Add([pscustomobject]@{ Process = $null; ErrorFile = $null; Directory = $dir })
         try {

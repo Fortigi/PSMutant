@@ -300,6 +300,11 @@ be withdrawn — and runs, in order:
   balance. `tools/MutationParts.ps1` holds the division, `tools/Invoke-PSMutantMutationPart.ps1` runs
   one part.
 
+  - **Balance by measured time, not by mutants.** `PSMutation.Report.ps1` was with the runner, and that part took 18 to
+    20 minutes against 8 for `PSMutation.Preparation.ps1` alone. So these two changed places.
+  - **A part that suddenly takes much longer mostly repeats runs.** First look for mutants that never end: the log names
+    them. Then run its changed mutants here without `-Quiet`, and look for "left something behind": see
+    [writing tests](writing-tests.md).
   - **Every mutant is in exactly one part by construction.** Files nobody named are the last part, and a
     file named twice is refused.
   - **Cutting a file was dropped, not only unneeded.** A cut file reused nothing on a pull request, a
