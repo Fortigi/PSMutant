@@ -49,7 +49,7 @@ jobs:
       # A container's first process does not clean up after an ended process without this, so a worker that has ended
       # still seems to run.
       options: --init
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -67,17 +67,18 @@ jobs:
             }
           }
 
-      # One version by itself is the oldest and the newest one, so the two EndToEnd files run on each as well.
+      # One version by itself is the oldest and the newest one, so the two EndToEnd files run on each as well. They get more
+      # time than the default, because GitHub's macOS machines need longer, above all for the Intel builds of 7.0 and 7.1.
       - name: PowerShell compatibility, with all tests
         shell: pwsh
         env:
           VERSION: ${{ matrix.version }}
-        run: ./tools/Test-PSMutantPowerShellCompatibility.ps1 -Full -Version $env:VERSION -RuntimeRoot "$HOME/.psmut-pwsh"
+        run: ./tools/Test-PSMutantPowerShellCompatibility.ps1 -Full -Version $env:VERSION -FileMinutes 40 -RuntimeRoot "$HOME/.psmut-pwsh"
 
   # The runner's own PowerShell is not in the list above. On Windows and Linux ci.yml runs all tests on it.
   macos-own:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
