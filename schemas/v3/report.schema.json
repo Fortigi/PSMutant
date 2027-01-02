@@ -321,9 +321,9 @@
       },
       "description": "Each mapped test file's size in bytes when this report was written, keyed by the path the config names; for a folder, each test file in it. Read by -MergeIntoBaseline to tell an added test from a deleted one: a merge carries over the status of every mutant the recheck did not evaluate, and a test that shrank may have revived one."
     },
-    "scripts": {
+    "otherFiles": {
       "type": "array",
-      "description": "Every other script that a test can run, as it was when the run started: each .ps1 and .psm1 in the sandboxed folders that is not mutated and that 'tests' does not name, with its SHA256 in lowercase hex. -ResumeFrom and -MergeIntoBaseline refuse when one of them is changed, new or gone, and -Incremental reuses nothing when one is new. Rows, because names can differ only in capitals. Since 0.12.1.",
+      "description": "Every other file that a test can run or read, as it was when the run started: each one in the sandboxed folders that is not mutated, that 'tests' does not name, and that is not PSMutant's config or one of its reports, with its SHA256 in lowercase hex. What is in a .git folder is left out. -ResumeFrom and -MergeIntoBaseline refuse when one of them is changed, new or gone. -Incremental reuses nothing when a script is new, and when a file of another kind, or a script among the tests that no suite ran, is changed, new or gone. Rows, because names can differ only in capitals. Since 0.12.1.",
       "items": {
         "type": "object",
         "required": [

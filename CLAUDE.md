@@ -265,7 +265,8 @@ More: [config and commands](docs/decisions/config-and-commands.md),
 - Resume and merge refuse a report whose kills `killersFirst` can have decided. That setting is gone; the
   report always says `false`.
 - Resume and merge share one staleness guard. Check compatibility in both directions.
-- An incremental key covers the files a suite really ran, as measured.
+- An incremental key covers the files a suite really ran, as measured. Every other file of the project counts for all
+  suites, whatever its kind, as it was before the first test ran.
 - One decision drives both the coverage tracer and the candidate filter. A line counts as covered when
   the innermost command around it ran; `[Parameter()]` and `[CmdletBinding()]` arguments follow the body.
 

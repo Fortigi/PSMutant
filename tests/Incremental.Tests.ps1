@@ -137,16 +137,49 @@ Describe 'Get-PSMutationIncrementalKey' {
     }
 }
 
+Describe 'Select-PSMutationUnshownFile' {
+    BeforeAll {
+        function script:Unshown {
+            param([string[]]$Name, [string[]]$Ran = @(), [string[]]$TestFile = @('tests/unit/a.Tests.ps1', 'tests/b.Tests.ps1'))
+            $rows = Select-PSMutationUnshownFile -Row @(foreach ($n in $Name) { [pscustomobject]@{ file = $n; hash = 'x' } }) -Ran $Ran -TestFile $TestFile
+            return , @($rows | ForEach-Object { $_.file })
+        }
+    }
+
+    It 'gives every file that is no script, and of the scripts only one among the tests that nothing ran' {
+        $names = 'src/d.json', 'src/read.ps1', 'tests/d.json', 'tests/data/fix.ps1', 'tests/helper.psm1', 'tests/other.Tests.ps1', 'tests/ran.ps1', 'tests2/x.ps1'
+        $left = Unshown $names -Ran 'tests/ran.ps1', 'src/a.ps1'
+        $left | Should-BeCollection @('src/d.json', 'tests/d.json', 'tests/data/fix.ps1', 'tests/helper.psm1')
+    }
+
+    It 'knows the folder of the tests when the config spells it with other capitals' {
+        $left = Unshown 'tests/fix.ps1', 'src/x.ps1' -TestFile 'Tests/a.Tests.ps1'
+        $left | Should-BeCollection @('tests/fix.ps1')
+    }
+
+    It 'names a script once when several folders hold tests, and every one when the tests are in the root' {
+        $left = Unshown 'tests/unit/fix.ps1', 'src/x.ps1'
+        $left | Should-BeCollection @('tests/unit/fix.ps1')
+        $left = Unshown 'tests/fix.ps1', 'src/x.ps1' -TestFile 'a.Tests.ps1'
+        $left | Should-BeCollection @('tests/fix.ps1', 'src/x.ps1')
+    }
+
+    It 'gives nothing for a report without a list' {
+        $left = Select-PSMutationUnshownFile -Row $null -Ran $null -TestFile @()
+        $left.Count | Should-Be 0
+    }
+}
+
 Describe 'Get-PSMutationIncrementalSource' {
     It 'gives the mutated files and the other scripts, sorted by the whole path, without one that is gone' {
-        $root = NewTree @{ 'src/b.ps1' = ''; 'src/a.psm1' = ''; 'c.ps1' = '' }
-        $scripts = @([pscustomobject]@{ file = 'src/a.psm1' }, [pscustomobject]@{ file = 'gone.ps1' }, [pscustomobject]@{ file = 'c.ps1' })
-        Get-PSMutationIncrementalSource -Mutate @((Join-Path $root 'src/b.ps1')) -Scripts $scripts -SandboxRoot $root |
+        $root = NewTree @{ 'src/b.ps1' = ''; 'src/a.psm1' = ''; 'c.ps1' = ''; 'data.json' = '' }
+        $scripts = @([pscustomobject]@{ file = 'src/a.psm1' }, [pscustomobject]@{ file = 'gone.ps1' }, [pscustomobject]@{ file = 'c.ps1' }, [pscustomobject]@{ file = 'data.json' })
+        Get-PSMutationIncrementalSource -Mutate @((Join-Path $root 'src/b.ps1')) -OtherFiles $scripts -SandboxRoot $root |
             Should-BeCollection @('c.ps1', 'src/a.psm1', 'src/b.ps1')
     }
 
     It 'gives an empty list for nothing' {
-        @(Get-PSMutationIncrementalSource -Mutate @() -Scripts @() -SandboxRoot ([System.IO.Path]::GetTempPath())).Count | Should-Be 0
+        @(Get-PSMutationIncrementalSource -Mutate @() -OtherFiles @() -SandboxRoot ([System.IO.Path]::GetTempPath())).Count | Should-Be 0
     }
 }
 
@@ -198,7 +231,7 @@ Describe 'Read-PSMutationIncrementalPrior' {
     }
 
     It 'gives nothing, and says why, without a report' {
-        $r = Read-PSMutationIncrementalPrior -ReportPath (Join-Path (NewTree @{}) 'none.json') -Basis (Basis) -Source @()
+        $r = Read-PSMutationIncrementalPrior -ReportPath (Join-Path (NewTree @{}) 'none.json') -Basis (Basis) -OtherFiles @() -Source @() -TestFile @()
         $r.Reason | Should-Be 'there is no previous report there'
         $r.Files.Count | Should-Be 0
         $r.Rows.Count | Should-Be 0
@@ -206,21 +239,21 @@ Describe 'Read-PSMutationIncrementalPrior' {
 
     It 'gives nothing from a report that is not a full run''s' {
         $p = WriteReport @{ mode = 'Partial'; mutants = @() }
-        (Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis) -Source @()).Reason | Should-Be "that report is a 'Partial' run, not a full one"
+        (Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis) -OtherFiles @() -Source @() -TestFile @()).Reason | Should-Be "that report is a 'Partial' run, not a full one"
     }
 
     It 'gives nothing from a report decided under another basis' {
         $p = WriteReport @{ incremental = @{ basis = (Basis -Pester '5.7.1'); files = @{} }; mutants = @() }
-        (Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis) -Source @()).Reason | Should-Be "its pester was '5.7.1' and is '6.2.0' now"
+        (Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis) -OtherFiles @() -Source @() -TestFile @()).Reason | Should-Be "its pester was '5.7.1' and is '6.2.0' now"
     }
 
     It 'gives nothing from a report whose timeouts may have run only once' {
         # A build from before the second run can have the same version, so the basis does not refuse it.
         $doc = @{ incremental = @{ basis = (Basis); files = @{} }; mutants = @((Row 'src/a.ps1' 1 'TimedOut')) }
-        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis) -Source @()).Reason |
+        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis) -OtherFiles @() -Source @() -TestFile @()).Reason |
             Should-BeLikeString 'that report counts 1 mutant(s) as killed after one run*'
         $doc.unnamedKillsRepeated = $true
-        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis) -Source @()).Reason | Should-Be ''
+        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis) -OtherFiles @() -Source @() -TestFile @()).Reason | Should-Be ''
     }
 
     It 'gives each file''s record and each row by file and id' {
@@ -228,7 +261,7 @@ Describe 'Read-PSMutationIncrementalPrior' {
             incremental = @{ basis = (Basis); files = @{ 'src/a.ps1' = @{ key = 'k'; dependsOn = @('src/h.ps1') } } }
             mutants     = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2 'Survived'))
         }
-        $r = Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis) -Source @()
+        $r = Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis) -OtherFiles @() -Source @() -TestFile @()
         $r.Reason | Should-Be ''
         $r.Files['src/a.ps1'].key | Should-Be 'k'
         @($r.Files['src/a.ps1'].dependsOn) | Should-BeCollection @('src/h.ps1')
@@ -383,17 +416,18 @@ Describe 'Get-PSMutationIncrementalState' {
             $files['src/c.ps1'] = @{ dependsOn = @(); key = (Get-PSMutationIncrementalKey -Path 'src/c.ps1', 'tests/c.Tests.ps1' -SandboxRoot $Tree.Root) }
             @{
                 incremental = @{ basis = (Basis); files = $files }
-                scripts     = @(@{ file = 'src/helper.ps1' }); sourceHashes = @{ 'src/a.ps1' = ''; 'src/b.ps1' = ''; 'src/c.ps1' = '' }
+                otherFiles     = @(@{ file = 'src/helper.ps1' }); sourceHashes = @{ 'src/a.ps1' = ''; 'src/b.ps1' = ''; 'src/c.ps1' = '' }
                 mutants     = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2 'Survived'), (Row 'src/b.ps1' 1), (Row 'src/c.ps1' 1))
             } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ReportPath
         }
-        function script:ScriptsOf($Tree) {
-            return , (Get-PSMutationScriptHash -SandboxRoot $Tree.Root -Exclude (@($Tree.Plan.Mutate) + $Tree.Plan.TestFiles))
+        function script:OtherFilesOf($Tree) {
+            # Without the report, as a run leaves it out.
+            return , (Get-PSMutationOtherFileHash -SandboxRoot $Tree.Root -Exclude (@($Tree.Plan.Mutate) + $Tree.Plan.TestFiles + @(Join-Path $Tree.Root 'r.json')))
         }
         function script:State {
-            param($Tree, [string]$ReportPath, [bool]$On = $true, $Scripts = (ScriptsOf $Tree))
+            param($Tree, [string]$ReportPath, [bool]$On = $true, $OtherFiles = (OtherFilesOf $Tree))
             Get-PSMutationIncrementalState -Incremental $On -Candidates $Tree.Cands -Plan $Tree.Plan -SandboxRoot $Tree.Root `
-                -Scripts $Scripts -ReportPath $ReportPath -Basis (Basis)
+                -OtherFiles $OtherFiles -ReportPath $ReportPath -Basis (Basis)
         }
     }
 
@@ -473,7 +507,7 @@ Describe 'Get-PSMutationIncrementalState' {
         HideEntry $hidden
         $r = Join-Path $t.Root 'r.json'
         $first = State $t $r
-        @{ incremental = $first.Record; scripts = (ScriptsOf $t); sourceHashes = @{ 'src/a.ps1' = ''; 'src/b.ps1' = ''; 'src/c.ps1' = '' }
+        @{ incremental = $first.Record; otherFiles = (OtherFilesOf $t); sourceHashes = @{ 'src/a.ps1' = ''; 'src/b.ps1' = ''; 'src/c.ps1' = '' }
             mutants = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2), (Row 'src/b.ps1' 1), (Row 'src/c.ps1' 1)) } |
             ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $r
         @((State $t $r).Reused).Count | Should-Be 4
@@ -495,18 +529,60 @@ Describe 'Get-PSMutationIncrementalState' {
         @($s.Candidates).Count | Should-Be 4
         $s.Lines[0].Text | Should-Be ('  INCREMENTAL: nothing reused from r.json, because these scripts are new, and a test can load a file without naming it: src/new.ps1. ' +
             'Evaluating all 4 mutant(s), and recording what the next run needs.')
-        @{ incremental = $s.Record; scripts = (ScriptsOf $t); sourceHashes = @{ 'src/a.ps1' = ''; 'src/b.ps1' = ''; 'src/c.ps1' = '' }
+        @{ incremental = $s.Record; otherFiles = (OtherFilesOf $t); sourceHashes = @{ 'src/a.ps1' = ''; 'src/b.ps1' = ''; 'src/c.ps1' = '' }
             mutants = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2), (Row 'src/b.ps1' 1), (Row 'src/c.ps1' 1)) } |
             ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $r
         @((State $t $r).Reused).Count | Should-Be 4
     }
 
+    It 'evaluates everything after a data file was <What>, and says which' -ForEach @(
+        @{ What = 'changed'; Change = { param($File) Set-Content -LiteralPath $File -Value '2' } }
+        @{ What = 'gone'; Change = { param($File) Remove-Item -LiteralPath $File } }
+        @{ What = 'new'; Change = { param($File) Set-Content -LiteralPath (Join-Path (Split-Path $File) 'more.psd1') -Value '@{}' } }
+    ) {
+        Mock Get-PSMutationSuiteDependency { [string[]]@() }
+        $t = StateTree
+        $file = Join-Path $t.Root 'tests/data.json'
+        Set-Content -LiteralPath $file -Value '1'
+        $r = Join-Path $t.Root 'r.json'
+        $first = State $t $r
+        @{ incremental = $first.Record; otherFiles = (OtherFilesOf $t); sourceHashes = @{ 'src/a.ps1' = ''; 'src/b.ps1' = ''; 'src/c.ps1' = '' }
+            mutants = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2), (Row 'src/b.ps1' 1), (Row 'src/c.ps1' 1)) } |
+            ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $r
+        @((State $t $r).Reused).Count | Should-Be 4
+        & $Change $file
+        $after = State $t $r
+        @($after.Candidates).Count | Should-Be 4
+        $name = $What -eq 'new' ? 'tests/more.psd1' : 'tests/data.json'
+        $after.Lines[0].Text | Should-BeLikeString "*because since that report was written, these files that a test can run or read are ${What}: $name. Evaluating*"
+    }
+
+    It 'evaluates everything after an edit in a script that a test only reads, and not for one that a suite ran' {
+        # fix.ps1 runs in no suite, run.ps1 in the one of a.ps1 and b.ps1.
+        Mock Get-PSMutationSuiteDependency { [string[]]@(if (@($Suite)[0] -like '*ab.Tests.ps1') { 'tests/run.ps1' }) }
+        $t = StateTree
+        $fix = Join-Path $t.Root 'tests/fix.ps1'; $run = Join-Path $t.Root 'tests/run.ps1'
+        foreach ($f in $fix, $run) { Set-Content -LiteralPath $f -Value '1' }
+        $r = Join-Path $t.Root 'r.json'
+        $first = State $t $r
+        @{ incremental = $first.Record; otherFiles = (OtherFilesOf $t); sourceHashes = @{ 'src/a.ps1' = ''; 'src/b.ps1' = ''; 'src/c.ps1' = '' }
+            mutants = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2), (Row 'src/b.ps1' 1), (Row 'src/c.ps1' 1)) } |
+            ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $r
+        Set-Content -LiteralPath $run -Value '2'
+        @((State $t $r).Reused | ForEach-Object { $_.File }) | Should-BeCollection @('src/c.ps1')
+        Set-Content -LiteralPath $run -Value '1'
+        Set-Content -LiteralPath $fix -Value '2'
+        $after = State $t $r
+        @($after.Reused).Count | Should-Be 0
+        $after.Lines[0].Text | Should-BeLikeString '*are changed: tests/fix.ps1. Evaluating*'
+    }
+
     It 'goes on when the tests removed a script from the sandbox' {
         Mock Get-PSMutationSuiteDependency { $script:askedFor = $Source; [string[]]@() }
         $t = StateTree
-        $before = ScriptsOf $t
+        $before = OtherFilesOf $t
         Remove-Item -LiteralPath (Join-Path $t.Root 'src/helper.ps1')
-        @((State $t (Join-Path $t.Root 'none.json') -Scripts $before).Candidates).Count | Should-Be 4
+        @((State $t (Join-Path $t.Root 'none.json') -OtherFiles $before).Candidates).Count | Should-Be 4
         $script:askedFor | Should-BeCollection @('src/a.ps1', 'src/b.ps1', 'src/c.ps1')
     }
 
@@ -523,7 +599,7 @@ Describe 'Get-PSMutationIncrementalState' {
         $plan = { WithFiles @{ Mutate = @($a); TestsByFile = @{ $a = @($folder) }; AllTests = @($folder) } }
         $tree.Plan = & $plan
         $r = Join-Path $root 'r.json'
-        @{ incremental = (State $tree $r).Record; scripts = (ScriptsOf $tree); sourceHashes = @{ 'src/a.ps1' = '' }; mutants = @((Row 'src/a.ps1' 1)) } |
+        @{ incremental = (State $tree $r).Record; otherFiles = (OtherFilesOf $tree); sourceHashes = @{ 'src/a.ps1' = '' }; mutants = @((Row 'src/a.ps1' 1)) } |
             ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $r
         @((State $tree $r).Reused).Count | Should-Be 1
         & $Change $folder
@@ -583,7 +659,7 @@ Describe 'Get-PSMutationSuiteDependency' {
             'tests/a.Tests.ps1' = 'BeforeAll { . "$PSScriptRoot/../src/helper.ps1"; . "$PSScriptRoot/../src/a.ps1"; . "$PSScriptRoot/../src/unused.ps1" }; Describe ''a'' { It ''runs'' { Get-A | Should-Be 1 } }'
         }
         $suite = @((Join-Path $root 'tests/a.Tests.ps1'))
-        $source = [string[]](Get-PSMutationScriptHash -SandboxRoot $root -Exclude $suite).file
+        $source = [string[]](Get-PSMutationOtherFileHash -SandboxRoot $root -Exclude $suite).file
         Get-PSMutationSuiteDependency -Suite $suite -Source $source -SandboxRoot $root | Should-BeCollection @('src/a.ps1', 'src/helper.ps1')
     }
 

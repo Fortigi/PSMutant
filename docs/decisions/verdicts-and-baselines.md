@@ -9,11 +9,18 @@
   or a single run that names no failed test (`Get-PSMutationShortcutFault`), could the verdicts have gone stale (`Get-PSMutationMergeFault`) --
   and only the first is its own.
 
-  The last one also compares every other script that a test can run, the report's `scripts`. Before 0.12.1 it looked only at
+  The last one also compares every other file that a test can run or read, the report's `otherFiles`. Before 0.12.1 it looked only at
   the mapped test files, and a helper that was added or edited after the stop left the old verdicts standing,
   for `-MergeIntoBaseline` too. Which verdicts a helper touches is not recorded, so any change refuses. A test file
   may still grow or be added, also in a folder that `tests` names, because adding a test is what these two options are for. `-RecheckFrom` alone carries nothing
   over and does not ask.
+
+  Every kind of file counts (#490), for `-Incremental` too: which suite reads a data file is not shown by Pester, and a
+  list of kinds misses one without a word. The price is a full run after an edit of a file that no test reads, such as a readme.
+  In the history of both modules no merge would have paid that for nothing. Of the merges that touched a sandboxed folder,
+  16 of 53 in PSMutant and 2 of 36 in PSComplexity changed a file that is no script, and each was a JSON file that the
+  code or a test reads. The report grows with the number of files: 274 KB for 2,000 of them, 2.7 MB for 20,000. PSMutant's own config, baseline and reports are left out, because the report is another
+  one after every run, and `.git`, where every command writes.
 
   The issue described "a JSONL sidecar and -ResumeFrom" as one piece of work. It was two, and the
   second is #219: the partial report already survives Ctrl-C and a cancelled CI job, because a
@@ -62,10 +69,16 @@
   is hit; tried on 0.11.3, a lower enum value kept a survivor that a fresh run kills. A project
   with classes reuses less for it: a change in one class file evaluates everything.
 
+  A script that a test only reads as text is in no list either. One among the tests that no suite ran counts for every suite,
+  as a data file does; a helper of which only functions are loaded is such a script too. Every script that no suite ran is surer, and was
+  not chosen: of the last 65 merges into PSMutant 32 could reuse verdicts, and 23 of those changed a test file that is in
+  no covering suite, so they would have reused nothing. A part of the run on GitHub would lose it at every edit in `src/`, because
+  its tests run 2 to 10 of the 20 files there. The README names what is left.
+
   A new script makes the next run evaluate everything once (#470). A suite that loads every file of a folder runs
   the new one too, and no list names it, so old verdicts were reused that a fresh run does not give. Looking
   for such a loop in the tests is cheaper and was not chosen: it can miss a form, and then a verdict is wrong without
-  a word. The list is the report's `scripts`, made before the first test runs: a script that a test makes in the sandbox
+  a word. The list is the report's `otherFiles`, made before the first test runs: a script that a test makes in the sandbox
   under a random name would be new in every run.
 
 - **An equivalence declaration is a checkable claim, not a mute button.** It carries a

@@ -369,6 +369,28 @@ Describe 'New/Remove-PSMutationSandbox' {
         Test-Path -LiteralPath $copy | Should-BeFalse
     }
 
+    It 'stops when a file can''t be copied, says which, and leaves no folder' {
+        # A test that skips its check without the file passes, so going on gives wrong verdicts.
+        $base = Join-Path $TestDrive "locked-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path "$base/src" -Force | Out-Null
+        $name = "psmut-$([System.Guid]::NewGuid().ToString('N'))"
+        Mock Copy-Item { Write-Error -Exception ([System.IO.IOException]::new("d.json is being used by another process.")) }
+        { New-PSMutationSandbox -RepoRoot $base -Subtrees @('src') -Name $name } |
+            Should-Throw -ExceptionMessage 'the project could not be copied to the sandbox, so nothing was tested: d.json is being used by another process.'
+        Test-Path -LiteralPath (Join-Path ([System.IO.Path]::GetTempPath()) $name) | Should-BeFalse
+    }
+
+    It 'goes on past a link to nothing, and copies the files after it' -Skip:$IsWindows {
+        # An editor can leave one behind. Making a link needs a right on Windows that a user may not have.
+        $base = Join-Path $TestDrive "dead-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path "$base/src" -Force | Out-Null
+        foreach ($to in 'gone.ps1', 'no/gone.ps1') { New-Item -ItemType SymbolicLink -Path "$base/src/$($to.Length)" -Target "$base/$to" -Force | Out-Null }
+        Set-Content -LiteralPath "$base/src/z.ps1" -Value 'z'
+        $sb = New-PSMutationSandbox -RepoRoot $base -Subtrees @('src')
+        try { @(Get-ChildItem -LiteralPath "$sb/src" -Force).Name | Should-BeCollection @('z.ps1') }
+        finally { Remove-PSMutationSandbox -SandboxRoot $sb }
+    }
+
     It 'makes a read-only file writable in the copy, and leaves the original and a hidden mark alone' {
         # Windows refuses to write a mutant to a read-only file.
         $base = Join-Path $TestDrive "ro-$([System.Guid]::NewGuid().ToString('N'))"
@@ -974,5 +996,16 @@ Describe 'New-PSMutationWorkerSandbox' {
         foreach ($w in $r) {
             Get-Content -LiteralPath (Join-Path $w 'src/a.ps1') -Raw | Should-MatchString 'original'
         }
+    }
+}
+
+Describe 'Get-PSMutationCopyFault' {
+    It 'passes over what is not there, and names the first file that is' {
+        $dead = [pscustomobject]@{ Exception = [System.IO.FileNotFoundException]::new('dead') }
+        $gone = [pscustomobject]@{ Exception = [System.IO.DirectoryNotFoundException]::new('gone') }
+        $held = [pscustomobject]@{ Exception = [System.UnauthorizedAccessException]::new('held') }
+        Get-PSMutationCopyFault -Problem @() | Should-Be ''
+        Get-PSMutationCopyFault -Problem @($dead, $gone) | Should-Be ''
+        Get-PSMutationCopyFault -Problem @($dead, $gone, $held) | Should-BeLikeString '*nothing was tested: held'
     }
 }
