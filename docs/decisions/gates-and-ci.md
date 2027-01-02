@@ -11,7 +11,7 @@ over several machines. Order independence and coverage are the job `suite`, the 
 | Import smoke | module loads, `Invoke-PSMutation` is exported |
 | Lint | `tools/Invoke-PSMutantAnalyzer.ps1` — PSScriptAnalyzer over `PSSA_PATHS`, **every severity**. The same script code scanning runs |
 | Unit tests | `tools/Invoke-PSMutantUnitTest.ps1` — whole `tests/` directory in two processes, must be 0 failures. Two gates live only here: `Layering.Tests.ps1` (file-to-file edges, acyclicity, the one `Write-Host`) and the public-help and schema assertions in `EndToEnd.Tests.ps1` |
-| Order independence | `tools/Test-PSMutantOrderIndependence.ps1` — the same suite again, reversed, plus an environment comparison |
+| Order independence | `tools/Test-PSMutantOrderIndependence.ps1` — the same suite again, reversed, in two processes, plus an environment comparison |
 | Coverage | `tools/Measure-PSMutantCoverage.ps1` — **100%** over `src/`, enforced. In CI measured in the reversed run |
 | Complexity | PSComplexity, 15 cyclomatic / 15 cognitive per unit |
 | Self-mutation | `Invoke-PSMutation -ConfigFile ./psmutant.self.config.json`, break = 100. Several hundred mutants and a handful of minutes -- deliberately not a figure to keep in step, because a hand-maintained count is how the numbers here became folklore before |
@@ -301,7 +301,9 @@ be withdrawn — and runs, in order:
   one part.
 
   - **Balance by measured time, not by mutants.** `PSMutation.Report.ps1` was with the runner, and that part took 18 to
-    20 minutes against 8 for `PSMutation.Preparation.ps1` alone. So these two changed places.
+    20 minutes against 8 for `PSMutation.Preparation.ps1` alone. So these two changed places. Then the runner with
+    the preparation took 17, and the report alone 6. Now each of the three slowest files has a part without another
+    slow one, and the report is with the small files.
   - **A part that suddenly takes much longer mostly repeats runs.** First look for mutants that never end: the log names
     them. Then run its changed mutants here without `-Quiet`, and look for "left something behind": see
     [writing tests](writing-tests.md).
@@ -358,10 +360,16 @@ be withdrawn — and runs, in order:
 
   - **Coverage is measured in the reversed run.** As two runs they took 18 minutes on Windows once the suite
     had grown to 9. The run in the normal order is the unit tests of `gates`, so no test and no order was
-    dropped. One gap is accepted: coverage that is complete only in the reversed order passes. That takes a
-    test that chooses its path by what another file left behind, without failing in either order. Dividing the test files over two
-    jobs instead would have cost two machines, and a leak between two files in different halves would stay
-    unseen. `Test-PSMutantOrderIndependence.ps1 -WithCoverage` does both; by hand each still runs alone.
+    dropped. Two gaps are accepted. Coverage that is complete only in the reversed order passes. That takes a
+    test that chooses its path by what another file left behind, without failing in either order. And a leak between files that
+    run in different processes both times stays unseen.
+
+  - **The reversed run is divided over two processes, as the unit tests are.** In one it took 15 to 16 minutes, the same
+    files in two about 10. It was one process to find a leak between files that the unit tests run apart. So now it is
+    divided in another way: two files that are apart in one run are together in the other, except the two slow
+    files of the unit tests against the five of this run. Each part writes which commands it ran, and `Join-PSMutantCoverage` puts them together.
+    Parts that did not measure the same commands are refused.
+    `Test-PSMutantOrderIndependence.ps1 -WithCoverage` does both checks; by hand each still runs alone.
     Without that switch the step stays green and measures nothing, so `Get-PSMutantStepCommandFault` holds
     its command.
 
@@ -371,8 +379,8 @@ be withdrawn — and runs, in order:
     the first part, so a new test file cannot be left out. Two and not three, because
     four cores are busy by then: all files but the two `EndToEnd` ones took 263 s beside one other process and 371 s
     beside two. A test that ends its process gives exit code 0 while the files after it never ran, so each process says at its
-    end how many files it ran. A leak between files in different parts is found by the reversed run, which stays
-    one process. Dividing one file by its blocks was tried: later blocks need what earlier ones wrote.
+    end how many files it ran. A leak between files in different parts is found by the reversed run, which is
+    divided in another way. Dividing one file by its blocks was tried: later blocks need what earlier ones wrote.
   - **A part of the self-mutation run names the mutants that ran out of time** (`Get-PSMutantTimedOutLine`).
     They count as killed, so nothing fails, and PSMutant runs there without output. Two of them, which never
     ended, made one part take 15 minutes instead of 6, and nothing in the log said so.

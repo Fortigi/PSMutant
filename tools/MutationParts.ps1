@@ -5,10 +5,10 @@
 # How the work is divided. Only the balance depends on this, never what is covered: a file left out
 # is in the last part.
 $script:PSMutantMutationNamedPart = [ordered]@{
-    'runner-preparation' = @('src/PSMutation.Runner.ps1', 'src/PSMutation.Preparation.ps1')
-    'report'             = @('src/PSMutation.Report.ps1')
-    'pester'             = @('src/PSMutation.Pester.ps1')
-    'config-operators'   = @('src/PSMutation.Config.ps1', 'src/PSMutation.Operators.ps1')
+    'pester'                   = @('src/PSMutation.Pester.ps1')
+    'runner-incremental'       = @('src/PSMutation.Runner.ps1', 'src/PSMutation.Incremental.ps1')
+    'preparation-recheck'      = @('src/PSMutation.Preparation.ps1', 'src/PSMutation.Recheck.ps1')
+    'config-operators-sandbox' = @('src/PSMutation.Config.ps1', 'src/PSMutation.Operators.ps1', 'src/PSMutation.Sandbox.ps1')
 }
 
 function Get-PSMutantUnreachableMutant {

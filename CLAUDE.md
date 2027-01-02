@@ -296,7 +296,8 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
 - The gate plan lists **safe** paths; an unknown path or empty list runs everything. Only pull requests
   are planned or reuse `main`'s verdicts. A pull request that changes a data file
   in a sandboxed folder reuses nothing. Skip with `if:` in the job, never with `paths:`.
-- The order gate runs the suite reversed **and** compares the environment before and after.
+- The order gate runs the suite reversed **and** compares the environment before and after. It has two processes too, over
+  other parts than the unit tests, so files that are apart in one run are together in the other.
 - Failure messages name environment variables, never their values.
 - `src/` and the tests of the module must work on PowerShell 7.0 and later: use the form that means the same on
   all, never a branch on the version. A test may not be skipped on an older one,
