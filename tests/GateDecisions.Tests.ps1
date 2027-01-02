@@ -264,9 +264,47 @@ Describe 'Get-PSMutantTestFailureLine' {
         @(Get-PSMutantTestFailureLine -Result ([pscustomobject]@{ Failed = @(); FailedBlocks = @(); FailedContainers = @() })).Count | Should-Be 0
     }
 
-    It 'is printed by <_>, which runs Pester without output' -ForEach 'Measure-PSMutantCoverage.ps1', 'Test-PSMutantOrderIndependence.ps1' {
-        $text = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "tools/$_") -Raw
-        $text | Should-MatchString '(?m)^Get-PSMutantTestFailureLine -Result \$result \|'
+    It 'is printed by the coverage script, which runs Pester without output' {
+        $text = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Measure-PSMutantCoverage.ps1') -Raw
+        $text | Should-MatchString '(?m)^    Get-PSMutantTestFailureLine -Result \$result \|'
+    }
+}
+
+Describe 'the coverage of a suite in parts' {
+    BeforeAll {
+        function script:Ran([int]$Line, [bool]$Ran, [string]$Command = 'Get-A') {
+            [pscustomobject]@{ File = 'src/a.ps1'; Line = $Line; Column = 1; EndLine = $Line; EndColumn = 9; Command = $Command; Ran = $Ran }
+        }
+        $script:one = @((Ran 1 $true), (Ran 2 $false), (Ran 3 $false))
+        $script:two = @((Ran 1 $false), (Ran 2 $true), (Ran 3 $false))
+    }
+
+    It 'counts a command that ran in one part, and names the one that ran in none' {
+        $all = Join-PSMutantCoverage -Part $script:one, $script:two
+        @($all | Where-Object Ran | ForEach-Object Line) | Should-BeCollection @(1, 2)
+        @($all | Where-Object { -not $_.Ran } | ForEach-Object Line) | Should-BeCollection @(3)
+    }
+
+    It 'refuses parts that measured different commands' {
+        { Join-PSMutantCoverage -Part $script:one, @($script:two[0..1]) } |
+            Should-Throw -ExceptionMessage 'The parts of the suite did not measure the same commands. src/a.ps1:3 is in 1 of 2.'
+    }
+
+    It 'never rounds up to the whole, and calls nothing at all nothing' {
+        Get-PSMutantCoveragePercent -Command @((Ran 1 $true), (Ran 2 $true), (Ran 3 $false)) | Should-Be 66.66
+        Get-PSMutantCoveragePercent -Command @((Ran 1 $true)) | Should-Be 100
+        Get-PSMutantCoveragePercent -Command @() | Should-Be 0
+    }
+
+    It 'is judged by the coverage script from the files of the parts' {
+        $files = foreach ($p in $script:one, $script:two) {
+            $file = Join-Path $TestDrive "$([guid]::NewGuid().ToString('N')).json"
+            ConvertTo-Json -InputObject $p | Set-Content -LiteralPath $file
+            $file
+        }
+        $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Measure-PSMutantCoverage.ps1'
+        { & $script -FromFile $files 6>$null } | Should-Throw -ExceptionMessage 'Coverage 66.66% is below the required 100%'
+        & $script -FromFile $files -Minimum 66 6>$null | Should-BeNull
     }
 }
 
@@ -287,6 +325,12 @@ Describe 'the suite in two processes' {
     It 'refuses a part without files' {
         { Get-PSMutantTestPart -Name 'A.Tests.ps1', 'S.Tests.ps1' -Named 'S.Tests.ps1', 'Gone.Tests.ps1' } | Should-Throw -ExceptionMessage '*there is no Gone.Tests.ps1. Correct*'
         { Get-PSMutantTestPart -Name 'S.Tests.ps1' -Named 'S.Tests.ps1' } | Should-Throw -ExceptionMessage '*there is no test file for the second.'
+    }
+
+    It 'divides the reversed run in another way, so that files apart in one run meet in the other' {
+        @($script:PSMutantReversedTestPart | Where-Object { $_ -in $script:PSMutantFirstTestPart }).Count | Should-Be 0
+        $have = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.Tests.ps1' | ForEach-Object Name)
+        foreach ($list in $script:PSMutantReversedTestPart, $script:PSMutantFirstTestPart) { (Get-PSMutantTestPart -Name $have -Named $list).Count | Should-Be 2 }
     }
 
     It 'passes when both parts ran all their files' {
@@ -327,6 +371,24 @@ Describe 'the suite in two processes' {
         if ($IsWindows) { [System.IO.File]::SetAttributes($hidden, [System.IO.FileAttributes]::Hidden) }
         { & $script -Path $dir -PesterVersion (Get-Module Pester).Version 6>$null } |
             Should-Throw -ExceptionMessage 'These test files are hidden: .C.Tests.ps1. Pester does not open a hidden file by its own path. Make them visible.'
+    }
+
+    It 'runs each part in the reversed order, and names a variable that a test left behind' {
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'reversed')).FullName
+        $seen = Join-Path $dir 'seen.txt'
+        foreach ($file in @('A.Tests.ps1', 'B.Tests.ps1') + $script:PSMutantReversedTestPart) {
+            Set-Content -LiteralPath (Join-Path $dir $file) -Value "Describe 'x' { It 'notes' { Add-Content -LiteralPath '$seen.$($file -like '?.Tests.ps1')' -Value '$file' } }"
+        }
+        $ask = @{ Path = $dir; PesterVersion = (Get-Module Pester).Version; Reverse = $true }
+        $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Invoke-PSMutantUnitTest.ps1'
+        & $script @ask 6>$null | Should-BeLikeString 'The whole suite passed: 7 test file(s) in 2 processes.'
+        Get-Content -LiteralPath "$seen.True" | Should-BeCollection @('B.Tests.ps1', 'A.Tests.ps1')
+        $leak = 'PSMUT_LEFT'
+        Set-Content -LiteralPath (Join-Path $dir 'A.Tests.ps1') -Value "Describe 'x' { It 'leaves' { [Environment]::SetEnvironmentVariable('$leak', 'secret') } }"
+        $out = [System.Collections.Generic.List[string]]::new()
+        { & $script @ask 6>&1 | ForEach-Object { $out.Add("$_") } } | Should-Throw -ExceptionMessage '*other-files failed with exit code 1.*'
+        $out -join "`n" | Should-BeLikeString "*env:$leak*"
+        $out -join "`n" | Should-NotBeLikeString '*secret*'
     }
 }
 

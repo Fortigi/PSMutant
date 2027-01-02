@@ -23,6 +23,9 @@
 # It is a committed script rather than a snippet in ci.yml so that running it by hand and running
 # it in CI cannot drift, and so a developer can settle "is this mine?" without pushing.
 #
+# The suite runs in two processes, because in one it takes twice the time. They are divided in another way than the
+# unit tests, so that a file which only fails after one from the other process is found there.
+#
 # Known limit, stated rather than left to be rediscovered: the comparison spans the whole run, so a
 # file that leaks and a later file that coincidentally restores cancel out. Per-file granularity
 # needs a hook Pester does not offer, and would cost one process per file.
@@ -48,57 +51,22 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
 
-. (Join-Path $PSScriptRoot 'shared/ProcessState.ps1')
-
-$before = Get-GateProcessState
-
-$files = @(Get-ChildItem (Join-Path $root 'tests') -Filter *.Tests.ps1 |
-        Sort-Object Name -Descending | ForEach-Object FullName)
-# Refuse to certify order-independence over fewer than two files. Reversing a list of one yields
-# the same list, so the run would pass without ever having exercised a second order -- the shape of
-# green this whole script exists to distrust.
-if ($files.Count -lt 2) {
-    throw ("Found $($files.Count) test file(s) under $(Join-Path $root 'tests'): reversing that " +
-        'exercises no second order, so a pass here would certify nothing.')
+# In two processes, as the unit tests. Each throws by its own rules, for its tests, for a file that did not run
+# and for an environment that it changed, and the output of both stands above that.
+$folder = Join-Path ([System.IO.Path]::GetTempPath()) "psmutant-order-$([System.Guid]::NewGuid().ToString('N'))"
+$null = New-Item -ItemType Directory -Path $folder
+try {
+    $ask = @{ Reverse = $true }
+    if ($WithCoverage) { $ask.CoverageFolder = $folder }
+    try { & (Join-Path $PSScriptRoot 'Invoke-PSMutantUnitTest.ps1') @ask }
+    catch {
+        throw ("$($_.Exception.Message) This is the suite in REVERSE file order. If it passes alphabetically, the " +
+            'failure is not in the test that reported it -- it is in what ran before it.')
+    }
+    Write-Output 'Order independence: the suite passed in reverse, and the environment is unchanged.'
+    if ($WithCoverage) {
+        & (Join-Path $PSScriptRoot 'Measure-PSMutantCoverage.ps1') -FromFile @(Get-ChildItem -LiteralPath $folder -Filter '*.json' | ForEach-Object FullName)
+    }
 }
-
-Import-Module (Join-Path $root 'PSMutant.psd1') -Force
-$cfg = New-PesterConfiguration
-$cfg.Run.Path = $files
-$cfg.Run.PassThru = $true
-$cfg.Output.Verbosity = 'None'
-# Match the gates: the classic `Should -Be` form is an error here too, so the reversed run cannot
-# pass over a suite the ordinary run would reject.
-$cfg.Should.DisableV5 = $true
-if ($WithCoverage) {
-    # That script throws by itself when a test fails, so this has to stand in the log before it.
-    Write-Output 'The suite in REVERSE file order. A test that fails here and passes alphabetically depends on what ran before it.'
-    $result = & (Join-Path $PSScriptRoot 'Measure-PSMutantCoverage.ps1') -Configuration $cfg -PassThru
-}
-else { $result = Invoke-Pester -Configuration $cfg }
-. (Join-Path $PSScriptRoot 'GateDecisions.ps1')
-# Pester itself is silent here, and these tests pass in the normal order, so the log has to name them.
-Get-PSMutantTestFailureLine -Result $result | ForEach-Object { Write-Output "  FAILED $_" }
-
-# Pester is asked for a specific list; a file silently dropped from it would leave the run green
-# over less than it was given, and the count is the only place that shows.
-if ($result.Containers.Count -ne $files.Count) {
-    throw ("Asked Pester for $($files.Count) test file(s) and it ran $($result.Containers.Count). " +
-        'A reversed run over a subset proves nothing about the whole.')
-}
-
-$fault = Get-GateTestRunFault -FailedCount $result.FailedCount `
-    -ContainerResult @($result.Containers | ForEach-Object { [string]$_.Result }) `
-    -ContainerName @($result.Containers | ForEach-Object { Split-Path $_.Item -Leaf })
-if ($fault) {
-    throw ("$fault This is the suite in REVERSE file order. If it passes alphabetically, the " +
-        'failure is not in the test that reported it -- it is in what ran before it.')
-}
-
-$stateFault = Get-GateProcessStateFault -Before $before -After (Get-GateProcessState)
-if ($stateFault) { throw $stateFault }
-
-Write-Output ("Order independence: $($files.Count) test file(s) reversed, " +
-    "$($result.PassedCount) test(s) passed, environment unchanged.")
+finally { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }

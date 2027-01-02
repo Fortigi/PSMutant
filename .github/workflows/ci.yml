@@ -263,8 +263,8 @@ jobs:
       # suite green in one and red in the other. On both systems: such a dependency
       # can exist on only one of them.
       #
-      # One run for both checks, because a run of the suite takes 5 to 9 minutes. So coverage is that of
-      # the reversed order. It differs from the normal order only when a test chooses its path by what
+      # One run for both checks, in two processes, because a run of the suite takes 5 to 9 minutes. So coverage
+      # is that of the reversed order. It differs from the normal order only when a test chooses its path by what
       # another file left behind, and nothing here sees that.
       - name: Order independence and coverage (the suite reversed, 100% of src)
         shell: pwsh
@@ -326,7 +326,7 @@ jobs:
       matrix:
         # The names from Get-GateMutationPart. tests/MutationParts.Tests.ps1 fails when the two
         # lists differ, and each part refuses to run when their lengths do.
-        part: [runner-preparation, report, pester, config-operators, other-files]
+        part: [pester, runner-incremental, preparation-recheck, config-operators-sandbox, other-files]
     runs-on: ubuntu-latest
     # The module bounds each mutant with its own timeout, but nothing else bounds the job, and a
     # wedged runner would sit on the 6-hour default. A part is about a fifth of a run that took up

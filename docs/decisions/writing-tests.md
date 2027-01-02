@@ -277,3 +277,8 @@ Two traps worth knowing when adding assertions:
   `Get-PSMutationRunBaseline`, not two lines inside an `else`.
 
   Whenever the observable effect is out of reach, the DECISION has to come out of the effect.
+
+- **In a slow covering suite, tests that start no process come first.** A mutant is done at its first failing test, so
+  what matters is how much runs before that one. In `tests/Pester.Tests.ps1`, 45 seconds of which 40 are real processes,
+  checks of a constant stood at the end. 29 of 248 mutants then took 12 to 47 seconds each. In the other order the
+  part took 10.6 minutes instead of 14.8, with the same verdicts.

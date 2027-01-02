@@ -29,6 +29,43 @@
 . (Join-Path -Path $PSScriptRoot -ChildPath 'shared/ProcessState.ps1')
 . (Join-Path -Path $PSScriptRoot -ChildPath 'shared/OlderHost.ps1')
 
+function Join-PSMutantCoverage {
+    <#
+    .SYNOPSIS
+        The coverage of a suite that ran in parts: every command once, and it ran when it ran in one of them. Pure.
+    .DESCRIPTION
+        Every part measures all of src/, so each has the same commands. One that misses some measured something
+        else, and the others can not say for it that they ran.
+    #>
+    [OutputType([object[]])]
+    [CmdletBinding()]
+    param(
+        # For each part its commands: File, Line, Column, EndLine, EndColumn, Command and Ran.
+        [Parameter(Mandatory)] [object[][]]$Part
+    )
+    $all = [System.Collections.Specialized.OrderedDictionary]::new([System.StringComparer]::Ordinal)
+    foreach ($p in $Part) {
+        foreach ($c in $p) {
+            $key = "$($c.File)|$($c.Line)|$($c.Column)|$($c.EndLine)|$($c.EndColumn)|$($c.Command)"
+            if (-not $all.Contains($key)) { $all[$key] = [pscustomobject]@{ File = $c.File; Line = $c.Line; Command = $c.Command; Ran = $false; Parts = 0 } }
+            $all[$key].Parts++
+            if ($c.Ran) { $all[$key].Ran = $true }
+        }
+    }
+    $odd = @($all.Values | Where-Object { $_.Parts -ne $Part.Count })
+    if ($odd) { throw "The parts of the suite did not measure the same commands. $($odd[0].File):$($odd[0].Line) is in $($odd[0].Parts) of $($Part.Count)." }
+    return @($all.Values)
+}
+
+function Get-PSMutantCoveragePercent {
+    # How much of these commands ran. Rounded down: 99.999 is not 100. Nothing measured is nothing covered. Pure.
+    [OutputType([double])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Command)
+    if ($Command.Count -eq 0) { return [double]0 }
+    return [math]::Floor(10000 * @($Command | Where-Object Ran).Count / $Command.Count) / 100
+}
+
 function Get-PSMutantCoverageFailure {
     <#
     .SYNOPSIS
@@ -281,6 +318,10 @@ function Get-PSMutantTestFailureLine {
 # The test files that run in a process of their own beside all others, for Get-PSMutantTestPart.
 $script:PSMutantFirstTestPart = @('EndToEndProjects.Tests.ps1', 'MutationPartsRun.Tests.ps1')
 
+# The same for the reversed run, on purpose with other files: two files that are apart in one run, so that what one
+# leaves behind cannot reach the other, are together in the other run. Only files of both lists never meet.
+$script:PSMutantReversedTestPart = @('EndToEnd.Tests.ps1', 'Mutant.Tests.ps1', 'Pester.Tests.ps1', 'Preparation.Tests.ps1', 'Runner.Tests.ps1')
+
 function Get-PSMutantTestPart {
     <#
     .SYNOPSIS
@@ -298,7 +339,7 @@ function Get-PSMutantTestPart {
         [string[]]$Named = $script:PSMutantFirstTestPart
     )
     $gone = @($Named | Where-Object { $_ -notin $Name })
-    if ($gone) { throw "The suite is divided by the names of its slow test files, and there is no $($gone -join ', '). Correct `$script:PSMutantFirstTestPart." }
+    if ($gone) { throw "The suite is divided by the names of its slow test files, and there is no $($gone -join ', '). Correct the lists above Get-PSMutantTestPart." }
     $rest = [string[]]@($Name | Where-Object { $_ -notin $Named })
     # Pester refuses an empty list, and a part that lost its files must not look like one that passed.
     if ($rest.Count -eq 0) { throw 'The suite is divided over two processes, and there is no test file for the second.' }
