@@ -1,6 +1,6 @@
-# All tests of the module on every supported PowerShell, each version on a machine of its own. Called by
-# powershell-weekly.yml, and by publish.yml for the commit that is about to be published. On a push, ci.yml runs
-# them on some versions only, because a push cannot wait for all of them.
+# All tests of the module on every supported PowerShell, on Windows, Linux and macOS, each on a machine of its own.
+# Called by powershell-weekly.yml, and by publish.yml for the commit that is about to be published. On a push, ci.yml
+# runs them on some versions and on Windows only, because a push cannot wait for all of them.
 name: PowerShell, every version
 
 on:
@@ -34,14 +34,18 @@ jobs:
 
   tests:
     needs: versions
-    # Windows for the same reason as the job in ci.yml: PowerShell 7.0 does not start on a current Linux.
-    runs-on: windows-latest
-    timeout-minutes: 40
     strategy:
-      # The other versions go on, so one run names every version that fails.
+      # The other ones go on, so one run names every version that fails, and where.
       fail-fast: false
       matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
         version: ${{ fromJson(needs.versions.outputs.list) }}
+    name: PowerShell ${{ matrix.version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # PowerShell 7.0 and 7.1 need libraries that a current Linux no longer has: 7.0 an older ICU, and both OpenSSL 1.1.
+    # Ubuntu 20.04 has them. On macOS their Intel build runs, because there is no other.
+    container: ${{ matrix.os == 'ubuntu-latest' && (startsWith(matrix.version, '7.0.') || startsWith(matrix.version, '7.1.')) && 'mcr.microsoft.com/powershell:7.4-ubuntu-20.04' || '' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -65,3 +69,20 @@ jobs:
         env:
           VERSION: ${{ matrix.version }}
         run: ./tools/Test-PSMutantPowerShellCompatibility.ps1 -Full -Version $env:VERSION -RuntimeRoot "$HOME/.psmut-pwsh"
+
+  # The runner's own PowerShell is not in the list above. On Windows and Linux ci.yml runs all tests on it.
+  macos-own:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Pester
+        shell: pwsh
+        run: |
+          . ./tools/GateDecisions.ps1
+          Install-Module Pester -RequiredVersion (Get-GatePin -Name 'PESTER_VERSION' -Path ./.github/pins.env) -Scope CurrentUser -Force -SkipPublisherCheck
+
+      - name: Unit tests
+        shell: pwsh
+        run: ./tools/Invoke-PSMutantUnitTest.ps1

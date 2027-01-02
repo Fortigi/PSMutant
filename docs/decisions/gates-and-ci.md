@@ -31,7 +31,7 @@ be withdrawn — and runs, in order:
 
 | Gate | What it is |
 |---|---|
-| All tests on every PowerShell | `powershell-every-version.yml`, on the tagged commit, each version on a machine of its own. `ci.yml` runs them on some versions only. The publish job `needs` it, so nothing else starts when one version fails |
+| All tests on every PowerShell | `powershell-every-version.yml`, on the tagged commit, on Windows, Linux and macOS, each version on a machine of its own. `ci.yml` runs them on some versions and on Windows only. The publish job `needs` it, so nothing else starts when one version fails |
 | Unit tests | the suite again, on the tagged commit, under the pinned Pester |
 | Tag vs `ModuleVersion` | refuses when the git tag and the manifest disagree |
 | Release consistency | `tools/Test-PSMutantRelease.ps1` — `ModuleVersion`, the newest CHANGELOG heading and the shipped `ReleaseNotes` must agree |
@@ -342,6 +342,12 @@ be withdrawn — and runs, in order:
     weekly run alone was not enough: it came after a release as easily as before one, and 0.11.2 to 0.12.0 were published
     without it. Each version has a machine of its own, so the `EndToEnd` files run on all of them. Both callers use
     one file, so a release is never tested on less than the weekly run.
+  - **Every version starts on all three systems, 7.0 and 7.1 on Linux in an Ubuntu 20.04 container.** Measured: on Ubuntu
+    26.04, 7.0 finds no ICU it knows, and 7.1 starts but has no OpenSSL 1.1, which the name of a sandbox needs. On macOS
+    both run as Intel programs on an Apple processor. macOS is only in this full set: GitHub runs five such jobs at once.
+  - **The temp folder of a leg is short, and on Linux and macOS under `/tmp`.** A worker is reached there through a file
+    whose whole path may have 107 characters, on macOS 103. Under a longer folder no worker starts, and the first
+    trial on both systems failed for that reason alone.
   - **The tests of the scripts in `tools/` do not run there.** Those scripts run only on the runners' own
     PowerShell, and may use what only that one has. Tests that only read the text of `src/` do not run there
     either. A new test file runs until somebody lists it.

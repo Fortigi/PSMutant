@@ -1920,6 +1920,16 @@ Describe 'publishing waits for all tests on every PowerShell' {
         $text | Should-NotMatchString 'continue-on-error|exclude:'
     }
 
+    It 'runs them on Windows, Linux and macOS, and on the PowerShell that macOS brings itself' {
+        $jobs = FlowJob 'powershell-every-version' 'tests'
+        $jobs | Should-MatchString '(?m)^        os: \[windows-latest, ubuntu-latest, macos-latest\]\r?$'
+        # Otherwise the first failure stops the other legs, and the run names one of them.
+        $jobs | Should-MatchString '(?m)^      fail-fast: false\r?$'
+        $own = FlowJob 'powershell-every-version' 'macos-own'
+        $own | Should-MatchString 'runs-on: macos-latest'
+        $own | Should-MatchString 'run: \./tools/Invoke-PSMutantUnitTest\.ps1'
+    }
+
     It 'runs every test file on a version that is alone' {
         # The long files otherwise run on the oldest and the newest version only.
         $plan = Get-PSMutantHostSuitePlan -Version '7.3.12' -File 'Glob.Tests.ps1', 'EndToEnd.Tests.ps1' -Full
