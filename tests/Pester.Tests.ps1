@@ -563,6 +563,15 @@ Describe 'the process started ahead of time for a worker' {
         $script:removed.Count | Should-Be 0
     }
 
+    It 'is done without, with a warning, when the system refuses it' {
+        # A run that goes well does not stop for a process that nobody waits for yet.
+        Mock Start-PSMutationWorkerProcess { throw 'Access is denied.' } -ParameterFilter { $Ahead }
+        Start-PSMutationNextProcess -WorkerId 3 -WarningVariable warned -WarningAction SilentlyContinue
+        "$warned" | Should-Be 'The next process of worker 3 did not start ahead: Access is denied.'
+        $script:PSMutationNextProcess.Count | Should-Be 0
+        (Get-PSMutationNextProcess -WorkerId 3).Name | Should-Be '3-1'
+    }
+
     It 'is replaced when it ended before it was needed' {
         # Opening a runspace on it would wait a minute for a pipe that is gone.
         Start-PSMutationNextProcess -WorkerId 3
@@ -1027,11 +1036,11 @@ Describe 'the child unloads the code under test before every run (#249)' {
     # The child removes every module loaded from its OWN sandbox first, and nothing else.
     BeforeAll {
         function Import-ProbeModule {
-            param([string]$Dir)
+            param([string]$Dir, [string]$Text = 'function Get-Probe { 1 }')
             $name = "PSMutProbe$([System.Guid]::NewGuid().ToString('N'))"
             New-Item -ItemType Directory -Path $Dir -Force | Out-Null
             $path = Join-Path $Dir "$name.psm1"
-            'function Get-Probe { 1 }' | Set-Content -LiteralPath $path
+            $Text | Set-Content -LiteralPath $path
             Import-Module $path -Global
             return $name
         }
@@ -1051,6 +1060,13 @@ Describe 'the child unloads the code under test before every run (#249)' {
         Invoke-Child -SandboxRoot $box
         Should-BeNull -Actual (Get-Module $inside)
         Should-NotBeNull -Actual (Get-Module $outside)
+    }
+
+    It 'removes a module that says it is read-only' {
+        $box = Join-Path $TestDrive "box-$([System.Guid]::NewGuid().ToString('N'))"
+        $one = Import-ProbeModule -Dir $box -Text "`$ExecutionContext.SessionState.Module.AccessMode = 'ReadOnly'"
+        Invoke-Child -SandboxRoot $box
+        Should-BeNull -Actual (Get-Module $one)
     }
 
     It 'keeps a module from a SIBLING directory whose name merely starts the same' {
@@ -1193,7 +1209,7 @@ Describe 'Start-PSMutationWorkerProcess' {
         # As when the current folder is gone. A program that is not there fails the same call.
         Mock Get-PSMutationShellPath { Join-Path $TestDrive 'no-pwsh-here' }
         { Start-PSMutationWorkerProcess -WorkerId 78 } |
-            Should-Throw -ExceptionMessage "PSMutant could not start a PowerShell process in $((Get-Location -PSProvider FileSystem).ProviderPath)*"
+            Should-Throw -ExceptionMessage "PSMutant could not start a PowerShell process in $((Get-Location -PSProvider FileSystem).ProviderPath)*" -FullyQualifiedErrorId 'PSMutationWorkerNotStarted*'
         @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-78-*").Count | Should-Be 0
     }
 }
@@ -1482,6 +1498,17 @@ Describe 'a worker in a process of its own (#256)' {
             @($shell.Invoke())[-1] | Should-Be 'Pester'
         }
 
+        It 'starts another process when the system refused the first one' {
+            $script:refusals = 1
+            $script:realPath = Get-PSMutationShellPath -Folder $PSHOME
+            Mock Get-PSMutationShellPath { $script:refusals-- -gt 0 ? (Join-Path $TestDrive 'no-pwsh-here') : $script:realPath }
+            $shell = Get-PSMutationWarmShell -WorkerId 39 -WarningVariable warned -WarningAction SilentlyContinue
+            "$warned" | Should-BeLikeString 'Worker 39 did not start, so another process is started: PSMutant could not start a PowerShell process in *It had no process.'
+            $shell.Commands.Clear()
+            [void]$shell.AddScript('(Get-Module Pester | Select-Object -First 1).Name')
+            @($shell.Invoke())[-1] | Should-Be 'Pester'
+        }
+
         It 'starts another process when the first one <Name> and lives on, and ends the first' -ForEach @(
             @{ Name = 'opened without a debugger'; Failure = 'Debugger'; Message = 'The worker process opened its runspace without a debugger. ' }
             @{ Name = 'did not open its runspace'; Failure = 'Open'; Message = '*A remote session might have ended.*' }
@@ -1587,7 +1614,7 @@ Describe 'a worker in a process of its own (#256)' {
             $copy | Add-Member -MemberType ScriptMethod -Name Wait -Value {
                 param($Limit)
                 if ($Limit -ne 2000) { throw 'No limit.' }
-                $file.Write([System.Text.Encoding]::ASCII.GetBytes('Out of memory.'))
+                $file.Write([System.Text.Encoding]::ASCII.GetBytes("Out of memory.`nat line 2"))
                 $Complete
             }.GetNewClosure()
             $script:PSMutationWarmProcess[34] = [pscustomobject]@{
@@ -1595,7 +1622,7 @@ Describe 'a worker in a process of its own (#256)' {
             }
             try {
                 Get-PSMutationWorkerEndText -WorkerId 34 -Ended $true |
-                    Should-Be "Its process had ended with exit code 137 and ${Wrote}: Out of memory."
+                    Should-Be "Its process had ended with exit code 137 and ${Wrote}: Out of memory.`nat line 2"
             }
             finally { $script:PSMutationWarmProcess.Remove(34); $file.Dispose() }
         }

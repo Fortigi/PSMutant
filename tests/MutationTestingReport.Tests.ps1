@@ -31,6 +31,18 @@ BeforeAll {
 }
 
 Describe 'Get-PSMutationLineStart' {
+    It 'ends' {
+        # Before every test that calls it here: one that never moves on holds a test until the run cuts it off.
+        $shell = [powershell]::Create()
+        try {
+            [void]$shell.AddScript(${function:Get-PSMutationLineStart}.ToString()).AddParameter('Text', "a`nb")
+            $run = $shell.BeginInvoke()
+            $run.AsyncWaitHandle.WaitOne(5000) | Should-BeTrue
+            @($shell.EndInvoke($run)) | Should-BeCollection @(0, 2)
+        }
+        finally { $null = $shell.BeginStop($null, $null) }
+    }
+
     It 'starts a line after every line feed, so a CRLF ends the line it is on' {
         Get-PSMutationLineStart -Text "a`nbc`r`nd" | Should-BeCollection @(0, 2, 6)
     }

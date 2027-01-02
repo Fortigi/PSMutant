@@ -59,6 +59,23 @@ Describe 'Clear-PSMutationStaleSandbox' {
         finally { foreach ($d in $link, $folder) { if (Test-Path -LiteralPath $d) { [System.IO.Directory]::Delete($d) } } }
     }
 
+    It 'leaves a file named as a sandbox alone, and a folder named as an old coverage file' {
+        # PSMutant makes neither, so they are somebody else's.
+        do { $deadId = Get-Random -Minimum 100000 -Maximum 999999 }
+        until (-not (Get-Process -Id $deadId -ErrorAction SilentlyContinue))
+        $temp = [System.IO.Path]::GetTempPath()
+        $file, $folder, $old = foreach ($n in "sandbox-$deadId-f11e", "coverage-$deadId.xml", "sandbox-$deadId-01d") { Join-Path $temp "psmut-$n" }
+        New-Item -ItemType Directory -Path $folder, $old | Out-Null
+        New-Item -ItemType File -Path $file | Out-Null
+        try {
+            Clear-PSMutationStaleSandbox
+            Test-Path -LiteralPath $file | Should-BeTrue
+            Test-Path -LiteralPath $folder | Should-BeTrue
+            Test-Path -LiteralPath $old | Should-BeFalse
+        }
+        finally { Remove-Item -LiteralPath $file, $folder, $old -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It 'spares a live process''s sandbox while reclaiming a dead one in the same sweep' {
         # THE test for issue #2, and the one thing nothing asserted: that the sweep APPLIES
         # its filter. Deleting the `Where-Object { Test-PSMutationSandboxAbandoned ... }`
