@@ -738,7 +738,7 @@ $script:PSMutantSkipSafePattern = @(
     '^LICENSE$'
     '^\.gitignore$'
     '^\.github/dependabot\.yml$'
-    '^\.github/workflows/(code-scanning|pin-freshness|powershell-weekly|publish)\.yml$'
+    '^\.github/workflows/(code-scanning|pin-freshness|powershell-every-version|powershell-weekly|publish)\.yml$'
 )
 
 function Test-PSMutantSkipSafePath {

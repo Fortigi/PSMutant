@@ -1886,3 +1886,43 @@ Describe 'the scheduled checks are on' {
         $yml.IndexOf('run: ./tools/Test-PSMutantSchedule.ps1') | Should-BeLessThan $yml.IndexOf('name: Publish to PSGallery')
     }
 }
+
+Describe 'publishing waits for all tests on every PowerShell' {
+    BeforeAll {
+        $script:flows = Join-Path (Split-Path -Parent $PSScriptRoot) '.github/workflows'
+        function script:ReadFlow { param([string]$Name) Get-Content -LiteralPath (Join-Path $script:flows "$Name.yml") -Raw }
+        # One job of a workflow, from its name to the next one.
+        function script:FlowJob {
+            param([string]$Flow, [string]$Job)
+            [regex]::Match((ReadFlow $Flow), "(?ms)^  ${Job}:\r?\n.*?(?=^  [\w-]+:|\z)").Value
+        }
+        $script:call = '(?m)^    uses: \./\.github/workflows/powershell-every-version\.yml\r?$'
+    }
+
+    It 'publishes nothing unless that job passed' {
+        FlowJob 'publish' 'every-version' | Should-MatchString $script:call
+        FlowJob 'publish' 'every-version' | Should-NotMatchString 'if:|continue-on-error'
+        $publish = FlowJob 'publish' 'publish'
+        $publish | Should-MatchString '(?m)^    needs: every-version\r?$'
+        # A condition of its own can start a job whose needs failed.
+        $publish | Should-NotMatchString '(?m)^    if:'
+    }
+
+    It 'asks the same of the weekly run' {
+        FlowJob 'powershell-weekly' 'every-version' | Should-MatchString $script:call
+    }
+
+    It 'runs all tests on the versions of pins.env, and hides no failure' {
+        $text = ReadFlow 'powershell-every-version'
+        $text | Should-MatchString 'Get-GatePin -Name ''PS_COMPAT_VERSIONS'''
+        $text | Should-MatchString 'version: \$\{\{ fromJson\(needs\.versions\.outputs\.list\) \}\}'
+        $text | Should-MatchString 'Test-PSMutantPowerShellCompatibility\.ps1 -Full -Version \$env:VERSION'
+        $text | Should-NotMatchString 'continue-on-error|exclude:'
+    }
+
+    It 'runs every test file on a version that is alone' {
+        # The long files otherwise run on the oldest and the newest version only.
+        $plan = Get-PSMutantHostSuitePlan -Version '7.3.12' -File 'Glob.Tests.ps1', 'EndToEnd.Tests.ps1' -Full
+        @($plan.File) | Should-BeCollection @('EndToEnd.Tests.ps1', 'Glob.Tests.ps1')
+    }
+}

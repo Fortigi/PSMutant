@@ -1,0 +1,67 @@
+# All tests of the module on every supported PowerShell, each version on a machine of its own. Called by
+# powershell-weekly.yml, and by publish.yml for the commit that is about to be published. On a push, ci.yml runs
+# them on some versions only, because a push cannot wait for all of them.
+name: PowerShell, every version
+
+on:
+  workflow_call:
+
+# One group per run: two callers ask about different commits, and neither may stop the other.
+concurrency:
+  group: powershell-every-version-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.read.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read the supported versions
+        id: read
+        shell: pwsh
+        run: |
+          . ./tools/GateDecisions.ps1
+          $versions = @((Get-GatePin -Name 'PS_COMPAT_VERSIONS' -Path ./.github/pins.env) -split ' ' | Where-Object { $_ })
+          if ($versions.Count -eq 0) { throw '.github/pins.env names no version in PS_COMPAT_VERSIONS.' }
+          "list=$(ConvertTo-Json -InputObject $versions -Compress)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+  tests:
+    needs: versions
+    # Windows for the same reason as the job in ci.yml: PowerShell 7.0 does not start on a current Linux.
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      # The other versions go on, so one run names every version that fails.
+      fail-fast: false
+      matrix:
+        version: ${{ fromJson(needs.versions.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Pester versions
+        shell: pwsh
+        run: |
+          $pins = Get-Content .github/pins.env | Where-Object { $_ -match '^\w+=' } | ConvertFrom-StringData
+          foreach ($key in 'PESTER_VERSION', 'PS_COMPAT_PESTER') {
+            $version = $pins.$key
+            if (-not $version) { throw ".github/pins.env is missing a value for $key" }
+            # -SkipPublisherCheck, because Pester's certificate is not the same for all versions.
+            Install-Module Pester -RequiredVersion $version -Scope CurrentUser -Force -SkipPublisherCheck
+            if (-not (Get-Module Pester -ListAvailable | Where-Object { $_.Version -eq [version]$version })) {
+              throw "Pester $version is not there after its installation."
+            }
+          }
+
+      # One version by itself is the oldest and the newest one, so the two EndToEnd files run on each as well.
+      - name: PowerShell compatibility, with all tests
+        shell: pwsh
+        env:
+          VERSION: ${{ matrix.version }}
+        run: ./tools/Test-PSMutantPowerShellCompatibility.ps1 -Full -Version $env:VERSION -RuntimeRoot "$HOME/.psmut-pwsh"

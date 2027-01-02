@@ -999,7 +999,8 @@ It then runs `./tools/Measure-PSMutantCiTime.ps1`, which warns when the run took
 Two more run outside the merge gate: `./tools/Test-PSMutantPackage.ps1 -Path <staged package>` when
 publishing, and `./tools/Test-PSMutantPinFreshness.ps1` weekly, which needs network access.
 A weekly run also gives `./tools/Test-PSMutantPowerShellCompatibility.ps1` the switch `-Full`: all tests of the
-module on every version, where a pull request gets 7.0, 7.1, 7.4 and the newest.
+module on every version, where a pull request gets 7.0, 7.1, 7.4 and the newest. Publishing requires the same for the
+tagged commit.
 Publishing also runs `./tools/Wait-PSMutantCiRun.ps1`, which waits until CI passed for the tagged commit.
 Before that it runs `./tools/Test-PSMutantSchedule.ps1`, which stops when GitHub has switched off a weekly check.
 

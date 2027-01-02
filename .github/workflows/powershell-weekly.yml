@@ -17,30 +17,9 @@ permissions:
   contents: read
 
 jobs:
+  # A called workflow has no limit of its own here. Its jobs have one.
   every-version:
-    # Windows for the same reason as the job in ci.yml: PowerShell 7.0 does not start on a current Linux.
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install the pinned Pester versions
-        shell: pwsh
-        run: |
-          $pins = Get-Content .github/pins.env | Where-Object { $_ -match '^\w+=' } | ConvertFrom-StringData
-          foreach ($key in 'PESTER_VERSION', 'PS_COMPAT_PESTER') {
-            $version = $pins.$key
-            if (-not $version) { throw ".github/pins.env is missing a value for $key" }
-            # -SkipPublisherCheck, because Pester's certificate is not the same for all versions.
-            Install-Module Pester -RequiredVersion $version -Scope CurrentUser -Force -SkipPublisherCheck
-            if (-not (Get-Module Pester -ListAvailable | Where-Object { $_.Version -eq [version]$version })) {
-              throw "Pester $version is not there after its installation."
-            }
-          }
-
-      - name: PowerShell compatibility, with all tests on every version
-        shell: pwsh
-        run: ./tools/Test-PSMutantPowerShellCompatibility.ps1 -Full -RuntimeRoot "$HOME/.psmut-pwsh"
+    uses: ./.github/workflows/powershell-every-version.yml
 
   # Nobody looks at a scheduled run, so a failure becomes an issue. A separate job rather than a last step, so
   # that it also runs when the tests could not start or ran out of time.

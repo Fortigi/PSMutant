@@ -42,7 +42,7 @@ More: [developing](docs/decisions/developing.md), [gates and CI](docs/decisions/
   and don't paste pull request summaries together.
 - Before adding under `[Unreleased]`, check that the version below it is on the gallery.
 - **A published gallery version cannot be withdrawn, so `publish.yml` keeps every gate before it**: the
-  suite, CI passed for that exact commit, tag equals `ModuleVersion`, release consistency, and a real
+  suite, all tests on every supported PowerShell, CI passed for that exact commit, tag equals `ModuleVersion`, release consistency, and a real
   mutation run of the staged package that must leave survivors. A version already on the gallery is
   skipped with a warning. It never cancels a run in progress.
 - The bump rules and `-ChangedFile` (never a git ref) are the same in PSComplexity. Change both or none.
