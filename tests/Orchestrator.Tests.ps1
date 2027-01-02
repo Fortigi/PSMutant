@@ -380,6 +380,28 @@ Describe 'Invoke-PSMutation' {
         Should-Invoke Invoke-PSMutationLoop -Exactly 0
     }
 
+    It 'records the scripts the project has and not one that a test makes, <When>' -ForEach @(
+        @{ When = 'when the run ends'; Stop = $false }
+        @{ When = 'when it is stopped'; Stop = $true }
+    ) {
+        # Under a random name such a script would be new in every run, and no verdict would be carried over.
+        $tests = Join-Path $script:root 'sandbox/tests'
+        New-Item -ItemType Directory -Path $tests -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $tests 'helper.ps1') -Value '# a helper'
+        $script:made = Join-Path $tests 'made.ps1'
+        Mock Invoke-PSMutationBaseline {
+            Set-Content -LiteralPath $script:made -Value '# made by a test'
+            @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{}; CoverableLines = @{} }
+        }
+        if ($Stop) { Mock Invoke-PSMutationLoop { throw 'stopped' } }
+        try { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet | Out-Null }
+        catch { $_.Exception.Message | Should-Be 'stopped' }
+        Test-Path -LiteralPath $script:made | Should-BeTrue
+        $doc = Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json
+        $doc.mode | Should-Be ($Stop ? 'Partial' : $null)
+        $doc.scripts.file | Should-Be 'tests/helper.ps1'
+    }
+
     It 'writes the ORDINARY report when a run legitimately evaluates nothing' {
         # The case a naive "did we get any rows" check would misread. A config whose files
         # contribute no covered candidates completes normally and must produce a full report

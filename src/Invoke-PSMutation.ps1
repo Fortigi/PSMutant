@@ -151,6 +151,8 @@ function Get-PSMutationRunContext {
     # naming a path the sandbox never received is wrong whether or not anything runs.
     $missing = Get-PSMutationMissingSandboxPath -Paths (@($t.Mutate) + @($t.AllTests)) -Subtrees $Subtrees
     if ($missing) { throw $missing }
+    # Here, because the baseline below runs the tests, and those can write in the sandbox.
+    $scripts = Get-PSMutationScriptHash -SandboxRoot $SandboxRoot -Exclude (@($t.Mutate) + @($t.AllTests))
 
     $coveredOnly = Get-PSMutationCoveredLinesOnly -Cfg $Cfg
     $baselineNeeded = Test-PSMutationBaselineNeeded -ListOnly $ListOnly.IsPresent -CoveredLinesOnly $coveredOnly
@@ -251,7 +253,7 @@ function Get-PSMutationRunContext {
             PerMutantTimeoutSeconds = $timeout
         }
         Exec             = @{ Candidates = $selection.Candidates; TimeoutSeconds = $timeout; SandboxRoot = $SandboxRoot; Quiet = $Quiet }
-        Doc              = @{ SourceHashes = $hashes; Operators = $ops; Equivalents = $Cfg.equivalents; ReportPath = $reportPath }
+        Doc              = @{ SourceHashes = $hashes; Scripts = $scripts; Operators = $ops; Equivalents = $Cfg.equivalents; ReportPath = $reportPath }
     }
 }
 
@@ -352,12 +354,12 @@ function Invoke-PSMutationRun {
         # candidate count and a resume has fewer. Branch-free: an ordinary run gets its candidates
         # back unchanged, no prior rows and no notice.
         $resume = Get-PSMutationResumeState -ResumeFrom $ResumeFrom -Candidates $cands -Plan $t `
-            -SandboxRoot $sandbox -SourceHashes $ctx.SourceHashes -Operators $ctx.Operators
+            -SandboxRoot $sandbox -SourceHashes $ctx.SourceHashes -Scripts $doc.Scripts -Operators $ctx.Operators
         # Then the incremental narrowing (#255), branch-free the same way: an ordinary run gets its
         # candidates back. The two never both narrow -- they are refused together.
         $all = $cands
         $inc = Get-PSMutationIncrementalState -Incremental $Incremental.IsPresent -Candidates $resume.Candidates -Plan $t `
-            -SandboxRoot $sandbox -ReportPath $ctx.ReportPath -Basis (New-PSMutationIncrementalBasis `
+            -SandboxRoot $sandbox -Scripts $doc.Scripts -ReportPath $ctx.ReportPath -Basis (New-PSMutationIncrementalBasis `
                 -ModuleVersion "$($ctx.ProvenanceArgs.ModuleVersion)" -PesterVersion "$((Get-PSMutationLoadedPester).Version)" `
                 -PowerShellVersion "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" `
                 -TimeoutRule (Get-PSMutationTimeoutRule -Cfg $cfg) -RecordAllKillers $ctx.RecordAllKillers)
@@ -454,7 +456,7 @@ function Invoke-PSMutationRun {
                 # after the run would measure a directory that is gone. They are what lets
                 # -ResumeFrom tell an edited test from an added one.
                 $written = Write-PSMutationPartialReport -Results @($partial) -Planned $cands.Count `
-                    -ReportPath $ctx.ReportPath -Operators $ctx.Operators -SourceHashes $ctx.SourceHashes `
+                    -ReportPath $ctx.ReportPath -Operators $ctx.Operators -SourceHashes $ctx.SourceHashes -Scripts $doc.Scripts `
                     -TestFileLength (Get-PSMutationTestFileLength -Path $t.AllTests -SandboxRoot $sandbox) `
                     -KillersComplete $ctx.RecordAllKillers -Provenance (& $provenance)
                 # Printed rather than returned: the run is being torn down, so there is no caller
@@ -605,7 +607,8 @@ function Invoke-PSMutation {
         terms -MergeIntoBaseline uses: the report must be numbered against the same source and
         the same operator set, and no mapped test file may have SHRUNK or disappeared. Adding a
         test cannot revive a mutant the earlier run killed; editing or deleting one can, and a
-        resume never looks at it again. A report made with killersFirst on is refused too: that
+        resume never looks at it again. No other script in the sandboxed folders may have changed,
+        appeared or disappeared either, such as a helper that the tests load. A report made with killersFirst on is refused too: that
         setting, which 0.11.0 removed, could count a surviving mutant as killed. Reports written
         before 0.10.1 do not record it, so they are refused as well. So is a report from before 0.11.0
         with a mutant that ran out of time: it ran only once, and a busy machine can cause that.

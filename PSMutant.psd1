@@ -49,6 +49,7 @@
 - SwitchParameter leaves alone what it should.
 - A script called by its path is not taken for the command it is named after.
 - After you add a script, the next -Incremental run evaluates everything once.
+- -ResumeFrom and -MergeIntoBaseline refuse when a helper that your tests run has changed.
 - A run that is stopped early leaves more to go on from.
 - Ctrl-C at the moment a worker starts no longer leaves its process behind.
 - The message about a mutant inside an Add-Type call names the operator that made it.

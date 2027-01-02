@@ -321,6 +321,26 @@
       },
       "description": "Each mapped test file's size in bytes when this report was written, keyed by the path the config names. Read by -MergeIntoBaseline to tell an added test from a deleted one: a merge carries over the status of every mutant the recheck did not evaluate, and a test that shrank may have revived one."
     },
+    "scripts": {
+      "type": "array",
+      "description": "Every other script that a test can run, as it was when the run started: each .ps1 and .psm1 in the sandboxed folders that is not mutated and that 'tests' does not name, with its SHA256 in lowercase hex. -ResumeFrom and -MergeIntoBaseline refuse when one of them is changed, new or gone, and -Incremental reuses nothing when one is new. Rows, because names can differ only in capitals. Since 0.12.1.",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "hash"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
     "resumed": {
       "type": "boolean",
       "const": true,
@@ -351,13 +371,6 @@
       "properties": {
         "basis": {
           "type": "object"
-        },
-        "sources": {
-          "type": "array",
-          "description": "Every script there was: each .ps1 and .psm1 in the sandboxed folders, without the test files that 'tests' names. With a script that is not in this list, the next -Incremental run reuses nothing. Since 0.12.1.",
-          "items": {
-            "type": "string"
-          }
         },
         "files": {
           "type": "object",

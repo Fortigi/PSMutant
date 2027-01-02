@@ -406,6 +406,8 @@ terms `-MergeIntoBaseline` uses:
   positions and an edit renumbers them;
 - **no mapped test file may have shrunk or disappeared.** Adding a test cannot revive a mutant the
   earlier run killed; editing or deleting one can, and a resume never looks at it again;
+- **no other script in the sandboxed folders may have changed, appeared or disappeared**, such as a helper that the
+  tests load. A change there can revive a mutant too, and the report cannot tell which mutants it touches;
 - **its kills must not come from `killersFirst`**, a setting that no longer exists. It could count a
   surviving mutant as killed, and a resume would keep that kill. The report records the setting since
   0.10.1. An older report does not say, and before 0.10.0 the setting was on by default, so run the full

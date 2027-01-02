@@ -351,6 +351,24 @@ Describe 'New/Remove-PSMutationSandbox' {
         Test-Path -LiteralPath $dir | Should-BeTrue
     }
 
+    It 'leaves nothing behind when the copying is stopped' {
+        # The caller has no name to remove then.
+        $base = Join-Path $TestDrive "stop-$([System.Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path "$base/src" -Force | Out-Null
+        $name = New-PSMutationSandboxName
+        $copy = Join-Path ([System.IO.Path]::GetTempPath()) $name
+        $script:halfway = Join-Path $copy 'half.ps1'
+        $script:copied = $false
+        Mock Copy-Item {
+            [System.IO.File]::WriteAllText($script:halfway, '1')
+            $script:copied = [System.IO.File]::Exists($script:halfway)
+            throw 'stopped here'
+        }
+        { New-PSMutationSandbox -RepoRoot $base -Subtrees @('src') -Name $name } | Should-Throw -ExceptionMessage 'stopped here'
+        $script:copied | Should-BeTrue
+        Test-Path -LiteralPath $copy | Should-BeFalse
+    }
+
     It 'makes a read-only file writable in the copy, and leaves the original and a hidden mark alone' {
         # Windows refuses to write a mutant to a read-only file.
         $base = Join-Path $TestDrive "ro-$([System.Guid]::NewGuid().ToString('N'))"

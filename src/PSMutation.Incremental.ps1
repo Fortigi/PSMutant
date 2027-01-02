@@ -93,22 +93,21 @@ function Get-PSMutationIncrementalKey {
 }
 
 function Get-PSMutationIncrementalSource {
-    # Every script in the sandbox that could be a covering suite's dependency: each .ps1 and .psm1,
-    # less the mapped test files, which each key names on their own. A test HELPER is kept -- it is
-    # code the tests run. Hidden ones too, which without -Force are in no key: a change to one would
-    # leave an old verdict standing. Repo-relative, sorted.
+    # Every script a covering suite can depend on, repo-relative and sorted: the mutated files and the
+    # project's other scripts, less what the tests removed from the sandbox since that list was made.
     [OutputType([string[]])]
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)] [string]$SandboxRoot,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$AllTests
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Mutate,
+        # From Get-PSMutationScriptHash.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Scripts,
+        [Parameter(Mandatory)] [string]$SandboxRoot
     )
-    $tests = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($t in $AllTests) { [void]$tests.Add([System.IO.Path]::GetFullPath($t)) }
-    $found = foreach ($f in Get-ChildItem -LiteralPath $SandboxRoot -Recurse -File -Force -Include '*.ps1', '*.psm1') {
-        if (-not $tests.Contains($f.FullName)) { ConvertFrom-PSMutationSandboxPath -Path $f.FullName -SandboxRoot $SandboxRoot }
-    }
-    return [string[]]@($found | Sort-Object -CaseSensitive)
+    $found = @(
+        foreach ($f in $Mutate) { ConvertFrom-PSMutationSandboxPath -Path $f -SandboxRoot $SandboxRoot }
+        foreach ($s in $Scripts) { $s.file }
+    )
+    return [string[]]@($found | Where-Object { [System.IO.File]::Exists((Join-Path $SandboxRoot $_)) } | Sort-Object -CaseSensitive)
 }
 
 function Get-PSMutationUnseenSource {
@@ -120,7 +119,7 @@ function Get-PSMutationUnseenSource {
     [OutputType([string[]])]
     [CmdletBinding()]
     param(
-        # Repo-relative, as Get-PSMutationIncrementalSource gives them.
+        # Repo-relative.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source,
         [Parameter(Mandatory)] [string]$SandboxRoot
     )
@@ -161,7 +160,7 @@ function Get-PSMutationSuiteDependency {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string[]]$Suite,
-        # Repo-relative, as Get-PSMutationIncrementalSource gives them.
+        # Repo-relative.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source,
         [Parameter(Mandatory)] [string]$SandboxRoot
     )
@@ -182,7 +181,7 @@ function Read-PSMutationIncrementalPrior {
     param(
         [Parameter(Mandatory)] [string]$ReportPath,
         [Parameter(Mandatory)] [System.Collections.Specialized.OrderedDictionary]$Basis,
-        # Every script there is now, from Get-PSMutationIncrementalSource.
+        # Every script there is now that is not a mapped test file, repo-relative.
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source
     )
     $none = { param($Why) [pscustomobject]@{ Files = @{}; Rows = @{}; Reason = $Why } }
@@ -196,7 +195,7 @@ function Read-PSMutationIncrementalPrior {
     # A development build has the version of the release it became, so the basis cannot tell them apart.
     $fault = Get-PSMutationSingleRunFault -Report $doc
     if ($fault) { return & $none $fault }
-    $fault = Get-PSMutationNewSourceFault -Prior $doc.incremental.sources -Source $Source
+    $fault = Get-PSMutationNewSourceFault -Prior (@($doc.scripts.file) + @($doc.sourceHashes.PSObject.Properties.Name)) -Source $Source
     if ($fault) { return & $none $fault }
     $files = @{}
     foreach ($p in $doc.incremental.files.PSObject.Properties) { $files[$p.Name] = $p.Value }
@@ -209,20 +208,19 @@ function Get-PSMutationNewSourceFault {
     # Why a script that is new since the previous report stops it from being reused; empty without one. Pure.
     #
     # Every suite, because which one loads a file that it finds by itself, in a folder, cannot be told from
-    # the lists. One that is gone needs nothing here: what ran it has it in its list.
+    # the lists. One that is gone needs nothing here: a suite that ran something in it has it in its list.
     [OutputType([string])]
     [CmdletBinding()]
     param(
-        # The names that report recorded, as read back from JSON. A report without them makes every script new.
-        [Parameter(Mandatory)] [AllowNull()] $Prior,
+        # The names that report recorded. A report without them makes every script new.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowNull()] [AllowEmptyString()] [string[]]$Prior,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source
     )
     # Exactly, because names that differ only in capitals are two files on Linux.
     $known = [System.Collections.Generic.HashSet[string]]::new([string[]]@($Prior))
-    $new = @(foreach ($s in $Source) { if (-not $known.Contains($s)) { $s } })
+    $new = [string[]]@(foreach ($s in $Source) { if (-not $known.Contains($s)) { $s } })
     if ($new.Count -eq 0) { return '' }
-    $more = $new.Count -gt 3 ? " and $($new.Count - 3) more" : ''
-    return "these scripts are new, and a test can load a file without naming it: $(@($new | Select-Object -First 3) -join ', ')$more"
+    return "these scripts are new, and a test can load a file without naming it: $(Get-PSMutationNameText -Name $new)"
 }
 
 function Select-PSMutationReusedRow {
@@ -266,14 +264,15 @@ function Get-PSMutationIncrementalState {
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Candidates,
         [Parameter(Mandatory)] [hashtable]$Plan,
         [Parameter(Mandatory)] [string]$SandboxRoot,
+        # The project's other scripts, from Get-PSMutationScriptHash.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Scripts,
         [Parameter(Mandatory)] [string]$ReportPath,
         [Parameter(Mandatory)] [System.Collections.Specialized.OrderedDictionary]$Basis
     )
     if (-not $Incremental) {
         return [pscustomobject]@{ Candidates = $Candidates; Reused = @(); Record = $null; Lines = @() }
     }
-    # An array also with one script in it, because the report's schema says so.
-    $source = [string[]]@(Get-PSMutationIncrementalSource -SandboxRoot $SandboxRoot -AllTests $Plan.AllTests)
+    $source = Get-PSMutationIncrementalSource -Mutate $Plan.Mutate -Scripts $Scripts -SandboxRoot $SandboxRoot
     $prior = Read-PSMutationIncrementalPrior -ReportPath $ReportPath -Basis $Basis -Source $source
     $unseen = Get-PSMutationUnseenSource -Source $source -SandboxRoot $SandboxRoot
     $files = [ordered]@{}
@@ -302,7 +301,7 @@ function Get-PSMutationIncrementalState {
     Close-PSMutationWarmRunspace -WorkerId 0
     return [pscustomobject]@{
         Candidates = $evaluate.ToArray(); Reused = $reused.ToArray()
-        Record     = [ordered]@{ basis = $Basis; sources = $source; files = $files }
+        Record     = [ordered]@{ basis = $Basis; files = $files }
         Lines      = @(@(Get-PSMutationIncrementalLine -ReportPath $ReportPath -Reason $prior.Reason `
                     -Reused $reused.Count -ReusedFiles $reusedFiles -Evaluate $evaluate.Count) +
             @(Get-PSMutationUnmeasuredLine -Measured $measured))
