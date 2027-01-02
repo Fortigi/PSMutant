@@ -44,7 +44,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     # PowerShell 7.0 and 7.1 need libraries that a current Linux no longer has: 7.0 an older ICU, and both OpenSSL 1.1.
     # Ubuntu 20.04 has them. On macOS their Intel build runs, because there is no other.
-    container: ${{ matrix.os == 'ubuntu-latest' && (startsWith(matrix.version, '7.0.') || startsWith(matrix.version, '7.1.')) && 'mcr.microsoft.com/powershell:7.4-ubuntu-20.04' || '' }}
+    container:
+      image: ${{ matrix.os == 'ubuntu-latest' && (startsWith(matrix.version, '7.0.') || startsWith(matrix.version, '7.1.')) && 'mcr.microsoft.com/powershell:7.4-ubuntu-20.04' || '' }}
+      # A container's first process does not clean up after an ended process without this, so a worker that has ended
+      # still seems to run.
+      options: --init
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
