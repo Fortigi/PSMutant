@@ -1,0 +1,95 @@
+# All tests of the module on every supported PowerShell, on Windows, Linux and macOS, each on a machine of its own.
+# Called by powershell-weekly.yml, and by publish.yml for the commit that is about to be published. On a push, ci.yml
+# runs them on some versions and on Windows only, because a push cannot wait for all of them.
+name: PowerShell, every version
+
+on:
+  workflow_call:
+
+# One group per run: two callers ask about different commits, and neither may stop the other.
+concurrency:
+  group: powershell-every-version-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.read.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read the supported versions
+        id: read
+        shell: pwsh
+        run: |
+          . ./tools/GateDecisions.ps1
+          $versions = @((Get-GatePin -Name 'PS_COMPAT_VERSIONS' -Path ./.github/pins.env) -split ' ' | Where-Object { $_ })
+          if ($versions.Count -eq 0) { throw '.github/pins.env names no version in PS_COMPAT_VERSIONS.' }
+          "list=$(ConvertTo-Json -InputObject $versions -Compress)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+  tests:
+    needs: versions
+    strategy:
+      # The other ones go on, so one run names every version that fails, and where.
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        version: ${{ fromJson(needs.versions.outputs.list) }}
+    name: PowerShell ${{ matrix.version }} (${{ matrix.os }})
+    # For macOS, 7.0 and 7.1 exist only as Intel programs. On an Apple processor they run, but so slowly that tests with a
+    # time limit fail.
+    runs-on: ${{ matrix.os == 'macos-latest' && (startsWith(matrix.version, '7.0.') || startsWith(matrix.version, '7.1.')) && 'macos-15-intel' || matrix.os }}
+    # PowerShell 7.0 and 7.1 need libraries that a current Linux no longer has: 7.0 an older ICU, and both OpenSSL 1.1.
+    # Ubuntu 20.04 has them.
+    container:
+      image: ${{ matrix.os == 'ubuntu-latest' && (startsWith(matrix.version, '7.0.') || startsWith(matrix.version, '7.1.')) && 'mcr.microsoft.com/powershell:7.4-ubuntu-20.04' || '' }}
+      # A container's first process does not clean up after an ended process without this, so a worker that has ended
+      # still seems to run.
+      options: --init
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Pester versions
+        shell: pwsh
+        run: |
+          $pins = Get-Content .github/pins.env | Where-Object { $_ -match '^\w+=' } | ConvertFrom-StringData
+          foreach ($key in 'PESTER_VERSION', 'PS_COMPAT_PESTER') {
+            $version = $pins.$key
+            if (-not $version) { throw ".github/pins.env is missing a value for $key" }
+            # -SkipPublisherCheck, because Pester's certificate is not the same for all versions.
+            Install-Module Pester -RequiredVersion $version -Scope CurrentUser -Force -SkipPublisherCheck
+            if (-not (Get-Module Pester -ListAvailable | Where-Object { $_.Version -eq [version]$version })) {
+              throw "Pester $version is not there after its installation."
+            }
+          }
+
+      # One version by itself is the oldest and the newest one, so the two EndToEnd files run on each as well. They get more
+      # time than the default, because GitHub's macOS machines need longer.
+      - name: PowerShell compatibility, with all tests
+        shell: pwsh
+        env:
+          VERSION: ${{ matrix.version }}
+        run: ./tools/Test-PSMutantPowerShellCompatibility.ps1 -Full -Version $env:VERSION -FileMinutes 40 -RuntimeRoot "$HOME/.psmut-pwsh"
+
+  # The runner's own PowerShell is not in the list above. On Windows and Linux ci.yml runs all tests on it.
+  macos-own:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Pester
+        shell: pwsh
+        run: |
+          . ./tools/GateDecisions.ps1
+          Install-Module Pester -RequiredVersion (Get-GatePin -Name 'PESTER_VERSION' -Path ./.github/pins.env) -Scope CurrentUser -Force -SkipPublisherCheck
+
+      - name: Unit tests
+        shell: pwsh
+        run: ./tools/Invoke-PSMutantUnitTest.ps1

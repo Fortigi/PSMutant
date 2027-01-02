@@ -42,9 +42,9 @@ More: [developing](docs/decisions/developing.md), [gates and CI](docs/decisions/
   and don't paste pull request summaries together.
 - Before adding under `[Unreleased]`, check that the version below it is on the gallery.
 - **A published gallery version cannot be withdrawn, so `publish.yml` keeps every gate before it**: the
-  suite, CI passed for that exact commit, tag equals `ModuleVersion`, release consistency, and a real
-  mutation run of the staged package that must leave survivors. A version already on the gallery is
-  skipped with a warning. It never cancels a run in progress.
+  suite, all tests on every supported PowerShell on Windows, Linux and macOS, CI passed for that exact commit, tag
+  equals `ModuleVersion`, release consistency, and a real mutation run of the staged package that must leave
+  survivors. A version already on the gallery is skipped with a warning. It never cancels a run in progress.
 - The bump rules and `-ChangedFile` (never a git ref) are the same in PSComplexity. Change both or none.
 
 More: [releases](docs/decisions/releases.md).
@@ -297,7 +297,8 @@ More: [verdicts and baselines](docs/decisions/verdicts-and-baselines.md),
   are planned or reuse `main`'s verdicts. A pull request that changes a data file
   in a sandboxed folder reuses nothing. Skip with `if:` in the job, never with `paths:`.
 - The order gate runs the suite reversed **and** compares the environment before and after. It has two processes too, over
-  other parts than the unit tests, so files that are apart in one run are together in the other.
+  other parts than the unit tests, so files that are apart in one run are together in the other, except the
+  slow files that either run names against those of the other.
 - Failure messages name environment variables, never their values.
 - `src/` and the tests of the module must work on PowerShell 7.0 and later: use the form that means the same on
   all, never a branch on the version. A test may not be skipped on an older one,

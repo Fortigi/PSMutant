@@ -1196,6 +1196,8 @@ Describe 'a' { It 'runs' { $null = Get-A; 1 | Should -Be 1 } }
             } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$proj/c.json"
             @'
 param($Pester, $Module, $Root)
+# On Linux, PowerShell 7.0 and 7.1 write the progress bar into the output that is read here.
+$ProgressPreference = 'SilentlyContinue'
 Import-Module $Pester
 $env:PSModulePath = "$Root/modules$([System.IO.Path]::PathSeparator)$env:PSModulePath"
 Import-Module $Module

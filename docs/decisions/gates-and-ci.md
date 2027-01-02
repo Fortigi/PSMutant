@@ -31,6 +31,7 @@ be withdrawn — and runs, in order:
 
 | Gate | What it is |
 |---|---|
+| All tests on every PowerShell | `powershell-every-version.yml`, on the tagged commit, on Windows, Linux and macOS, each version on a machine of its own. `ci.yml` runs them on some versions and on Windows only. The publish job `needs` it, so nothing else starts when one version fails |
 | Unit tests | the suite again, on the tagged commit, under the pinned Pester |
 | Tag vs `ModuleVersion` | refuses when the git tag and the manifest disagree |
 | Release consistency | `tools/Test-PSMutantRelease.ps1` — `ModuleVersion`, the newest CHANGELOG heading and the shipped `ReleaseNotes` must agree |
@@ -336,7 +337,18 @@ be withdrawn — and runs, in order:
     files since every run starts a process: as one it passed the 15 minutes a file may take on 7.0. A second
     machine would do too, but then two runs of this workflow no longer fit in the 20 jobs that may run at
     once. Every fault found so far shows on 7.0 or 7.1, and 7.4 is the first with a full `Test-Json`.
-  - **`powershell-weekly.yml` runs the full set once a week, and by hand.** A failure becomes an issue.
+  - **`powershell-every-version.yml` runs the full set, and a release cannot do without it.** `publish.yml` calls it for
+    the tagged commit, and `powershell-weekly.yml` once a week and by hand, where a failure becomes an issue. The
+    weekly run alone was not enough: it came after a release as easily as before one, and 0.11.2 to 0.12.0 were published
+    without it. Each version has a machine of its own, so the `EndToEnd` files run on all of them. Both callers use
+    one file, so a release is never tested on less than the weekly run.
+  - **Every version starts on all three systems, 7.0 and 7.1 on Linux in an Ubuntu 20.04 container.** Measured: on Ubuntu
+    26.04, 7.0 finds no ICU it knows, and 7.1 starts but has no OpenSSL 1.1, which the name of a sandbox needs. On macOS
+    both run on an Intel machine. On an Apple processor they start, but there 7.0 needed two to four times as long and
+    four test files failed on a time limit. macOS is only in this full set: GitHub runs five such jobs at once.
+  - **The temp folder of a leg is short, and on Linux and macOS under `/tmp`.** A worker is reached there through a file
+    whose whole path may have 107 characters, on macOS 103. Under a longer folder no worker starts, and the first
+    trial on both systems failed for that reason alone.
   - **The tests of the scripts in `tools/` do not run there.** Those scripts run only on the runners' own
     PowerShell, and may use what only that one has. Tests that only read the text of `src/` do not run there
     either. A new test file runs until somebody lists it.
@@ -380,7 +392,7 @@ be withdrawn — and runs, in order:
     four cores are busy by then: all files but the two `EndToEnd` ones took 263 s beside one other process and 371 s
     beside two. A test that ends its process gives exit code 0 while the files after it never ran, so each process says at its
     end how many files it ran. A leak between files in different parts is found by the reversed run, which is
-    divided in another way. Dividing one file by its blocks was tried: later blocks need what earlier ones wrote.
+    divided in another way, except one between these two and the five files that run names. Dividing one file by its blocks was tried: later blocks need what earlier ones wrote.
   - **A part of the self-mutation run names the mutants that ran out of time** (`Get-PSMutantTimedOutLine`).
     They count as killed, so nothing fails, and PSMutant runs there without output. Two of them, which never
     ended, made one part take 15 minutes instead of 6, and nothing in the log said so.

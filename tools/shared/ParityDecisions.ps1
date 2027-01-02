@@ -74,7 +74,8 @@ function Get-GateWorkflowFact {
         HasPermissions      = @($code | Where-Object { $_ -match '^\s*permissions:' }).Count -gt 0
         # Raw lines, not the comment-stripped ones: the trailing version comment is part of what
         # that rule requires, so stripping it first would report every correct pin as unpinned.
-        UnpinnedUses        = @($Line | Where-Object { $_ -match '\buses:' -and $_ -notmatch '@[0-9a-f]{40}\s*#\s*\S' })
+        # A file of this repository needs no pin: GitHub takes it from the commit of the run.
+        UnpinnedUses        = @($Line | Where-Object { $_ -match '\buses:\s*(?!\./)\S' -and $_ -notmatch '@[0-9a-f]{40}\s*#\s*\S' })
         InstallsModule      = @($code | Where-Object { $_ -match 'Install-Module' }).Count -gt 0
         LoadsPins           = @($code | Where-Object { $_ -match 'pins\.env' }).Count -gt 0
         AssertsPins         = @($code | Where-Object { $_ -match 'throw.*pins\.env' }).Count -gt 0

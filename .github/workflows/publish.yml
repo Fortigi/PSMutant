@@ -36,7 +36,13 @@ permissions:
   actions: read
 
 jobs:
+  # All tests on every supported PowerShell and system, for THIS commit: ci.yml runs only some. When one
+  # fails, is cancelled or runs out of time, GitHub skips the publish job, which may therefore have no `if:`.
+  every-version:
+    uses: ./.github/workflows/powershell-every-version.yml
+
   publish:
+    needs: every-version
     runs-on: ubuntu-latest
     # Longer than the wait for CI below, which gives up after 120 minutes and says why.
     timeout-minutes: 150

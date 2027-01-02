@@ -1467,10 +1467,10 @@ Describe 'Invoke-PSMutationBaselineSet' {
     }
 
     It 'keeps waiting, a second at a time, for a test file still running, and resumes its worker at each look' {
-        # Finishes 1.3s in: after the first one-second slice. A worker process that ends completes
+        # Finishes 1.7s in: after the first one-second slice, also on a slow machine. A worker process that ends completes
         # no handle, so the scheduler must look again at least that often.
         Mock Start-PSMutationBaselineJob {
-            $late = [System.Threading.Tasks.Task]::Delay(1300)
+            $late = [System.Threading.Tasks.Task]::Delay(1700)
             [pscustomobject]@{
                 WorkerId = $WorkerId; Index = 0; Root = 'root0'; TestPath = $TestPath
                 Async = (AsyncOf -Handle ([System.IAsyncResult]$late).AsyncWaitHandle)
@@ -1696,8 +1696,8 @@ Describe 'Wait-PSMutationGreenJob' {
     BeforeEach { $script:looks = 0 }
 
     It 'keeps waiting, slice after slice, for a job that is still running inside its timeout' {
-        # The second finishes after the first one-second slice, before the timeout.
-        $jobs = (GreenStub 4 0), (GreenStub 5 1300)
+        # The second finishes in the second one-second slice, also when the wait starts half a second late.
+        $jobs = (GreenStub 4 0), (GreenStub 5 1700)
         Wait-PSMutationGreenJob -Job $jobs -TimeoutSeconds 10
         $jobs.Run.Result | Should-BeCollection @('Passed 4', 'Passed 5')
         Should-Invoke Receive-PSMutationJob -Exactly 1 -ParameterFilter { $Job.WorkerId -eq 4 }

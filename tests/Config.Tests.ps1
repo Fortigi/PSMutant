@@ -1979,7 +1979,8 @@ Describe 'Test-PSMutationCaseTwin' {
         foreach ($script:held in 'two', 'Two') { Twin 'two/a.ps1' 'Two/a.ps1' | Should-BeFalse }
     }
 
-    It 'says yes for two files: <A> and <B>' -Skip:$IsWindows -ForEach @(
+    # Linux only: on Windows and macOS a folder holds one of the two.
+    It 'says yes for two files: <A> and <B>' -Skip:(-not $IsLinux) -ForEach @(
         @{ A = 'two/a.ps1'; B = 'Two/a.ps1' }
         @{ A = 'Two/A.ps1'; B = 'Two/a.ps1' }
         @{ A = 'Two/deep/a.ps1'; B = 'two/deep/a.ps1' }

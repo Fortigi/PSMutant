@@ -126,6 +126,12 @@ Describe 'Get-GateWorkflowFact' {
         # would report every correctly pinned action as unpinned.
         (CiFact (GoodCi)).UnpinnedUses.Count | Should-Be 0
     }
+
+    It 'accepts a workflow of this repository without a pin, and not one of another' {
+        # GitHub takes the first from the commit of the run, and refuses a pin on it.
+        (CiFact (@(GoodCi) + '    uses: ./.github/workflows/other.yml')).UnpinnedUses.Count | Should-Be 0
+        (CiFact (@(GoodCi) + '    uses: owner/repo/.github/workflows/other.yml@v1')).UnpinnedUses.Count | Should-Be 1
+    }
 }
 
 Describe 'the guards every workflow owes' {

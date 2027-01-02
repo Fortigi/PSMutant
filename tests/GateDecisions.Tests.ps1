@@ -383,12 +383,26 @@ Describe 'the suite in two processes' {
         $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Invoke-PSMutantUnitTest.ps1'
         & $script @ask 6>$null | Should-BeLikeString 'The whole suite passed: 7 test file(s) in 2 processes.'
         Get-Content -LiteralPath "$seen.True" | Should-BeCollection @('B.Tests.ps1', 'A.Tests.ps1')
+        Get-Content -LiteralPath "$seen.False" | Should-BeCollection @($script:PSMutantReversedTestPart | Sort-Object -Descending)
         $leak = 'PSMUT_LEFT'
         Set-Content -LiteralPath (Join-Path $dir 'A.Tests.ps1') -Value "Describe 'x' { It 'leaves' { [Environment]::SetEnvironmentVariable('$leak', 'secret') } }"
         $out = [System.Collections.Generic.List[string]]::new()
         { & $script @ask 6>&1 | ForEach-Object { $out.Add("$_") } } | Should-Throw -ExceptionMessage '*other-files failed with exit code 1.*'
         $out -join "`n" | Should-BeLikeString "*env:$leak*"
         $out -join "`n" | Should-NotBeLikeString '*secret*'
+    }
+
+    It 'writes per part which lines of src/ its tests ran' {
+        # Without these files the caller has nothing to put together, and a line that no test runs goes unseen.
+        $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'measured')).FullName
+        $root = Split-Path -Parent $PSScriptRoot
+        foreach ($file in $script:PSMutantFirstTestPart) { Set-Content -LiteralPath (Join-Path $dir $file) -Value "Describe 'x' { It 'runs nothing' { 1 | Should-Be 1 } }" }
+        Set-Content -LiteralPath (Join-Path $dir 'A.Tests.ps1') -Value "Describe 'x' { It 'loads one' { . '$root/src/PSMutation.Operators.ps1' } }"
+        $null = & (Join-Path $root 'tools/Invoke-PSMutantUnitTest.ps1') -Path $dir -PesterVersion (Get-Module Pester).Version -CoverageFolder $dir 6>$null
+        $named, $other = 'named-files', 'other-files' | ForEach-Object { , (Get-Content -LiteralPath (Join-Path $dir "$_.json") -Raw | ConvertFrom-Json) }
+        $named.Count | Should-Be $other.Count
+        @($named | Where-Object Ran).Count | Should-Be 0
+        @($other | Where-Object Ran | ForEach-Object { Split-Path -Leaf $_.File } | Sort-Object -Unique) | Should-BeCollection @('PSMutation.Operators.ps1')
     }
 }
 
@@ -1884,5 +1898,56 @@ Describe 'the scheduled checks are on' {
         $yml = Get-Content -LiteralPath (Join-Path $script:repo '.github/workflows/publish.yml') -Raw
         $yml.IndexOf('run: ./tools/Test-PSMutantSchedule.ps1') | Should-BeGreaterThan 0
         $yml.IndexOf('run: ./tools/Test-PSMutantSchedule.ps1') | Should-BeLessThan $yml.IndexOf('name: Publish to PSGallery')
+    }
+}
+
+Describe 'publishing waits for all tests on every PowerShell' {
+    BeforeAll {
+        $script:flows = Join-Path (Split-Path -Parent $PSScriptRoot) '.github/workflows'
+        function script:ReadFlow { param([string]$Name) Get-Content -LiteralPath (Join-Path $script:flows "$Name.yml") -Raw }
+        # One job of a workflow, from its name to the next one.
+        function script:FlowJob {
+            param([string]$Flow, [string]$Job)
+            [regex]::Match((ReadFlow $Flow), "(?ms)^  ${Job}:\r?\n.*?(?=^  [\w-]+:|\z)").Value
+        }
+        $script:call = '(?m)^    uses: \./\.github/workflows/powershell-every-version\.yml\r?$'
+    }
+
+    It 'publishes nothing unless that job passed' {
+        FlowJob 'publish' 'every-version' | Should-MatchString $script:call
+        FlowJob 'publish' 'every-version' | Should-NotMatchString 'if:|continue-on-error'
+        $publish = FlowJob 'publish' 'publish'
+        $publish | Should-MatchString '(?m)^    needs: every-version\r?$'
+        # A condition of its own can start a job whose needs failed.
+        $publish | Should-NotMatchString '(?m)^    if:'
+    }
+
+    It 'asks the same of the weekly run' {
+        FlowJob 'powershell-weekly' 'every-version' | Should-MatchString $script:call
+    }
+
+    It 'runs all tests on the versions of pins.env, and hides no failure' {
+        $text = ReadFlow 'powershell-every-version'
+        $text | Should-MatchString 'Get-GatePin -Name ''PS_COMPAT_VERSIONS'''
+        $text | Should-MatchString 'version: \$\{\{ fromJson\(needs\.versions\.outputs\.list\) \}\}'
+        $text | Should-MatchString 'Test-PSMutantPowerShellCompatibility\.ps1 -Full -Version \$env:VERSION'
+        $text | Should-NotMatchString 'continue-on-error|exclude:'
+    }
+
+    It 'runs them on Windows, Linux and macOS, and on the PowerShell that macOS brings itself' {
+        $jobs = FlowJob 'powershell-every-version' 'tests'
+        $jobs | Should-MatchString '(?m)^        os: \[windows-latest, ubuntu-latest, macos-latest\]\r?$'
+        $jobs | Should-MatchString "(?m)^    runs-on: .*'7\.0\.'.*'7\.1\.'.*'macos-15-intel' \|\| matrix\.os"
+        # Otherwise the first failure stops the other legs, and the run names one of them.
+        $jobs | Should-MatchString '(?m)^      fail-fast: false\r?$'
+        $own = FlowJob 'powershell-every-version' 'macos-own'
+        $own | Should-MatchString 'runs-on: macos-latest'
+        $own | Should-MatchString 'run: \./tools/Invoke-PSMutantUnitTest\.ps1'
+    }
+
+    It 'runs every test file on a version that is alone' {
+        # The long files otherwise run on the oldest and the newest version only.
+        $plan = Get-PSMutantHostSuitePlan -Version '7.3.12' -File 'Glob.Tests.ps1', 'EndToEnd.Tests.ps1' -Full
+        @($plan.File) | Should-BeCollection @('EndToEnd.Tests.ps1', 'Glob.Tests.ps1')
     }
 }
