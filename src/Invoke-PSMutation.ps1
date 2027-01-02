@@ -460,9 +460,7 @@ function Invoke-PSMutationRun {
                 # Printed rather than returned: the run is being torn down, so there is no caller
                 # left to hand a value to, and a file written where nobody was told about it is
                 # only marginally better than no file.
-                Write-PSMutationOutput -Quiet:$false -Lines (New-PSMutationLine -Role 'Muted' `
-                        -Text ("`n  Interrupted after {0} of {1} mutant(s). Wrote a PARTIAL report to {2} -- counts only, no score." -f `
-                                $partial.Count, $cands.Count, $written))
+                Write-PSMutationOutput -Quiet:$false -Lines (Get-PSMutationInterruptedLine -Done $partial.Count -Planned $cands.Count -Path $written)
             }
         }
         # Invoked here, not above: the elapsed time has to be read AFTER the loop, or

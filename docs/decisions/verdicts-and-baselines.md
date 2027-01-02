@@ -56,6 +56,11 @@
   is hit; tried on 0.11.3, a lower enum value kept a survivor that a fresh run kills. A project
   with classes reuses less for it: a change in one class file evaluates everything.
 
+  A new script makes the next run evaluate everything once (#470). A suite that loads every file of a folder runs
+  the new one too, and no list names it, so old verdicts were reused that a fresh run does not give. Looking
+  for such a loop in the tests is cheaper and was not chosen: it can miss a form, and then a verdict is wrong without
+  a word.
+
 - **An equivalence declaration is a checkable claim, not a mute button.** It carries a
   written argument someone can disagree with, and the run fails if it is ever killed, stops
   matching a mutant, **or matches more than one**. Before declaring one, verify the claim --

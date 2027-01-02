@@ -352,6 +352,13 @@
         "basis": {
           "type": "object"
         },
+        "sources": {
+          "type": "array",
+          "description": "Every script there was: each .ps1 and .psm1 in the sandboxed folders, without the test files that 'tests' names. With a script that is not in this list, the next -Incremental run reuses nothing. Since 0.12.1.",
+          "items": {
+            "type": "string"
+          }
+        },
         "files": {
           "type": "object",
           "additionalProperties": {

@@ -415,7 +415,8 @@ terms `-MergeIntoBaseline` uses:
   mutant, can cause that too. Such a report is refused only if it has a kill like that.
 
 Up to 25 mutants for each worker may be evaluated again, because a kill is recorded only once the
-unmutated tests have passed after it. That is harmless — they simply run again.
+unmutated tests have passed after it. That is harmless — they simply run again. A run stopped in its first
+moments can have no verdict to record yet, and says so.
 
 ### Reusing verdicts for files nothing touched
 
@@ -468,11 +469,13 @@ says how many verdicts it reused, under `-Quiet` too, and the report marks each 
 - an **installed module**, which is not in the sandbox;
 - a file the suite **loads but runs nothing from**: dot-sourcing a file of functions none of which is
   called counts no command, so a later edit that adds top-level code to it, or redefines a function
-  the suite does call, is not seen;
-- a **new** script that a suite picks up by itself, such as with a loop that loads every file of a folder.
+  the suite does call, is not seen.
 
-After changing or adding one of those, run without `-Incremental`. It cannot be combined with `-RecheckFrom`,
+After changing one of those, run without `-Incremental`. It cannot be combined with `-RecheckFrom`,
 `-ResumeFrom`, `-MergeIntoBaseline`, `-ChangedFile` or `-ListOnly`.
+
+After adding a script, the next `-Incremental` run evaluates everything once, and says so. A suite can load
+every file of a folder, and the previous report cannot tell which suite will pick up the new one.
 
 A hidden script and one that defines a class or enum count for every mutate file, because Pester does not show
 which suites use them. When one changes, every other file is evaluated again too.

@@ -25,6 +25,17 @@ mutant no longer takes it away too: `Get-A x > out.txt -Force` lost its file.
 was treated as `Sort-Object`. Mutants can get other numbers, so `-RecheckFrom`, `-MergeIntoBaseline` and `-ResumeFrom`
 refuse a report made by an older version. Make a new one with one run of the full set.
 
+**After you add a script, the next `-Incremental` run evaluates everything once.** A test that loads every file of a folder
+runs the new script too, and nothing in the previous report says so. Old verdicts were reused that a full run does not give.
+The run names the new scripts. The first run with this version also evaluates everything.
+
+**A run that is stopped early leaves more to go on from.** A kill is recorded once the unmutated tests have passed after
+it. The first time that happened after 25 mutants, so a run stopped in its first minute could leave an empty report. Now it is
+after 5, and step by step up to 25. An empty report says that `-ResumeFrom` has nothing to go on from.
+
+**Ctrl-C at the moment a worker starts no longer leaves its process behind.** It stayed, with a folder in the temp folder,
+until you closed the session.
+
 **The message about a mutant inside an `Add-Type` call names the operator that made it.** It always said to leave out
 `StringLiteral`.
 

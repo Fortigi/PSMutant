@@ -171,6 +171,26 @@ Describe 'Get-PSMutationUnseenSource' {
     }
 }
 
+Describe 'Get-PSMutationNewSourceFault' {
+    It 'is empty when every script was there, also when one is gone' {
+        Get-PSMutationNewSourceFault -Prior @('src/a.ps1', 'src/b.ps1') -Source @('src/a.ps1') | Should-Be ''
+        Get-PSMutationNewSourceFault -Prior $null -Source @() | Should-Be ''
+    }
+
+    It 'names a new one, and no more than three' {
+        Get-PSMutationNewSourceFault -Prior @('src/a.ps1') -Source @('src/a.ps1', 'src/b.ps1') |
+            Should-Be 'these scripts are new, and a test can load a file without naming it: src/b.ps1'
+        Get-PSMutationNewSourceFault -Prior @('x') -Source @('1', '2', '3') | Should-BeLikeString '*: 1, 2, 3'
+        Get-PSMutationNewSourceFault -Prior @('x') -Source @('1', '2', '3', '4') | Should-BeLikeString '*: 1, 2, 3 and 1 more'
+        Get-PSMutationNewSourceFault -Prior @('x') -Source @('1', '2', '3', '4', '5') | Should-BeLikeString '*: 1, 2, 3 and 2 more'
+    }
+
+    It 'counts a name that differs only in capitals as new, and every one when the report has no names' {
+        Get-PSMutationNewSourceFault -Prior @('src/a.ps1') -Source @('src/A.ps1') | Should-BeLikeString '*src/A.ps1'
+        Get-PSMutationNewSourceFault -Prior $null -Source @('src/a.ps1') | Should-BeLikeString '*src/a.ps1'
+    }
+}
+
 Describe 'Read-PSMutationIncrementalPrior' {
     BeforeAll {
         function script:WriteReport {
@@ -183,7 +203,7 @@ Describe 'Read-PSMutationIncrementalPrior' {
     }
 
     It 'gives nothing, and says why, without a report' {
-        $r = Read-PSMutationIncrementalPrior -ReportPath (Join-Path (NewTree @{}) 'none.json') -Basis (Basis)
+        $r = Read-PSMutationIncrementalPrior -ReportPath (Join-Path (NewTree @{}) 'none.json') -Basis (Basis) -Source @()
         $r.Reason | Should-Be 'there is no previous report there'
         $r.Files.Count | Should-Be 0
         $r.Rows.Count | Should-Be 0
@@ -191,21 +211,21 @@ Describe 'Read-PSMutationIncrementalPrior' {
 
     It 'gives nothing from a report that is not a full run''s' {
         $p = WriteReport @{ mode = 'Partial'; mutants = @() }
-        (Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis)).Reason | Should-Be "that report is a 'Partial' run, not a full one"
+        (Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis) -Source @()).Reason | Should-Be "that report is a 'Partial' run, not a full one"
     }
 
     It 'gives nothing from a report decided under another basis' {
         $p = WriteReport @{ incremental = @{ basis = (Basis -Pester '5.7.1'); files = @{} }; mutants = @() }
-        (Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis)).Reason | Should-Be "its pester was '5.7.1' and is '6.2.0' now"
+        (Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis) -Source @()).Reason | Should-Be "its pester was '5.7.1' and is '6.2.0' now"
     }
 
     It 'gives nothing from a report whose timeouts may have run only once' {
         # A build from before the second run can have the same version, so the basis does not refuse it.
         $doc = @{ incremental = @{ basis = (Basis); files = @{} }; mutants = @((Row 'src/a.ps1' 1 'TimedOut')) }
-        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis)).Reason |
+        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis) -Source @()).Reason |
             Should-BeLikeString 'that report counts 1 mutant(s) as killed after one run*'
         $doc.unnamedKillsRepeated = $true
-        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis)).Reason | Should-Be ''
+        (Read-PSMutationIncrementalPrior -ReportPath (WriteReport $doc) -Basis (Basis) -Source @()).Reason | Should-Be ''
     }
 
     It 'gives each file''s record and each row by file and id' {
@@ -213,7 +233,7 @@ Describe 'Read-PSMutationIncrementalPrior' {
             incremental = @{ basis = (Basis); files = @{ 'src/a.ps1' = @{ key = 'k'; dependsOn = @('src/h.ps1') } } }
             mutants     = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2 'Survived'))
         }
-        $r = Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis)
+        $r = Read-PSMutationIncrementalPrior -ReportPath $p -Basis (Basis) -Source @()
         $r.Reason | Should-Be ''
         $r.Files['src/a.ps1'].key | Should-Be 'k'
         @($r.Files['src/a.ps1'].dependsOn) | Should-BeCollection @('src/h.ps1')
@@ -367,7 +387,7 @@ Describe 'Get-PSMutationIncrementalState' {
             }
             $files['src/c.ps1'] = @{ dependsOn = @(); key = (Get-PSMutationIncrementalKey -Path 'src/c.ps1', 'tests/c.Tests.ps1' -SandboxRoot $Tree.Root) }
             @{
-                incremental = @{ basis = (Basis); files = $files }
+                incremental = @{ basis = (Basis); files = $files; sources = @('src/a.ps1', 'src/b.ps1', 'src/c.ps1', 'src/helper.ps1') }
                 mutants     = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2 'Survived'), (Row 'src/b.ps1' 1), (Row 'src/c.ps1' 1))
             } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ReportPath
         }
@@ -413,6 +433,7 @@ Describe 'Get-PSMutationIncrementalState' {
         $s.Record.files['src/a.ps1'].key | Should-Be $prior.incremental.files.'src/a.ps1'.key
         @($s.Record.files['src/a.ps1'].dependsOn) | Should-BeCollection @('src/helper.ps1')
         $s.Record.basis.pester | Should-Be '6.2.0'
+        $s.Record.sources | Should-BeCollection @('src/a.ps1', 'src/b.ps1', 'src/c.ps1', 'src/helper.ps1')
         $s.Lines[0].Text | Should-Be '  INCREMENTAL from r.json: 4 verdict(s) reused from 3 unchanged file(s), not re-run; 0 mutant(s) to evaluate.'
     }
 
@@ -461,6 +482,34 @@ Describe 'Get-PSMutationIncrementalState' {
         $after = State $t $r
         @($after.Reused).Count | Should-Be 0
         @($after.Candidates).Count | Should-Be 4
+    }
+
+    It 'records the names as a list also when there is one script' {
+        # The schema of the report refuses a text.
+        Mock Get-PSMutationSuiteDependency { [string[]]@() }
+        $root = NewTree @{ 'src/a.ps1' = 'a'; 'tests/a.Tests.ps1' = 't' }
+        $a, $t = (Join-Path $root 'src/a.ps1'), (Join-Path $root 'tests/a.Tests.ps1')
+        $tree = [pscustomobject]@{ Root = $root; Cands = @((Cand $a 1)); Plan = @{ Mutate = @($a); TestsByFile = @{ $a = @($t) }; AllTests = @($t) } }
+        $record = (State $tree (Join-Path $root 'none.json')).Record
+        ($record.sources -is [array]) | Should-BeTrue
+        $record.sources | Should-BeCollection @('src/a.ps1')
+    }
+
+    It 'reuses nothing in the first run after a script was added, and everything in the one after that' {
+        # No list names it, and a suite that loads every file of a folder runs it.
+        Mock Get-PSMutationSuiteDependency { [string[]]@('src/helper.ps1') }
+        $t = StateTree
+        $r = Join-Path $t.Root 'r.json'
+        Recorded $t $r
+        [System.IO.File]::WriteAllText((Join-Path $t.Root 'src/new.ps1'), 'function Get-A { 2 }')
+        $s = State $t $r
+        @($s.Reused).Count | Should-Be 0
+        @($s.Candidates).Count | Should-Be 4
+        $s.Lines[0].Text | Should-Be ('  INCREMENTAL: nothing reused from r.json, because these scripts are new, and a test can load a file without naming it: src/new.ps1. ' +
+            'Evaluating all 4 mutant(s), and recording what the next run needs.')
+        @{ incremental = $s.Record; mutants = @((Row 'src/a.ps1' 1), (Row 'src/a.ps1' 2), (Row 'src/b.ps1' 1), (Row 'src/c.ps1' 1)) } |
+            ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $r
+        @((State $t $r).Reused).Count | Should-Be 4
     }
 
     It 're-runs a file whose key matches but whose candidates no longer match its rows' {

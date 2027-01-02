@@ -3002,3 +3002,13 @@ Describe 'one mutant declared twice (#262)' {
         @(Get-PSMutationDeclarationCoverageFault -Results @($r) -Equivalents ([pscustomobject]@{ 'a.ps1:3:0 -> 1' = 'x' })).Count | Should-Be 0
     }
 }
+
+Describe 'Get-PSMutationInterruptedLine' {
+    It 'says what the partial report holds, and that an empty one is nothing to go on from' {
+        $line = Get-PSMutationInterruptedLine -Done 1 -Planned 9 -Path 'r.partial.json'
+        $line.Role | Should-Be 'Muted'
+        $line.Text | Should-Be "`n  Interrupted after 1 of 9 mutant(s). Wrote a PARTIAL report to r.partial.json -- counts only, no score."
+        (Get-PSMutationInterruptedLine -Done 0 -Planned 9 -Path 'r.partial.json').Text |
+            Should-Be "`n  Interrupted after 0 of 9 mutant(s). Wrote a PARTIAL report to r.partial.json -- no verdict was certain yet, so -ResumeFrom has nothing to go on from."
+    }
+}

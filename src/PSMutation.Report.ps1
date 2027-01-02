@@ -1356,6 +1356,21 @@ function Write-PSMutationPartialReport {
     return $ReportPath
 }
 
+function Get-PSMutationInterruptedLine {
+    # What a run that was stopped says about the partial report it wrote. Pure.
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        # The mutants whose verdict is in it.
+        [Parameter(Mandatory)] [int]$Done,
+        [Parameter(Mandatory)] [int]$Planned,
+        [Parameter(Mandatory)] [string]$Path
+    )
+    # Verdicts are recorded in order, and a kill only after a check, so mutants can have run without one.
+    $use = $Done -gt 0 ? 'counts only, no score' : 'no verdict was certain yet, so -ResumeFrom has nothing to go on from'
+    return New-PSMutationLine -Role 'Muted' -Text "`n  Interrupted after $Done of $Planned mutant(s). Wrote a PARTIAL report to $Path -- $use."
+}
+
 function Get-PSMutationDeclarationFile {
     # The file an equivalence declaration is about, from its key. Pure.
     #

@@ -15,6 +15,9 @@
 # helper the tests also load, which is most of what a suite loads here. Keyed on all of src/ instead,
 # reuse falls to 35-40%. The executed files sit between, and are the ones that can change a verdict.
 #
+# A script that is new since then is in no list, and a suite that loads every file of a folder runs it all the
+# same. So the report also records the names of all scripts, and with a new one nothing is reused.
+#
 # What the key cannot see, and the README says: a file a suite reads as DATA rather than running --
 # a JSON fixture, a schema -- and an installed module, which is not in the sandbox. Change one of
 # those and run without -Incremental.
@@ -178,7 +181,9 @@ function Read-PSMutationIncrementalPrior {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string]$ReportPath,
-        [Parameter(Mandatory)] [System.Collections.Specialized.OrderedDictionary]$Basis
+        [Parameter(Mandatory)] [System.Collections.Specialized.OrderedDictionary]$Basis,
+        # Every script there is now, from Get-PSMutationIncrementalSource.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source
     )
     $none = { param($Why) [pscustomobject]@{ Files = @{}; Rows = @{}; Reason = $Why } }
     if (-not [System.IO.File]::Exists($ReportPath)) { return & $none 'there is no previous report there' }
@@ -191,11 +196,33 @@ function Read-PSMutationIncrementalPrior {
     # A development build has the version of the release it became, so the basis cannot tell them apart.
     $fault = Get-PSMutationSingleRunFault -Report $doc
     if ($fault) { return & $none $fault }
+    $fault = Get-PSMutationNewSourceFault -Prior $doc.incremental.sources -Source $Source
+    if ($fault) { return & $none $fault }
     $files = @{}
     foreach ($p in $doc.incremental.files.PSObject.Properties) { $files[$p.Name] = $p.Value }
     $rows = @{}
     foreach ($m in @($doc.mutants)) { $rows["$($m.File)|$($m.Id)"] = $m }
     return [pscustomobject]@{ Files = $files; Rows = $rows; Reason = '' }
+}
+
+function Get-PSMutationNewSourceFault {
+    # Why a script that is new since the previous report stops it from being reused; empty without one. Pure.
+    #
+    # Every suite, because which one loads a file that it finds by itself, in a folder, cannot be told from
+    # the lists. One that is gone needs nothing here: what ran it has it in its list.
+    [OutputType([string])]
+    [CmdletBinding()]
+    param(
+        # The names that report recorded, as read back from JSON. A report without them makes every script new.
+        [Parameter(Mandatory)] [AllowNull()] $Prior,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Source
+    )
+    # Exactly, because names that differ only in capitals are two files on Linux.
+    $known = [System.Collections.Generic.HashSet[string]]::new([string[]]@($Prior))
+    $new = @(foreach ($s in $Source) { if (-not $known.Contains($s)) { $s } })
+    if ($new.Count -eq 0) { return '' }
+    $more = $new.Count -gt 3 ? " and $($new.Count - 3) more" : ''
+    return "these scripts are new, and a test can load a file without naming it: $(@($new | Select-Object -First 3) -join ', ')$more"
 }
 
 function Select-PSMutationReusedRow {
@@ -245,8 +272,9 @@ function Get-PSMutationIncrementalState {
     if (-not $Incremental) {
         return [pscustomobject]@{ Candidates = $Candidates; Reused = @(); Record = $null; Lines = @() }
     }
-    $prior = Read-PSMutationIncrementalPrior -ReportPath $ReportPath -Basis $Basis
-    $source = Get-PSMutationIncrementalSource -SandboxRoot $SandboxRoot -AllTests $Plan.AllTests
+    # An array also with one script in it, because the report's schema says so.
+    $source = [string[]]@(Get-PSMutationIncrementalSource -SandboxRoot $SandboxRoot -AllTests $Plan.AllTests)
+    $prior = Read-PSMutationIncrementalPrior -ReportPath $ReportPath -Basis $Basis -Source $source
     $unseen = Get-PSMutationUnseenSource -Source $source -SandboxRoot $SandboxRoot
     $files = [ordered]@{}
     $reused = [System.Collections.Generic.List[object]]::new()
@@ -274,7 +302,7 @@ function Get-PSMutationIncrementalState {
     Close-PSMutationWarmRunspace -WorkerId 0
     return [pscustomobject]@{
         Candidates = $evaluate.ToArray(); Reused = $reused.ToArray()
-        Record     = [ordered]@{ basis = $Basis; files = $files }
+        Record     = [ordered]@{ basis = $Basis; sources = $source; files = $files }
         Lines      = @(@(Get-PSMutationIncrementalLine -ReportPath $ReportPath -Reason $prior.Reason `
                     -Reused $reused.Count -ReusedFiles $reusedFiles -Evaluate $evaluate.Count) +
             @(Get-PSMutationUnmeasuredLine -Measured $measured))

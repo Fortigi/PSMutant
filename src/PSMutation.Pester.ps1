@@ -290,6 +290,11 @@ $script:PSMutationWarmProcess = @{}
 # has run in it, and no shell is open on it yet. Taken once, by New-PSMutationWorkerRunspace.
 $script:PSMutationNextProcess = @{}
 
+# What Start-PSMutationWorkerProcess made and Remove-PSMutationWorkerProcess has not finished with. Filled in
+# before the process starts: a run can be stopped between any two commands, and a process that is only in a
+# variable then stays, with its folder, until this PowerShell ends.
+$script:PSMutationStartedProcess = [System.Collections.Generic.List[object]]::new()
+
 # Runspaces of worker processes that were ended. Each waits here until it has noticed that its process is
 # gone, and is disposed then: before that, disposing it would wait for the process forever.
 $script:PSMutationRetiredRunspace = [System.Collections.Generic.List[object]]::new()
@@ -386,18 +391,21 @@ function Remove-PSMutationWorkerProcess {
     [OutputType([void])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Worker)
+    # Without a process or an error file when the run was stopped while it started.
+    #
     # Ended, not asked to end: a worker stuck in a blocking call does not answer a request.
     #
     # Handed over as the array the parameter takes. From a single process PowerShell first makes a text,
     # and on 7.0 and 7.1 that throws for a process that has ended, so a mutant that ends its worker would
     # stop the whole run.
-    Stop-Process -InputObject ([System.Diagnostics.Process[]]$Worker.Process) -Force -ErrorAction Ignore
+    if ($Worker.Process) { Stop-Process -InputObject ([System.Diagnostics.Process[]]$Worker.Process) -Force -ErrorAction Ignore }
     # Closed first, because Windows does not remove a folder with an open file in it.
-    $Worker.ErrorFile.Dispose()
+    if ($Worker.ErrorFile) { $Worker.ErrorFile.Dispose() }
     # As a sandbox is removed, because the tests' temp folder is in it: a link that a test left there may
     # lead to the user's own files. Not waited for: on Windows a process that is ending can still have files
     # open there, so what stays is tried again at the end of the run.
     Remove-PSMutationSandbox -SandboxRoot $Worker.Directory
+    [void]$script:PSMutationStartedProcess.Remove($Worker)
 }
 
 function Resume-PSMutationWorkerBreakpoint {
@@ -455,6 +463,8 @@ function Close-PSMutationWarmRunspacePool {
     foreach ($id in @($script:PSMutationNextProcess.Keys)) { Close-PSMutationNextProcess -WorkerId $id }
     # Neither has a worker whose shell was still being made when the run was stopped.
     foreach ($id in @($script:PSMutationWarmProcess.Keys)) { Close-PSMutationWorkerProcess -WorkerId $id }
+    # And one is in none of these when the run was stopped while it started, or while it was being ended.
+    foreach ($w in $script:PSMutationStartedProcess.ToArray()) { Remove-PSMutationWorkerProcess -Worker $w }
     Clear-PSMutationRetiredRunspace
 }
 
@@ -864,8 +874,13 @@ function Start-PSMutationWorkerProcess {
     $name = "psmut-worker-$PID-$WorkerId-$pipe"
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) $name
     $temp = Join-Path $dir 't'
-    $null = New-Item -ItemType Directory -Path $dir, $temp -ErrorAction Stop
     $ready = $Ahead ? (Join-Path $dir 'ready') : ''
+    $worker = [pscustomobject]@{
+        Process = $null; PipeName = (Get-PSMutationPipeAddress -Name $pipe -Temp $temp); Directory = $dir; Temp = $temp
+        ErrorFile = $null; ErrorCopy = $null; Ready = $ready
+    }
+    $script:PSMutationStartedProcess.Add($worker)
+    $null = New-Item -ItemType Directory -Path $dir, $temp -ErrorAction Stop
     $start = [System.Diagnostics.ProcessStartInfo]::new($pwsh)
     foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-CustomPipeName', $pipe, '-Command', (Get-PSMutationWorkerCommand -Ready $ready)) {
         $start.ArgumentList.Add($argument)
@@ -879,26 +894,23 @@ function Start-PSMutationWorkerProcess {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    try { $proc = [System.Diagnostics.Process]::Start($start) }
+    try { $worker.Process = [System.Diagnostics.Process]::Start($start) }
     catch {
         # Nobody else knows this folder yet.
-        Remove-PSMutationSandbox -SandboxRoot $dir
+        Remove-PSMutationWorkerProcess -Worker $worker
         $text = "PSMutant could not start a PowerShell process in $($start.WorkingDirectory): $($_.Exception.Message)"
         # Named, so the caller can tell it from an import that fails.
         throw [System.Management.Automation.ErrorRecord]::new([System.InvalidOperationException]::new($text, $_.Exception),
             'PSMutationWorkerNotStarted', [System.Management.Automation.ErrorCategory]::OpenError, $WorkerId)
     }
-    $proc.StandardInput.Close()
+    $worker.Process.StandardInput.Close()
     # Readable while it is open, for the message about a worker that ended.
-    $errorFile = [System.IO.File]::Open((Join-Path $dir 'stderr'), [System.IO.FileMode]::CreateNew,
+    $worker.ErrorFile = [System.IO.File]::Open((Join-Path $dir 'stderr'), [System.IO.FileMode]::CreateNew,
         [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
     # Both are read all the time, or a worker that writes much stops until somebody does.
-    $null = Start-PSMutationStreamCopy -From $proc.StandardOutput.BaseStream -To ([System.IO.Stream]::Null)
-    $errorCopy = Start-PSMutationStreamCopy -From $proc.StandardError.BaseStream -To $errorFile
-    return [pscustomobject]@{
-        Process = $proc; PipeName = (Get-PSMutationPipeAddress -Name $pipe -Temp $temp); Directory = $dir; Temp = $temp
-        ErrorFile = $errorFile; ErrorCopy = $errorCopy; Ready = $ready
-    }
+    $null = Start-PSMutationStreamCopy -From $worker.Process.StandardOutput.BaseStream -To ([System.IO.Stream]::Null)
+    $worker.ErrorCopy = Start-PSMutationStreamCopy -From $worker.Process.StandardError.BaseStream -To $worker.ErrorFile
+    return $worker
 }
 
 function Start-PSMutationNextProcess {
