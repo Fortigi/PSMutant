@@ -1104,11 +1104,15 @@ Describe 'a hard link that a test left in place of a file of the sandbox' {
     It 'is written also when it is hidden, and holds nothing of what was there' {
         # Windows makes no new file in place of a hidden one.
         $hidden = Join-Path $TestDrive ".hidden-$([System.Guid]::NewGuid().ToString('N')).ps1"
+        [System.IO.File]::WriteAllText($hidden, 'x')
+        [System.IO.File]::SetAttributes($hidden, [System.IO.FileAttributes]::Hidden)
         foreach ($text in 'long enough', "$([char]0xE9)", '') {
             Write-PSMutationFile -Path $hidden -Content $text
-            [System.IO.File]::SetAttributes($hidden, [System.IO.FileAttributes]::Hidden)
             [System.IO.File]::ReadAllBytes($hidden) -join ' ' | Should-Be ([System.Text.Encoding]::UTF8.GetBytes($text) -join ' ')
+            [System.IO.File]::GetAttributes($hidden).HasFlag([System.IO.FileAttributes]::Hidden) | Should-BeTrue
         }
+        # Half a character pair. Put down as another character, it would be a mutant nobody asked for.
+        { Write-PSMutationFile -Path $hidden -Content "$([char]0xD800)" } | Should-Throw
     }
 
     It 'is told from an ordinary file and a file that is not there' {
