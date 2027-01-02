@@ -72,6 +72,7 @@ BeforeAll {
         'PSMutation.Incremental.ps1 -> PSMutation.Coverage.ps1'
         'PSMutation.Incremental.ps1 -> PSMutation.Preparation.ps1'
         'PSMutation.Incremental.ps1 -> PSMutation.Sandbox.ps1'
+        'PSMutation.Incremental.ps1 -> PSMutation.Verdict.ps1'
         # The isolated Pester that measures what a suite runs.
         'PSMutation.Incremental.ps1 -> PSMutation.Pester.ps1'
         'PSMutation.Recheck.ps1 -> PSMutation.Config.ps1'

@@ -1111,6 +1111,8 @@ function Write-PSMutationReport {
         [Parameter(Mandatory)] [string]$ReportPath,
         $Thresholds,
         [hashtable]$SourceHashes,
+        # The project's other scripts, from Get-PSMutationScriptHash.
+        [AllowEmptyCollection()] [object[]]$Scripts = @(),
         [string[]]$Operators,
         $Equivalents,
         # One block rather than four more parameters: this signature is already long.
@@ -1219,6 +1221,8 @@ function Write-PSMutationReport {
         # did not evaluate. Those statuses are only as good as the tests that produced them, and
         # nothing else in this document says anything about the tests.
         testFiles = [pscustomobject]$TestFileLength
+        # For the same reason, and read by -Incremental: a changed helper can change a verdict too.
+        scripts = $Scripts
         # Beside the blended score, not instead of it. The blend is what the thresholds gate on;
         # this is what says whether the blend is hiding anything.
         # ASSIGNED, not wrapped in @( ). The function returns `, @(...)` so an empty run yields an
@@ -1320,6 +1324,8 @@ function Write-PSMutationPartialReport {
         # reports somebody is about to resume from, and every resume would be refused -- correctly,
         # and uselessly.
         [Parameter(Mandatory)] [hashtable]$TestFileLength,
+        # The project's other scripts, for the same reason.
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Scripts,
         # Whether the rows below name every killing test. A resume may run under another config, and
         # these rows are the only ones it cannot answer for itself.
         [Parameter(Mandatory)] [bool]$KillersComplete,
@@ -1346,6 +1352,7 @@ function Write-PSMutationPartialReport {
         # Spelled the same as the full report's, because a resume reads it with the same function
         # a merge does. A second spelling would be a second thing to keep in step.
         testFiles     = [pscustomobject]$TestFileLength
+        scripts       = $Scripts
         killersComplete = $KillersComplete
         # Both as in the full report. A resume refuses a report that does not say them.
         killersFirst  = $false
@@ -1354,6 +1361,21 @@ function Write-PSMutationPartialReport {
     }
     Save-SharedDocument -Document $document -Path $ReportPath
     return $ReportPath
+}
+
+function Get-PSMutationInterruptedLine {
+    # What a run that was stopped says about the partial report it wrote. Pure.
+    [OutputType([pscustomobject])]
+    [CmdletBinding()]
+    param(
+        # The mutants whose verdict is in it.
+        [Parameter(Mandatory)] [int]$Done,
+        [Parameter(Mandatory)] [int]$Planned,
+        [Parameter(Mandatory)] [string]$Path
+    )
+    # Verdicts are recorded in order, and a kill only after a check, so mutants can have run without one.
+    $use = $Done -gt 0 ? 'counts only, no score' : 'no verdict was certain yet, so -ResumeFrom has nothing to go on from'
+    return New-PSMutationLine -Role 'Muted' -Text "`n  Interrupted after $Done of $Planned mutant(s). Wrote a PARTIAL report to $Path -- $use."
 }
 
 function Get-PSMutationDeclarationFile {

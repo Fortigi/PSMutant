@@ -226,12 +226,15 @@ function Write-PSMutationFile {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [AllowEmptyString()] [string]$Content)
     Remove-PSMutationLink -Path $Path
-    # Emptied and filled, not made again as WriteAllText does: Windows refuses that for a hidden file.
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Content)
+    # Emptied and filled, not made again as WriteAllText does: Windows refuses that for a hidden file. Not through
+    # Save-SharedText either, which writes the user's documents: it takes a path that is a link to where that leads.
     $file = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
     try {
         $file.SetLength(0)
-        $file.Write($bytes, 0, $bytes.Length)
+        # UTF-8 without a BOM, and an error for a text that UTF-8 cannot hold, as WriteAllText gives.
+        $writer = [System.IO.StreamWriter]::new($file)
+        $writer.Write($Content)
+        $writer.Flush()
     }
     finally { $file.Dispose() }
 }

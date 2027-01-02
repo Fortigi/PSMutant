@@ -1211,6 +1211,25 @@ Describe 'Start-PSMutationWorkerProcess' {
         { Start-PSMutationWorkerProcess -WorkerId 78 } |
             Should-Throw -ExceptionMessage "PSMutant could not start a PowerShell process in $((Get-Location -PSProvider FileSystem).ProviderPath)*" -FullyQualifiedErrorId 'PSMutationWorkerNotStarted*'
         @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter "psmut-worker-$PID-78-*").Count | Should-Be 0
+        $script:PSMutationStartedProcess.Count | Should-Be 0
+    }
+
+    It 'leaves a process that nobody took yet to the end of the run, also one that had not started' {
+        # As when Ctrl-C comes between the start and the moment that somebody notes the process.
+        $worker = Start-PSMutationWorkerProcess -WorkerId 79
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-worker-$PID-79-0"
+        $null = New-Item -ItemType Directory -Path $dir -Force
+        $script:PSMutationStartedProcess.Add([pscustomobject]@{ Process = $null; ErrorFile = $null; Directory = $dir })
+        try {
+            Close-PSMutationWarmRunspacePool
+            $worker.Process.WaitForExit(5000) | Should-BeTrue
+            $script:PSMutationStartedProcess.Count | Should-Be 0
+            # Windows does not remove a folder with an open file in it.
+            $worker.ErrorFile.CanWrite | Should-BeFalse
+            Remove-PSMutationDoneSandbox
+            foreach ($d in $dir, $worker.Directory) { Test-Path -LiteralPath $d | Should-BeFalse }
+        }
+        finally { Stop-Process -InputObject $worker.Process -Force -ErrorAction Ignore }
     }
 }
 

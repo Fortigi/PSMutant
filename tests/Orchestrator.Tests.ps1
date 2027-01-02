@@ -380,6 +380,48 @@ Describe 'Invoke-PSMutation' {
         Should-Invoke Invoke-PSMutationLoop -Exactly 0
     }
 
+    It 'records the scripts the project has and not one that a test makes, <When>' -ForEach @(
+        @{ When = 'when the run ends'; Stop = $false }
+        @{ When = 'when it is stopped'; Stop = $true }
+    ) {
+        # Under a random name such a script would be new in every run, and no verdict would be carried over.
+        $tests = Join-Path $script:root 'sandbox/tests'
+        New-Item -ItemType Directory -Path $tests -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $tests 'helper.ps1') -Value '# a helper'
+        $script:made = Join-Path $tests 'made.ps1'
+        Mock Invoke-PSMutationBaseline {
+            Set-Content -LiteralPath $script:made -Value '# made by a test'
+            @{ Passed = $true; DurationSeconds = 2.0; WallSeconds = 2.0; CoveredLines = @{}; CoverableLines = @{} }
+        }
+        if ($Stop) { Mock Invoke-PSMutationLoop { throw 'stopped' } }
+        try { Invoke-PSMutation -ConfigFile $script:configFile -SourceRoot $script:root -Quiet | Out-Null }
+        catch { $_.Exception.Message | Should-Be 'stopped' }
+        Test-Path -LiteralPath $script:made | Should-BeTrue
+        $doc = Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json
+        $doc.mode | Should-Be ($Stop ? 'Partial' : $null)
+        $doc.scripts.file | Should-Be 'tests/helper.ps1'
+    }
+
+    It 'takes a folder that tests names for the test files in it' {
+        # As one file it has no length and no statement to refuse, and its test files would be scripts that may
+        # not change: then no test could be added before a merge.
+        $tests = Join-Path $script:root 'sandbox/tests'
+        New-Item -ItemType Directory -Path $tests -Force | Out-Null
+        foreach ($f in 'b.Tests.ps1', 'helper.ps1') { Set-Content -LiteralPath (Join-Path $tests $f) -Value '# twelve' -NoNewline }
+        $cfg = Get-Content $script:configFile -Raw | ConvertFrom-Json
+        $cfg.tests.'src/a.ps1' = @('tests')
+        $config = Join-Path $script:root "folder-$([System.Guid]::NewGuid().ToString('N')).json"
+        $cfg | ConvertTo-Json -Depth 8 | Set-Content $config -Encoding utf8
+        Invoke-PSMutation -ConfigFile $config -SourceRoot $script:root -Quiet | Out-Null
+        $doc = Get-Content (Join-Path $script:root 'reports/run.json') -Raw | ConvertFrom-Json
+        $doc.testFiles.PSObject.Properties.Name | Should-BeCollection @('tests/a.Tests.ps1', 'tests/b.Tests.ps1') -IgnoreOrder
+        $doc.testFiles.'tests/b.Tests.ps1' | Should-Be 8
+        $doc.scripts.file | Should-Be 'tests/helper.ps1'
+        Should-Invoke Get-PSMutationReloadFault -Exactly 1 -ParameterFilter {
+            (($TestFiles | Split-Path -Leaf | Sort-Object) -join ' ') -eq 'a.Tests.ps1 b.Tests.ps1'
+        }
+    }
+
     It 'writes the ORDINARY report when a run legitimately evaluates nothing' {
         # The case a naive "did we get any rows" check would misread. A config whose files
         # contribute no covered candidates completes normally and must produce a full report

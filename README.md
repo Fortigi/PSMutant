@@ -406,6 +406,10 @@ terms `-MergeIntoBaseline` uses:
   positions and an edit renumbers them;
 - **no mapped test file may have shrunk or disappeared.** Adding a test cannot revive a mutant the
   earlier run killed; editing or deleting one can, and a resume never looks at it again;
+- **no other script in the sandboxed folders may have changed, appeared or disappeared**, such as a helper that the
+  tests load. A change there can revive a mutant too, and the report cannot tell which mutants it touches. So a
+  new comment, other line ends or a new test file that `tests` does not name refuses as well, and a build step that
+  writes a script with a date in it refuses every time;
 - **its kills must not come from `killersFirst`**, a setting that no longer exists. It could count a
   surviving mutant as killed, and a resume would keep that kill. The report records the setting since
   0.10.1. An older report does not say, and before 0.10.0 the setting was on by default, so run the full
@@ -414,8 +418,11 @@ terms `-MergeIntoBaseline` uses:
   as killed after one timeout, or after one run that ended its worker. A busy machine, or an earlier
   mutant, can cause that too. Such a report is refused only if it has a kill like that.
 
+**A data file is not compared**, such as a JSON fixture or a `.psd1` that a test reads. After changing one, run the full set.
+
 Up to 25 mutants for each worker may be evaluated again, because a kill is recorded only once the
-unmutated tests have passed after it. That is harmless — they simply run again.
+unmutated tests have passed after it. That is harmless — they simply run again. A run stopped in its first
+moments can have no verdict to record yet, and says so.
 
 ### Reusing verdicts for files nothing touched
 
@@ -464,15 +471,17 @@ says how many verdicts it reused, under `-Quiet` too, and the report marks each 
 
 **What the key cannot see:**
 
-- a file a suite reads as **data** rather than running -- a JSON fixture, a schema;
+- a file a suite reads as **data** rather than running -- a JSON fixture, a `.psd1`, a schema;
 - an **installed module**, which is not in the sandbox;
 - a file the suite **loads but runs nothing from**: dot-sourcing a file of functions none of which is
   called counts no command, so a later edit that adds top-level code to it, or redefines a function
-  the suite does call, is not seen;
-- a **new** script that a suite picks up by itself, such as with a loop that loads every file of a folder.
+  the suite does call, is not seen.
 
-After changing or adding one of those, run without `-Incremental`. It cannot be combined with `-RecheckFrom`,
+After changing one of those, run without `-Incremental`. It cannot be combined with `-RecheckFrom`,
 `-ResumeFrom`, `-MergeIntoBaseline`, `-ChangedFile` or `-ListOnly`.
+
+After adding a script, the next `-Incremental` run evaluates everything once, and says so. A suite can load
+every file of a folder, and the previous report cannot tell which suite will pick up the new one.
 
 A hidden script and one that defines a class or enum count for every mutate file, because Pester does not show
 which suites use them. When one changes, every other file is evaluated again too.

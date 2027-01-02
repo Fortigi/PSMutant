@@ -163,9 +163,28 @@ function Get-PSMutationFolderTestFile {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $Path }
-    $found = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force -Filter '*.Tests.ps1')
-    foreach ($f in $found) { if ($f.Attributes.HasFlag([System.IO.FileAttributes]::Hidden)) { return $Path } }
-    foreach ($f in $found) { $f.FullName }
+    $found = (Get-PSMutationTestFileMap -Path $Path)[$Path]
+    foreach ($f in $found) { if ([System.IO.File]::GetAttributes($f).HasFlag([System.IO.FileAttributes]::Hidden)) { return $Path } }
+    return $found
+}
+
+function Get-PSMutationTestFileMap {
+    # Each of these test paths -> the test files it stands for, hidden ones too: itself, or the ones in it when
+    # it is a folder. What reads, hashes or measures a test file needs this, because a folder has no content: its key
+    # never changes, its length is nothing and it parses as an empty script.
+    [OutputType([System.Collections.Generic.Dictionary[string, string[]]])]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path)
+    # Names that differ only in capitals are two files on Linux.
+    $map = [System.Collections.Generic.Dictionary[string, string[]]]::new()
+    foreach ($p in $Path) {
+        $map[$p] = [string[]]@(
+            if (Test-Path -LiteralPath $p -PathType Container) {
+                (Get-ChildItem -LiteralPath $p -Recurse -File -Force -Filter '*.Tests.ps1').FullName | Sort-Object -CaseSensitive
+            }
+            else { $p })
+    }
+    return $map
 }
 
 function Invoke-PSMutationBaselineFile {

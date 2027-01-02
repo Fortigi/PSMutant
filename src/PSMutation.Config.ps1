@@ -571,7 +571,7 @@ function Get-PSMutationNoFileFault {
         catch { continue }
         if ($provider.Name -ne 'FileSystem') {
             return "$name '$($Path[$name])' is read in PowerShell's $($provider.Name) drive, which holds no files. " +
-                'Go to a folder first, or give the full path, on Windows with its drive letter.'
+                'Give the full path, on Windows with its drive letter, or go to a folder first.'
         }
     }
     return ''
@@ -1914,7 +1914,7 @@ function Get-PSMutationLinkAboveFault {
             'whether the link holds the project itself. Name the source root by its own path instead of through that drive.')
     }
     if (-not $wide) { return '' }
-    return ("Config key 'sandboxSubtrees' names '$Subtree', a link to '$real'. That is the top of a drive, or holds the " +
+    return ("Config key 'sandboxSubtrees' names '$Subtree', a link to '$real'. That is the top of a drive, or seems to hold the " +
         'project itself, and everything in it would be copied to the temp folder. Let the link lead to the folder ' +
         'the tests need, or name that folder.')
 }

@@ -936,7 +936,7 @@ Describe 'a config path answers for itself before anything uses it' {
         New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path (Join-Path $base 'p/all') -Target $target | Out-Null
         try {
             { Get-PSMutationSubtree -Cfg ([pscustomobject]@{ sandboxSubtrees = @('all/') }) -SourceRoot (Join-Path $base 'p') } |
-                Should-Throw -ExceptionMessage "Config key 'sandboxSubtrees' names 'all/', a link to '$target'.*holds the project itself*or name that folder."
+                Should-Throw -ExceptionMessage "Config key 'sandboxSubtrees' names 'all/', a link to '$target'.*seems to hold the project itself*or name that folder."
         }
         # Pester lists TestDrive through links, and would go round.
         finally { (Get-Item -LiteralPath (Join-Path $base 'p/all')).Delete() }
@@ -2195,7 +2195,7 @@ Describe 'Get-PSMutationInputFault' {
     ) {
         $fault = Get-PSMutationInputFault -SourceRoot ($Root ? $Root : $script:ifRoot) -ListOnly $true -Recheck $true `
             -UpdateBaseline $false -MergeIntoBaseline $false -Changed $false -Path $Path
-        $fault | Should-Be "$Name '$($Root ? $Root : 'Env:c.json')' is read in PowerShell's Environment drive, which holds no files. Go to a folder first, or give the full path, on Windows with its drive letter."
+        $fault | Should-Be "$Name '$($Root ? $Root : 'Env:c.json')' is read in PowerShell's Environment drive, which holds no files. Give the full path, on Windows with its drive letter, or go to a folder first."
     }
 
     It 'leaves a drive that is not there to whoever reads the path, and looks at the next one' {

@@ -85,23 +85,25 @@ Describe 'a kill waits for a check' {
         Next $s | Should-Be 'Check 2'
     }
 
-    It 'is checked after twenty-five mutants, and not sooner' {
-        $s = NewSchedule ('a' * 60)
-        1..24 | ForEach-Object { Run $s }
-        Next $s | Should-Be 'Mutant 24'
-        Run $s
-        Next $s | Should-Be 'Check 24'
+    It 'is checked after five mutants, then after twice as many, and never after more than twenty-five' {
+        $s = NewSchedule ('a' * 100)
+        $at = foreach ($i in 1..85) {
+            Run $s
+            if ((Next $s) -like 'Check*') { $i; $null = Check $s $true }
+        }
+        # Not the mutant right after a check: that one waits for nothing.
+        $at -join ',' | Should-Be '5,16,37,63'
     }
 
     It 'is recorded at once when a check of the same tests passed right before it' {
         $s = NewSchedule ('a' * 60)
-        1..25 | ForEach-Object { Run $s }
+        1..5 | ForEach-Object { Run $s }
         $null = Check $s $true
         Run $s
-        $s.Parked.ContainsKey(25) | Should-BeTrue
+        $s.Parked.ContainsKey(5) | Should-BeTrue
         # And only that one: what it left behind can have killed the next.
         Run $s
-        $s.Parked.ContainsKey(26) | Should-BeFalse
+        $s.Parked.ContainsKey(6) | Should-BeFalse
     }
 
     It 'holds a survivor after it, and not one before it' {

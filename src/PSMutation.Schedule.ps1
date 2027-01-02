@@ -15,6 +15,10 @@
 # run lose more, and a failed check repeat more.
 $script:PSMutationUnconfirmedLimit = 25
 
+# The same for the first check of a worker. Each check that passes doubles it, up to the limit above. Rows are
+# recorded in order, so until the first mutants are checked an interrupted run has none at all.
+$script:PSMutationFirstUnconfirmedLimit = 5
+
 function New-PSMutationSchedule {
     # The state of one loop. Mutable, and handed along, because dispatch, sweep and retirement each
     # move it.
@@ -51,6 +55,8 @@ function New-PSMutationSchedule {
                     # The finished mutants whose verdict waits for a check: { Index; Done }. The first
                     # is always a kill.
                     Open = [System.Collections.Generic.List[object]]::new()
+                    # How many of them wait for one check here.
+                    Limit = $script:PSMutationFirstUnconfirmedLimit
                     # The mutant that ran here last, or -1 when a check passed after it or the worker is new.
                     Last = -1
                     # The suite whose check passed here with no mutant after it, or $null.
@@ -160,7 +166,7 @@ function Get-PSMutationPendingStep {
     foreach ($i in $Schedule.Pending) { $next = $i; break }
     # Past the last candidate there is no suite, so no mutant left counts as other tests.
     $suite = $next -ge 0 ? $Schedule.Suite[$next] : $null
-    if ($me.Open.Count -ge $script:PSMutationUnconfirmedLimit -or ($me.Open.Count -gt 0 -and $suite -cne $Schedule.Suite[$me.Last])) {
+    if ($me.Open.Count -ge $me.Limit -or ($me.Open.Count -gt 0 -and $suite -cne $Schedule.Suite[$me.Last])) {
         return New-PSMutationStep -Kind 'Check' -Index $me.Last
     }
     return New-PSMutationStep -Kind ($next -lt 0 ? 'None' : 'Mutant') -Index $next
@@ -347,6 +353,7 @@ function Add-PSMutationCheckResult {
     if ($Passed) {
         foreach ($o in $me.Open) { $Schedule.Parked[$o.Index] = $o.Done }
         $me.Open.Clear()
+        $me.Limit = [math]::Min($me.Limit * 2, $script:PSMutationUnconfirmedLimit)
         $me.Green = $Schedule.Suite[$Job.Index]
         $me.Last = -1
         $me.Suspect = -1

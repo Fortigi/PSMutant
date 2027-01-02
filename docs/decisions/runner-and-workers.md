@@ -26,6 +26,8 @@ What it takes to keep it right:
   its runspace does not always notice: on Unix the pipe ends in an error when the process had not read all of it.
   From the day this was left out, every PowerShell on GitHub's Linux machines that had run workers took 60 seconds
   more to end. That wait was not seen elsewhere.
+- **A worker is recorded before its process starts** (#473). Ctrl-C can stop a run between any two commands. With
+  the process only in a variable, nobody ended it, and it stayed with its folder until the session closed.
 - **A worker whose call threw is closed.** Its shell gives no answer to the next call, without an error.
 - **The worker reads the handle of its parent once and keeps that object.** Looked up by id again and again, on
   Windows an ended process is still found while anything holds a handle to it, and an id can be used again.
@@ -651,6 +653,10 @@ escapes. A new temp artefact belongs in the sandbox, or it deletes itself.
     on to other tests: 12 test files of 4 seconds with 2 mutants each took 134 s instead of 115 s. Single runs on Linux. On
     Windows with all 796 mutants of PSComplexity: 178 and 173 s against 155 and 159 s, and 156
     against 124 s for the 12 slow files.
+    - **The first check of a worker comes after 5 mutants, and the number doubles up to 25** (#479). Rows are
+      recorded in candidate order, so until the first kill is checked every later row waits too: a run
+      stopped after 28 seconds had run many mutants and had none to resume from. It costs at most two more
+      checks per worker in a whole run, and none in a project with fewer than 5 mutants per test file.
   - **A survivor is recorded at once**, unless a kill already waits: whatever was left, it failed no test.
   - **When the check fails, the mutants that waited run one by one**, each right after a check that passed. Which
     of them left something is not known, and the ones before it could be told apart only by running them

@@ -149,12 +149,19 @@ function New-PSMutationSandbox {
         Assert-PSMutationSandboxPath -Path $root
         New-Item -ItemType Directory -Path $root | Out-Null
         Assert-PSMutationSandboxReal -Path $root
-        $Subtrees |
-            Where-Object { Test-Path -LiteralPath (Join-Path $RepoRoot $_) } |
-            ForEach-Object { Copy-Item -LiteralPath (Join-Path $RepoRoot $_) (Join-Path $root $_) -Recurse -Force }
-        # A copy keeps the read-only mark of its original, and a mutant cannot be written to such a file.
-        # Never the hidden mark: Pester does not run a hidden test file by its own path.
-        foreach ($f in Get-ChildItem -LiteralPath $root -Recurse -File -ReadOnly -Force) { $f.IsReadOnly = $false }
+        $done = $false
+        try {
+            $Subtrees |
+                Where-Object { Test-Path -LiteralPath (Join-Path $RepoRoot $_) } |
+                ForEach-Object { Copy-Item -LiteralPath (Join-Path $RepoRoot $_) (Join-Path $root $_) -Recurse -Force }
+            # A copy keeps the read-only mark of its original, and a mutant cannot be written to such a file.
+            # Never the hidden mark: Pester does not run a hidden test file by its own path.
+            foreach ($f in Get-ChildItem -LiteralPath $root -Recurse -File -ReadOnly -Force) { $f.IsReadOnly = $false }
+            $done = $true
+        }
+        # Stopped halfway, the caller never learns the name of this folder and cannot remove it. Never a
+        # catch, which does not see a Ctrl-C.
+        finally { if (-not $done) { Remove-PSMutationFolder -Path $root } }
     }
     return $root
 }

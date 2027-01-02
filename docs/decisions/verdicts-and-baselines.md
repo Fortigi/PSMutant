@@ -9,6 +9,12 @@
   or a single run that names no failed test (`Get-PSMutationShortcutFault`), could the verdicts have gone stale (`Get-PSMutationMergeFault`) --
   and only the first is its own.
 
+  The last one also compares every other script that a test can run, the report's `scripts`. Before 0.12.1 it looked only at
+  the mapped test files, and a helper that was added or edited after the stop left the old verdicts standing,
+  for `-MergeIntoBaseline` too. Which verdicts a helper touches is not recorded, so any change refuses. A test file
+  may still grow or be added, also in a folder that `tests` names, because adding a test is what these two options are for. `-RecheckFrom` alone carries nothing
+  over and does not ask.
+
   The issue described "a JSONL sidecar and -ResumeFrom" as one piece of work. It was two, and the
   second is #219: the partial report already survives Ctrl-C and a cancelled CI job, because a
   `finally` sees a pipeline stop, so a sidecar buys only a HARD kill and costs a second artefact
@@ -55,6 +61,12 @@
   hidden file, also when it is named. A value of an enum and a base class are no command, so no breakpoint
   is hit; tried on 0.11.3, a lower enum value kept a survivor that a fresh run kills. A project
   with classes reuses less for it: a change in one class file evaluates everything.
+
+  A new script makes the next run evaluate everything once (#470). A suite that loads every file of a folder runs
+  the new one too, and no list names it, so old verdicts were reused that a fresh run does not give. Looking
+  for such a loop in the tests is cheaper and was not chosen: it can miss a form, and then a verdict is wrong without
+  a word. The list is the report's `scripts`, made before the first test runs: a script that a test makes in the sandbox
+  under a random name would be new in every run.
 
 - **An equivalence declaration is a checkable claim, not a mute button.** It carries a
   written argument someone can disagree with, and the run fails if it is ever killed, stops

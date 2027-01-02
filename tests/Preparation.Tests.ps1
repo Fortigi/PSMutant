@@ -1107,6 +1107,27 @@ Describe 'Get-PSMutationWorkerGreenFault, for a suite that runs again' {
     }
 }
 
+Describe 'Get-PSMutationTestFileMap' {
+    It 'gives a folder its test files, hidden ones too and nothing else, and a file itself' {
+        $root = Join-Path $TestDrive ([System.Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path "$root/all/deep", "$root/empty" -Force | Out-Null
+        foreach ($f in 'one.ps1', 'all/z.Tests.ps1', 'all/deep/b.Tests.ps1', 'all/.h.Tests.ps1', 'all/helper.ps1') { Set-Content -LiteralPath "$root/$f" -Value '1' }
+        [System.IO.File]::SetAttributes("$root/all/.h.Tests.ps1", [System.IO.FileAttributes]::Hidden)
+        $file, $folder, $empty = (Join-Path $root 'one.ps1'), (Join-Path $root 'all'), (Join-Path $root 'empty')
+        $map = Get-PSMutationTestFileMap -Path $file, $folder, $empty
+        $map[$file] | Should-BeCollection @($file)
+        $map[$folder] | Should-BeCollection @((Join-Path $folder '.h.Tests.ps1'), (Join-Path $folder 'deep/b.Tests.ps1'), (Join-Path $folder 'z.Tests.ps1'))
+        $map[$empty].Count | Should-Be 0
+    }
+
+    It 'keeps a file that is not there, and keeps apart two names that differ only in capitals' {
+        # The run itself refuses a missing one, in a message that says what to do.
+        $map = Get-PSMutationTestFileMap -Path 'x/a.Tests.ps1', 'x/A.Tests.ps1'
+        $map['x/a.Tests.ps1'] | Should-BeCollection @('x/a.Tests.ps1')
+        $map['x/A.Tests.ps1'] | Should-BeCollection @('x/A.Tests.ps1')
+    }
+}
+
 Describe 'Get-PSMutationReloadFault (#249)' {
     # Two things PowerShell keeps for the life of the PROCESS, measured: a module loaded with
     # `using module <path>` (stale even in a fresh runspace) and a type compiled by Add-Type.

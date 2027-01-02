@@ -652,7 +652,7 @@ Describe 'the contract a consumer actually depends on' {
                 Should-BeCollection @(
                     'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
                     'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
-                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'unnamedKillsRepeated', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'unnamedKillsRepeated', 'testFiles', 'scripts', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
                     'filesWithNoCandidate', 'filesWithoutTestMapping',
                     'staleEquivalents', 'thresholds', 'operators',
                     'sourceHashes', 'survivors', 'mutants')
@@ -669,7 +669,7 @@ Describe 'the contract a consumer actually depends on' {
                 Should-BeCollection @(
                     'generatedFrom', 'schemaVersion', 'producedBy', 'generatedAt', 'durations',
                     'mutationScore', 'totalMutationScore', 'total', 'killed', 'survived', 'timedOut', 'compileErrors', 'runtimeErrors',
-                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'unnamedKillsRepeated', 'testFiles', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
+                    'declaredEquivalent', 'filesMutated', 'killersComplete', 'killersFirst', 'unnamedKillsRepeated', 'testFiles', 'scripts', 'perFile', 'skippedAsUncovered', 'uncoveredMutants', 'skippedAsIgnoredCall', 'ignoreCalls', 'filesWithNoMutants',
                     'filesWithNoCandidate', 'filesWithoutTestMapping',
                     'staleEquivalents', 'thresholds', 'operators',
                     'sourceHashes', 'survivors', 'mutants', 'mode', 'changedFiles', 'changedLines', 'skippedAsUnchanged')
@@ -1327,7 +1327,7 @@ Describe 'Write-PSMutationPartialReport' {
             $path = Join-Path $script:pRoot "p-$([System.Guid]::NewGuid().ToString('N')).json"
             $null = Write-PSMutationPartialReport -Results $Results -Planned $Planned -ReportPath $path `
                 -Operators @('StringLiteral', 'BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
+                -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -Scripts @([pscustomobject]@{ file = 'tests/h.ps1'; hash = 'x' }) -KillersComplete $true -Provenance $script:pProv
             return (Get-Content $path -Raw | ConvertFrom-Json)
         }
     }
@@ -1340,6 +1340,10 @@ Describe 'Write-PSMutationPartialReport' {
         # Without this field Get-PSMutationMergeFault refuses every resume -- correctly, since it
         # cannot tell, and uselessly, since that is every partial report there is.
         (script:WritePartial).testFiles.'tests/a.Tests.ps1' | Should-Be 42
+        # A list also with one script, because the schema says so.
+        $scripts = (script:WritePartial).scripts
+        ($scripts -is [array]) | Should-BeTrue
+        $scripts.file | Should-Be 'tests/h.ps1'
     }
 
     It 'names the operators in a fixed order, as a resume compares them' {
@@ -1411,7 +1415,7 @@ Describe 'Write-PSMutationPartialReport' {
         $path = Join-Path $script:pRoot "ret-$([System.Guid]::NewGuid().ToString('N')).json"
         $returned = Write-PSMutationPartialReport -Results @() -Planned 3 -ReportPath $path `
             -Operators @('BinaryOperator') -SourceHashes @{ 'a.ps1' = 'h' } `
-            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -KillersComplete $true -Provenance $script:pProv
+            -TestFileLength @{ 'tests/a.Tests.ps1' = 42 } -Scripts @([pscustomobject]@{ file = 'tests/h.ps1'; hash = 'x' }) -KillersComplete $true -Provenance $script:pProv
         $returned | Should-Be $path
     }
 
@@ -3000,5 +3004,15 @@ Describe 'one mutant declared twice (#262)' {
     It 'still judges a single declaration by its hits' {
         $r = [pscustomobject]@{ File = 'a.ps1'; Line = 3; Function = 'F'; Description = '0 -> 1'; Status = 'Survived' }
         @(Get-PSMutationDeclarationCoverageFault -Results @($r) -Equivalents ([pscustomobject]@{ 'a.ps1:3:0 -> 1' = 'x' })).Count | Should-Be 0
+    }
+}
+
+Describe 'Get-PSMutationInterruptedLine' {
+    It 'says what the partial report holds, and that an empty one is nothing to go on from' {
+        $line = Get-PSMutationInterruptedLine -Done 1 -Planned 9 -Path 'r.partial.json'
+        $line.Role | Should-Be 'Muted'
+        $line.Text | Should-Be "`n  Interrupted after 1 of 9 mutant(s). Wrote a PARTIAL report to r.partial.json -- counts only, no score."
+        (Get-PSMutationInterruptedLine -Done 0 -Planned 9 -Path 'r.partial.json').Text |
+            Should-Be "`n  Interrupted after 0 of 9 mutant(s). Wrote a PARTIAL report to r.partial.json -- no verdict was certain yet, so -ResumeFrom has nothing to go on from."
     }
 }
