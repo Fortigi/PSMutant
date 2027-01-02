@@ -1937,6 +1937,7 @@ Describe 'publishing waits for all tests on every PowerShell' {
     It 'runs them on Windows, Linux and macOS, and on the PowerShell that macOS brings itself' {
         $jobs = FlowJob 'powershell-every-version' 'tests'
         $jobs | Should-MatchString '(?m)^        os: \[windows-latest, ubuntu-latest, macos-latest\]\r?$'
+        $jobs | Should-MatchString "(?m)^    runs-on: .*'7\.0\.'.*'7\.1\.'.*'macos-15-intel' \|\| matrix\.os"
         # Otherwise the first failure stops the other legs, and the run names one of them.
         $jobs | Should-MatchString '(?m)^      fail-fast: false\r?$'
         $own = FlowJob 'powershell-every-version' 'macos-own'

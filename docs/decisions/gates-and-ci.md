@@ -344,7 +344,8 @@ be withdrawn — and runs, in order:
     one file, so a release is never tested on less than the weekly run.
   - **Every version starts on all three systems, 7.0 and 7.1 on Linux in an Ubuntu 20.04 container.** Measured: on Ubuntu
     26.04, 7.0 finds no ICU it knows, and 7.1 starts but has no OpenSSL 1.1, which the name of a sandbox needs. On macOS
-    both run as Intel programs on an Apple processor. macOS is only in this full set: GitHub runs five such jobs at once.
+    both run on an Intel machine. On an Apple processor they start, but there 7.0 needed two to four times as long and
+    four test files failed on a time limit. macOS is only in this full set: GitHub runs five such jobs at once.
   - **The temp folder of a leg is short, and on Linux and macOS under `/tmp`.** A worker is reached there through a file
     whose whole path may have 107 characters, on macOS 103. Under a longer folder no worker starts, and the first
     trial on both systems failed for that reason alone.

@@ -41,9 +41,11 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
         version: ${{ fromJson(needs.versions.outputs.list) }}
     name: PowerShell ${{ matrix.version }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # For macOS, 7.0 and 7.1 exist only as Intel programs. On an Apple processor they run, but so slowly that tests with a
+    # time limit fail.
+    runs-on: ${{ matrix.os == 'macos-latest' && (startsWith(matrix.version, '7.0.') || startsWith(matrix.version, '7.1.')) && 'macos-15-intel' || matrix.os }}
     # PowerShell 7.0 and 7.1 need libraries that a current Linux no longer has: 7.0 an older ICU, and both OpenSSL 1.1.
-    # Ubuntu 20.04 has them. On macOS their Intel build runs, because there is no other.
+    # Ubuntu 20.04 has them.
     container:
       image: ${{ matrix.os == 'ubuntu-latest' && (startsWith(matrix.version, '7.0.') || startsWith(matrix.version, '7.1.')) && 'mcr.microsoft.com/powershell:7.4-ubuntu-20.04' || '' }}
       # A container's first process does not clean up after an ended process without this, so a worker that has ended
@@ -68,7 +70,7 @@ jobs:
           }
 
       # One version by itself is the oldest and the newest one, so the two EndToEnd files run on each as well. They get more
-      # time than the default, because GitHub's macOS machines need longer, above all for the Intel builds of 7.0 and 7.1.
+      # time than the default, because GitHub's macOS machines need longer.
       - name: PowerShell compatibility, with all tests
         shell: pwsh
         env:
