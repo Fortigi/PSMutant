@@ -220,7 +220,7 @@ function Get-PSMutationNewSourceFault {
     $known = [System.Collections.Generic.HashSet[string]]::new([string[]]@($Prior))
     $new = [string[]]@(foreach ($s in $Source) { if (-not $known.Contains($s)) { $s } })
     if ($new.Count -eq 0) { return '' }
-    return "these scripts are new, and a test can load a file without naming it: $(Get-PSMutationNameText -Name $new)"
+    return "these scripts are new, and a test can load a file without naming it: $(Join-PSMutationCappedList -Item $new)"
 }
 
 function Select-PSMutationReusedRow {
@@ -324,7 +324,8 @@ function Get-PSMutationUnmeasuredLine {
 }
 
 function Get-PSMutationCoveringSuitePath {
-    # One mutate file's covering test files, absolute and repo-relative.
+    # One mutate file's covering tests: Suite as the plan names them, and Relative each test file,
+    # repo-relative, also those of a folder.
     [OutputType([pscustomobject])]
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$File, [Parameter(Mandatory)] [hashtable]$Plan, [Parameter(Mandatory)] [string]$SandboxRoot)
@@ -335,7 +336,9 @@ function Get-PSMutationCoveringSuitePath {
     $suite = Get-PSMutationCoveringSuite -File $File -TestsByFile $Plan.TestsByFile -AllTests $Plan.AllTests
     return [pscustomobject]@{
         Suite = $suite
-        Relative = [string[]]@(foreach ($t in $suite) { ConvertFrom-PSMutationSandboxPath -Path $t -SandboxRoot $SandboxRoot })
+        Relative = [string[]]@(foreach ($t in $suite) {
+                foreach ($f in $Plan.FilesByTest[$t]) { ConvertFrom-PSMutationSandboxPath -Path $f -SandboxRoot $SandboxRoot }
+            })
     }
 }
 

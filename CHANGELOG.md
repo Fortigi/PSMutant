@@ -27,11 +27,15 @@ refuse a report made by an older version. Make a new one with one run of the ful
 
 **After you add a script, the next `-Incremental` run evaluates everything once.** A test that loads every file of a folder
 runs the new script too, and nothing in the previous report says so. Old verdicts were reused that a full run does not give.
-The run names up to three new scripts. The first run with this version also evaluates everything.
+The run names up to ten of them. The first run with this version also evaluates everything.
 
 **`-ResumeFrom` and `-MergeIntoBaseline` refuse when a helper that your tests run has changed.** They looked only at the files
 with mutants and the test files. After you added, edited or removed another script, an old verdict stayed that a full
 run does not give. Run the full set then.
+
+**A folder in `tests` now counts as the test files in it.** With `"src/a.ps1": "tests"`, `-Incremental` kept old verdicts after
+you edited a test, a merge or a resume did not see that a test was removed, and a test with `using module` and a path
+was not refused. Test files that you name one by one, or with a pattern, always worked.
 
 **A run that is stopped early leaves more to go on from.** A kill is recorded once the unmutated tests have passed after
 it. The first time that happened after 25 mutants, so a run stopped in its first minute could leave an empty report. Now it is

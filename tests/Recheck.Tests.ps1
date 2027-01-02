@@ -466,7 +466,7 @@ Describe 'Invoke-PSMutationRecheckRun' {
            "mutants": [ { "Id": 1, "File": "src/a.ps1", "Function": "F", "Description": "d", "Status": "Survived", "Line": 1, "Operator": "X" },
                         { "Id": 2, "File": "src/a.ps1", "Function": "F", "Description": "e", "Status": "Survived", "Line": 2, "Operator": "X" } ] }' |
             Set-Content $script:reportFile -Encoding utf8
-        $script:plan = @{ TestsByFile = @{}; AllTests = @('tests/a.Tests.ps1') }
+        $script:plan = @{ TestsByFile = @{}; AllTests = @('tests/a.Tests.ps1'); TestFiles = @('tests/a.Tests.ps1') }
         # Deliberately NOT mocking Get-PSMutationAnnotationHost here. Every test below that
         # reaches the render path states its own answer, because a mock in BeforeEach plus a
         # different one in the It is a bet on which wins -- and that bet paid differently on
@@ -763,7 +763,7 @@ Describe 'a recheck sizes each deadline as a full run does (#253)' {
         Mock Get-PSMutationRecheckReportPath { Join-Path $TestDrive 'out253.recheck.json' }
         Mock Write-PSMutationRecheckReport { [pscustomobject]@{ NowKilled = 0; StillSurviving = 0 } }
         $prov = @{ PerMutantTimeoutSeconds = 15 }
-        $null = Invoke-PSMutationRecheckRun -RecheckFrom $report -Candidates @('a') -Plan @{ TestsByFile = @{}; AllTests = @('t.ps1') } `
+        $null = Invoke-PSMutationRecheckRun -RecheckFrom $report -Candidates @('a') -Plan @{ TestsByFile = @{}; AllTests = @('t.ps1'); TestFiles = @('t.ps1') } `
             -SourceHashes @{} -Scripts @() -Operators @('BinaryOperator') -TimeoutSeconds 15 -Spare $script:spare -SandboxRoot $TestDrive `
             -ReportPath (Join-Path $TestDrive 'out253.json') -WorkerSandbox @($TestDrive) -ProvenanceArgs $prov -Quiet
         # 10s, factor 4: 40, with TWO workers as with one (#310). The 10s were measured in both
@@ -988,6 +988,15 @@ Describe 'Get-PSMutationScriptHash' {
             Should-BeCollection @('src/a.ps1', 'tests/.helper.ps1', 'tests/.lib/more.ps1') -IgnoreOrder
     }
 
+    It 'takes another spelling in capitals for the same file, except where that is another one' {
+        # On Linux a helper beside a mutated file of almost the same name would be left out.
+        $root = ScriptTree @{ 'src/foo.ps1' = '' }
+        $ask = @{ SandboxRoot = $root; Exclude = (Join-Path $root 'src/Foo.ps1') }
+        (Get-PSMutationScriptHash @ask -CaseSensitive $true).Count | Should-Be 1
+        (Get-PSMutationScriptHash @ask -CaseSensitive $false).Count | Should-Be 0
+        (Get-PSMutationScriptHash @ask).Count | Should-Be ($IsLinux ? 1 : 0)
+    }
+
     It 'gives a list also with one script, and with none' {
         $root = ScriptTree @{ 'src/a.ps1' = '' }
         $one = Get-PSMutationScriptHash -SandboxRoot $root -Exclude @()
@@ -1035,15 +1044,6 @@ Describe 'Get-PSMutationScriptFault' {
 
     It 'refuses a report that records no scripts' {
         (Get-PSMutationScriptFault -Prior $null -Current @() -CurrentTests @{}) -join ' ' | Should-MatchString '^that report records nothing about the scripts'
-    }
-}
-
-Describe 'Get-PSMutationNameText' {
-    It 'gives three names at most, and how many more there are' {
-        Get-PSMutationNameText -Name '1' | Should-Be '1'
-        Get-PSMutationNameText -Name '1', '2', '3' | Should-Be '1, 2, 3'
-        Get-PSMutationNameText -Name '1', '2', '3', '4' | Should-Be '1, 2, 3 and 1 more'
-        Get-PSMutationNameText -Name '1', '2', '3', '4', '5' | Should-Be '1, 2, 3 and 2 more'
     }
 }
 
@@ -1593,7 +1593,7 @@ Describe 'Get-PSMutationResumeState' {
     BeforeAll {
         $script:sRoot = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-resume-$([System.Guid]::NewGuid().ToString('N'))"
         New-Item -ItemType Directory -Path $script:sRoot -Force | Out-Null
-        $script:sPlan = @{ AllTests = @() }
+        $script:sPlan = @{ AllTests = @(); TestFiles = @() }
         $script:sCands = @(
             [pscustomobject]@{ Id = 1; File = (Join-Path $script:sRoot 'a.ps1') }
             [pscustomobject]@{ Id = 2; File = (Join-Path $script:sRoot 'a.ps1') })

@@ -12,7 +12,7 @@
   The last one also compares every other script that a test can run, the report's `scripts`. Before 0.12.1 it looked only at
   the mapped test files, and a helper that was added or edited after the stop left the old verdicts standing,
   for `-MergeIntoBaseline` too. Which verdicts a helper touches is not recorded, so any change refuses. A test file
-  may still grow, because adding a test is what these two options are for. `-RecheckFrom` alone carries nothing
+  may still grow or be added, also in a folder that `tests` names, because adding a test is what these two options are for. `-RecheckFrom` alone carries nothing
   over and does not ask.
 
   The issue described "a JSONL sidecar and -ResumeFrom" as one piece of work. It was two, and the

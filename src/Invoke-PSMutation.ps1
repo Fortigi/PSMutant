@@ -151,8 +151,10 @@ function Get-PSMutationRunContext {
     # naming a path the sandbox never received is wrong whether or not anything runs.
     $missing = Get-PSMutationMissingSandboxPath -Paths (@($t.Mutate) + @($t.AllTests)) -Subtrees $Subtrees
     if ($missing) { throw $missing }
-    # Here, because the baseline below runs the tests, and those can write in the sandbox.
-    $scripts = Get-PSMutationScriptHash -SandboxRoot $SandboxRoot -Exclude (@($t.Mutate) + @($t.AllTests))
+    # Both here, because the baseline below runs the tests, and those can write in the sandbox.
+    $t.FilesByTest = Get-PSMutationTestFileMap -Path $t.AllTests
+    $t.TestFiles = [string[]]@(foreach ($files in $t.FilesByTest.Values) { $files })
+    $scripts = Get-PSMutationScriptHash -SandboxRoot $SandboxRoot -Exclude (@($t.Mutate) + $t.TestFiles)
 
     $coveredOnly = Get-PSMutationCoveredLinesOnly -Cfg $Cfg
     $baselineNeeded = Test-PSMutationBaselineNeeded -ListOnly $ListOnly.IsPresent -CoveredLinesOnly $coveredOnly
@@ -190,7 +192,7 @@ function Get-PSMutationRunContext {
     # ASSIGNED, never wrapped: the projection returns `, @(...)` so an empty selection stays an
     # empty array, and @( ) around that gives a one-element array holding the array.
     # After selection, because the Add-Type half asks about the candidates themselves (#249).
-    $reload = Get-PSMutationReloadFault -MutateFiles $t.Mutate -TestFiles $t.AllTests `
+    $reload = Get-PSMutationReloadFault -MutateFiles $t.Mutate -TestFiles $t.TestFiles `
         -Candidates $selection.Candidates -SandboxRoot $SandboxRoot
     if ($reload) { throw $reload }
     $perFile = ConvertTo-PSMutationDisplayPerFile -PerFile $selection.PerFile -SandboxRoot $SandboxRoot
@@ -457,7 +459,7 @@ function Invoke-PSMutationRun {
                 # -ResumeFrom tell an edited test from an added one.
                 $written = Write-PSMutationPartialReport -Results @($partial) -Planned $cands.Count `
                     -ReportPath $ctx.ReportPath -Operators $ctx.Operators -SourceHashes $ctx.SourceHashes -Scripts $doc.Scripts `
-                    -TestFileLength (Get-PSMutationTestFileLength -Path $t.AllTests -SandboxRoot $sandbox) `
+                    -TestFileLength (Get-PSMutationTestFileLength -Path $t.TestFiles -SandboxRoot $sandbox) `
                     -KillersComplete $ctx.RecordAllKillers -Provenance (& $provenance)
                 # Printed rather than returned: the run is being torn down, so there is no caller
                 # left to hand a value to, and a file written where nobody was told about it is
@@ -473,7 +475,7 @@ function Invoke-PSMutationRun {
         $results = Join-PSMutationIncrementalRow -Candidates $all -Reused $inc.Reused -Results (@($resume.PriorRows) + @($results)) -SandboxRoot $sandbox
         $summary = Write-PSMutationReport @doc -Incremental $inc.Record -Resumed:$resume.IsResume -CarriedOverUnverified @($resume.PriorRows).Count -Results $results -Thresholds $cfg.thresholds -Provenance (& $provenance) -Exclusion $ctx.Exclusion -UnmappedFiles $unmapped -MutateFiles $t.Mutate -KillersComplete ($ctx.RecordAllKillers -and $resume.KillersComplete) `
             -TestsWithoutKills (Get-PSMutationTestWithoutKill -Results $results -TestsByFile $t.TestsByFile -AllTests $t.AllTests -SandboxRoot $sandbox) `
-            -TestFileLength (Get-PSMutationTestFileLength -Path $t.AllTests -SandboxRoot $sandbox) `
+            -TestFileLength (Get-PSMutationTestFileLength -Path $t.TestFiles -SandboxRoot $sandbox) `
             -ChangedFiles $ctx.ChangedFiles -ChangedLines $ctx.ChangedLineRecord -InScopeFile $ctx.InScopeFile -Unexamined $ctx.Unexamined
         # Right after the report and from the same rows, so the two files describe one run. Only
         # here, on the path that scored: a recheck returned above and an interrupted run never

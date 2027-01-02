@@ -114,9 +114,11 @@ function Get-PSMutationScriptHash {
     param(
         [Parameter(Mandatory)] [string]$SandboxRoot,
         # The mutated files and the mapped test files.
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Exclude
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Exclude,
+        # Whether names that differ only in capitals are two files. Elsewhere the config may spell one otherwise.
+        [bool]$CaseSensitive = $IsLinux
     )
-    $known = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $known = [System.Collections.Generic.HashSet[string]]::new($CaseSensitive ? [System.StringComparer]::Ordinal : [System.StringComparer]::OrdinalIgnoreCase)
     foreach ($e in $Exclude) { [void]$known.Add([System.IO.Path]::GetFullPath($e)) }
     $found = foreach ($f in Get-ChildItem -LiteralPath $SandboxRoot -Recurse -File -Force -Include '*.ps1', '*.psm1') {
         if ($known.Contains($f.FullName)) { continue }
@@ -126,15 +128,6 @@ function Get-PSMutationScriptHash {
         }
     }
     return , @($found | Sort-Object -Property file -CaseSensitive)
-}
-
-function Get-PSMutationNameText {
-    # These names as one text, three of them at most. Pure.
-    [OutputType([string])]
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [string[]]$Name)
-    $more = $Name.Count -gt 3 ? " and $($Name.Count - 3) more" : ''
-    return "$(@($Name | Select-Object -First 3) -join ', ')$more"
 }
 
 function Get-PSMutationScriptFault {
@@ -169,7 +162,7 @@ function Get-PSMutationScriptFault {
     $gone = [string[]]@(foreach ($name in $was.Keys) { if (-not $CurrentTests.ContainsKey($name)) { $name } })
     foreach ($kind in @{ What = 'changed'; Name = $changed }, @{ What = 'new'; Name = $new }, @{ What = 'gone'; Name = $gone }) {
         if ($kind.Name.Count -eq 0) { continue }
-        $faults.Add("since that report was written, these scripts that a test can run are $($kind.What): $(Get-PSMutationNameText -Name $kind.Name)")
+        $faults.Add("since that report was written, these scripts that a test can run are $($kind.What): $(Join-PSMutationCappedList -Item $kind.Name)")
     }
     return , $faults.ToArray()
 }
@@ -806,7 +799,7 @@ function Get-PSMutationResumeState {
     }
     $prior = Get-Content -LiteralPath $ResumeFrom -Raw | ConvertFrom-Json
     $fault = Get-PSMutationResumeFault -Report $prior -SourceHashes $SourceHashes -Operators $Operators -CurrentScripts $Scripts `
-        -CurrentTests (Get-PSMutationTestFileLength -Path $Plan.AllTests -SandboxRoot $SandboxRoot)
+        -CurrentTests (Get-PSMutationTestFileLength -Path $Plan.TestFiles -SandboxRoot $SandboxRoot)
     if ($fault) { throw "Cannot resume from '$ResumeFrom': $fault" }
     $remaining = Select-PSMutationResumeCandidate -Candidates $Candidates -Report $prior -SandboxRoot $SandboxRoot
     $carried = @($prior.mutants)
@@ -914,7 +907,7 @@ function Invoke-PSMutationRecheckRun {
         # empty array rather than $null -- and @( ) around that yields a ONE-element array holding
         # the array, so .Count is 1 for no faults at all and the merge is refused with a blank
         # reason. Same trap as the per-file scores, in a third place.
-        $testLength = Get-PSMutationTestFileLength -Path $Plan.AllTests -SandboxRoot $SandboxRoot
+        $testLength = Get-PSMutationTestFileLength -Path $Plan.TestFiles -SandboxRoot $SandboxRoot
         $mergeFaults = Get-PSMutationMergeFault -BaselineTests $prior.testFiles -CurrentTests $testLength `
             -BaselineScripts $prior.scripts -CurrentScripts $Scripts
         if ($mergeFaults.Count -gt 0) {

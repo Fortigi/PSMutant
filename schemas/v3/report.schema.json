@@ -319,7 +319,7 @@
       "additionalProperties": {
         "type": "integer"
       },
-      "description": "Each mapped test file's size in bytes when this report was written, keyed by the path the config names. Read by -MergeIntoBaseline to tell an added test from a deleted one: a merge carries over the status of every mutant the recheck did not evaluate, and a test that shrank may have revived one."
+      "description": "Each mapped test file's size in bytes when this report was written, keyed by the path the config names; for a folder, each test file in it. Read by -MergeIntoBaseline to tell an added test from a deleted one: a merge carries over the status of every mutant the recheck did not evaluate, and a test that shrank may have revived one."
     },
     "scripts": {
       "type": "array",

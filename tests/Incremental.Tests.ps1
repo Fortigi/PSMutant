@@ -26,6 +26,13 @@ BeforeAll {
         $script:trees.Add($root)
         return $root
     }
+    function script:WithFiles {
+        # The plan as a run completes it before the first test.
+        param([hashtable]$Plan)
+        $Plan.FilesByTest = Get-PSMutationTestFileMap -Path $Plan.AllTests
+        $Plan.TestFiles = [string[]]@(foreach ($files in $Plan.FilesByTest.Values) { $files })
+        return $Plan
+    }
     function script:HideEntry {
         # A leading dot hides it on Linux and macOS, the attribute on Windows.
         param([string]$Path)
@@ -166,12 +173,11 @@ Describe 'Get-PSMutationNewSourceFault' {
         Get-PSMutationNewSourceFault -Prior $null -Source @() | Should-Be ''
     }
 
-    It 'names a new one, and no more than three' {
+    It 'names a new one, and no more than ten' {
         Get-PSMutationNewSourceFault -Prior @('src/a.ps1') -Source @('src/a.ps1', 'src/b.ps1') |
             Should-Be 'these scripts are new, and a test can load a file without naming it: src/b.ps1'
-        Get-PSMutationNewSourceFault -Prior @('x') -Source @('1', '2', '3') | Should-BeLikeString '*: 1, 2, 3'
-        Get-PSMutationNewSourceFault -Prior @('x') -Source @('1', '2', '3', '4') | Should-BeLikeString '*: 1, 2, 3 and 1 more'
-        Get-PSMutationNewSourceFault -Prior @('x') -Source @('1', '2', '3', '4', '5') | Should-BeLikeString '*: 1, 2, 3 and 2 more'
+        Get-PSMutationNewSourceFault -Prior @('x') -Source @('1', '2', '3') | Should-BeLikeString '*: 1; 2; 3'
+        Get-PSMutationNewSourceFault -Prior @('x') -Source ([string[]](1..11)) | Should-BeLikeString '*: 1; 2; 3; 4; 5; 6; 7; 8; 9; 10 (and 1 more)'
     }
 
     It 'counts a name that differs only in capitals as new, and every one when the report has no names' {
@@ -274,7 +280,7 @@ Describe 'Get-PSMutationCoveringSuitePath' {
         # Two files: one alone reads the same whether or not the list was joined into one string.
         $root = NewTree @{ 'src/a.ps1' = 'a'; 'tests/a.Tests.ps1' = 't'; 'tests/a2.Tests.ps1' = 't2' }
         $a = Join-Path $root 'src/a.ps1'; $t1 = Join-Path $root 'tests/a.Tests.ps1'; $t2 = Join-Path $root 'tests/a2.Tests.ps1'
-        $s = Get-PSMutationCoveringSuitePath -File $a -Plan @{ TestsByFile = @{ $a = @($t1, $t2) }; AllTests = @($t1, $t2) } -SandboxRoot $root
+        $s = Get-PSMutationCoveringSuitePath -File $a -Plan (WithFiles @{ TestsByFile = @{ $a = @($t1, $t2) }; AllTests = @($t1, $t2) }) -SandboxRoot $root
         @($s.Suite) | Should-BeCollection @($t1, $t2)
         @($s.Relative) | Should-BeCollection @('tests/a.Tests.ps1', 'tests/a2.Tests.ps1')
     }
@@ -282,7 +288,7 @@ Describe 'Get-PSMutationCoveringSuitePath' {
     It 'falls back to the whole suite for an unmapped file' {
         $root = NewTree @{ 'src/b.ps1' = 'b'; 'tests/x.Tests.ps1' = 'x'; 'tests/y.Tests.ps1' = 'y' }
         $b = Join-Path $root 'src/b.ps1'; $x = Join-Path $root 'tests/x.Tests.ps1'; $y = Join-Path $root 'tests/y.Tests.ps1'
-        @((Get-PSMutationCoveringSuitePath -File $b -Plan @{ TestsByFile = @{}; AllTests = @($x, $y) } -SandboxRoot $root).Relative) |
+        @((Get-PSMutationCoveringSuitePath -File $b -Plan (WithFiles @{ TestsByFile = @{}; AllTests = @($x, $y) }) -SandboxRoot $root).Relative) |
             Should-BeCollection @('tests/x.Tests.ps1', 'tests/y.Tests.ps1')
     }
 }
@@ -305,7 +311,7 @@ Describe 'Get-PSMutationIncrementalEntry' {
         $a = Join-Path $root 'src/a.ps1'; $t1 = Join-Path $root 'tests/a.Tests.ps1'; $t2 = Join-Path $root 'tests/a2.Tests.ps1'
         $script:measured = $null
         Mock Get-PSMutationSuiteDependency { $script:measured = @($Suite); [string[]]@() }
-        $plan = @{ Mutate = @($a); TestsByFile = @{ $a = @($t1, $t2) }; AllTests = @($t1, $t2) }
+        $plan = (WithFiles @{ Mutate = @($a); TestsByFile = @{ $a = @($t1, $t2) }; AllTests = @($t1, $t2) })
         $e = Get-PSMutationIncrementalEntry -File $a -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Unseen @() -Measured @{}
         @($script:measured) | Should-BeCollection @($t1, $t2)
         $e.key | Should-Be (Get-PSMutationIncrementalKey -Path 'src/a.ps1', 'tests/a.Tests.ps1', 'tests/a2.Tests.ps1' -SandboxRoot $root)
@@ -317,7 +323,7 @@ Describe 'Get-PSMutationIncrementalEntry' {
         [System.IO.File]::WriteAllText((Join-Path $root 'src/H.ps1'), 'h')
         $a = Join-Path $root 'src/a.ps1'; $t = Join-Path $root 'tests/a.Tests.ps1'
         Mock Get-PSMutationSuiteDependency { [string[]]@('src/h.ps1', 'src/H.ps1') }
-        $e = Get-PSMutationIncrementalEntry -File $a -Plan @{ Mutate = @($a); TestsByFile = @{ $a = @($t) }; AllTests = @($t) } `
+        $e = Get-PSMutationIncrementalEntry -File $a -Plan (WithFiles @{ Mutate = @($a); TestsByFile = @{ $a = @($t) }; AllTests = @($t) }) `
             -SandboxRoot $root -Source @('src/a.ps1') -Unseen @('src/h.ps1') -Measured @{}
         $e.dependsOn.Count | Should-Be 2
         @($e.dependsOn | Where-Object { $_ -ceq 'src/H.ps1' }).Count | Should-Be 1
@@ -328,7 +334,7 @@ Describe 'Get-PSMutationIncrementalEntry' {
         $a = Join-Path $root 'src/a.ps1'; $b = Join-Path $root 'src/b.ps1'; $t = Join-Path $root 'tests/ab.Tests.ps1'
         $script:measures = 0
         Mock Get-PSMutationSuiteDependency { $script:measures++; throw 'could not measure what tests/ab.Tests.ps1 runs: boom' }
-        $plan = @{ Mutate = @($a, $b); TestsByFile = @{ $a = @($t); $b = @($t) }; AllTests = @($t) }
+        $plan = (WithFiles @{ Mutate = @($a, $b); TestsByFile = @{ $a = @($t); $b = @($t) }; AllTests = @($t) })
         $measured = @{}
         Should-BeNull -Actual (Get-PSMutationIncrementalEntry -File $a -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Unseen @() -Measured $measured)
         Should-BeNull -Actual (Get-PSMutationIncrementalEntry -File $b -Plan $plan -SandboxRoot $root -Source @('src/a.ps1') -Unseen @() -Measured $measured)
@@ -342,7 +348,7 @@ Describe 'Get-PSMutationIncrementalEntry' {
         $root = NewTree @{ 'src/a.ps1' = 'a'; 'tests/a.Tests.ps1' = 't' }
         $a = Join-Path $root 'src/a.ps1'; $t = Join-Path $root 'tests/a.Tests.ps1'
         Mock Get-PSMutationSuiteDependency { [string[]]@('src/A.ps1', 'src/a.ps1') }
-        $e = Get-PSMutationIncrementalEntry -File $a -Plan @{ Mutate = @($a); TestsByFile = @{ $a = @($t) }; AllTests = @($t) } `
+        $e = Get-PSMutationIncrementalEntry -File $a -Plan (WithFiles @{ Mutate = @($a); TestsByFile = @{ $a = @($t) }; AllTests = @($t) }) `
             -SandboxRoot $root -Source @('src/a.ps1', 'src/A.ps1') -Unseen @() -Measured @{}
         @($e.dependsOn) | Should-BeCollection @('src/A.ps1')
     }
@@ -361,7 +367,7 @@ Describe 'Get-PSMutationIncrementalState' {
             $ab = Join-Path $root 'tests/ab.Tests.ps1'; $ct = Join-Path $root 'tests/c.Tests.ps1'
             return [pscustomobject]@{
                 Root  = $root
-                Plan  = @{ Mutate = @($a, $b, $c); TestsByFile = @{ $a = @($ab); $b = @($ab); $c = @($ct) }; AllTests = @($ab, $ct) }
+                Plan  = (WithFiles @{ Mutate = @($a, $b, $c); TestsByFile = @{ $a = @($ab); $b = @($ab); $c = @($ct) }; AllTests = @($ab, $ct) })
                 Cands = @((Cand $a 1), (Cand $a 2), (Cand $b 1), (Cand $c 1))
             }
         }
@@ -382,7 +388,7 @@ Describe 'Get-PSMutationIncrementalState' {
             } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ReportPath
         }
         function script:ScriptsOf($Tree) {
-            return , (Get-PSMutationScriptHash -SandboxRoot $Tree.Root -Exclude (@($Tree.Plan.Mutate) + @($Tree.Plan.AllTests)))
+            return , (Get-PSMutationScriptHash -SandboxRoot $Tree.Root -Exclude (@($Tree.Plan.Mutate) + $Tree.Plan.TestFiles))
         }
         function script:State {
             param($Tree, [string]$ReportPath, [bool]$On = $true, $Scripts = (ScriptsOf $Tree))
@@ -502,6 +508,27 @@ Describe 'Get-PSMutationIncrementalState' {
         Remove-Item -LiteralPath (Join-Path $t.Root 'src/helper.ps1')
         @((State $t (Join-Path $t.Root 'none.json') -Scripts $before).Candidates).Count | Should-Be 4
         $script:askedFor | Should-BeCollection @('src/a.ps1', 'src/b.ps1', 'src/c.ps1')
+    }
+
+    It 'evaluates again when a test file in a folder that tests names was <What>' -ForEach @(
+        @{ What = 'edited'; Change = { param($Folder) Set-Content -LiteralPath (Join-Path $Folder 'deep/a.Tests.ps1') -Value 'no assertion left' } }
+        @{ What = 'added'; Change = { param($Folder) Set-Content -LiteralPath (Join-Path $Folder 'new.Tests.ps1') -Value 'x' } }
+        @{ What = 'removed'; Change = { param($Folder) Remove-Item -LiteralPath (Join-Path $Folder 'b.Tests.ps1') } }
+    ) {
+        # A folder has no content of its own, so as one file its part of the key is always the same.
+        Mock Get-PSMutationSuiteDependency { [string[]]@() }
+        $root = NewTree @{ 'src/a.ps1' = 'a'; 'tests/deep/a.Tests.ps1' = 'a'; 'tests/b.Tests.ps1' = 'b' }
+        $a = Join-Path $root 'src/a.ps1'; $folder = Join-Path $root 'tests'
+        $tree = [pscustomobject]@{ Root = $root; Cands = @((Cand $a 1)); Plan = $null }
+        $plan = { WithFiles @{ Mutate = @($a); TestsByFile = @{ $a = @($folder) }; AllTests = @($folder) } }
+        $tree.Plan = & $plan
+        $r = Join-Path $root 'r.json'
+        @{ incremental = (State $tree $r).Record; scripts = (ScriptsOf $tree); sourceHashes = @{ 'src/a.ps1' = '' }; mutants = @((Row 'src/a.ps1' 1)) } |
+            ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $r
+        @((State $tree $r).Reused).Count | Should-Be 1
+        & $Change $folder
+        $tree.Plan = & $plan
+        @((State $tree $r).Candidates).Count | Should-Be 1
     }
 
     It 're-runs a file whose key matches but whose candidates no longer match its rows' {
