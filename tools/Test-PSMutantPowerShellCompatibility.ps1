@@ -288,7 +288,9 @@ New-Item -ItemType Directory -Path $RuntimeRoot -Force | Out-Null
 $ciFlags = @{ GITHUB_ACTIONS = $env:GITHUB_ACTIONS; TF_BUILD = $env:TF_BUILD }
 $env:GITHUB_ACTIONS = $null
 $env:TF_BUILD = $null
-$root = Join-Path ([System.IO.Path]::GetTempPath()) "psmut-host-$([System.Guid]::NewGuid().ToString('N'))"
+# Short, and on Linux and macOS not in the user's temp folder. A worker is reached there through a file in its own
+# temp folder, whose whole path may have 107 characters, on macOS 103. That user's folder alone takes 49 on macOS.
+$root = Join-Path ($IsWindows ? [System.IO.Path]::GetTempPath() : '/tmp') "psmut-h-$([System.Guid]::NewGuid().ToString('N').Substring(0, 12))"
 try {
     # Built ONCE and measured ONCE, on the host running this script. That measurement is the
     # expectation every leg is held to.
@@ -354,7 +356,7 @@ try {
                 $start.RedirectStandardOutput = $start.RedirectStandardError = $true
                 # A temp folder of its own. Every run of the module first removes abandoned sandboxes from temp,
                 # and a test makes one to see that happen. Another process in the same folder can be first.
-                $temp = (New-Item -ItemType Directory -Path (Join-Path $using:root "t-$([System.Guid]::NewGuid().ToString('N').Substring(0, 8))")).FullName
+                $temp = (New-Item -ItemType Directory -Path (Join-Path $using:root "t$([System.Guid]::NewGuid().ToString('N').Substring(0, 8))")).FullName
                 foreach ($name in 'TEMP', 'TMP', 'TMPDIR') { $start.Environment[$name] = $temp }
                 foreach ($argument in '-NoProfile', '-File', $using:script, '-Child', '-SuitePester', $pester,
                     '-TestFile', (Join-Path $using:repoRoot "tests/$($_.File)"), '-ResultFile', $passedFile) { $start.ArgumentList.Add($argument) }
